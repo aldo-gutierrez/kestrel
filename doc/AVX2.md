@@ -1,0 +1,150 @@
+# KBC to AVX2 Mapping
+
+The mappings below assume the x86-64-v3 baseline: AVX2, FMA3, BMI1 (including TZCNT), BMI2, LZCNT, MOVBE, POPCNT, and SSE4.1/SSE4.2, with 256-bit YMM state enabled by the OS. These instruction-set features are independent CPUID flags, so runtime dispatch should still verify the exact flags used by a generated code path. AVX-512 is the only feature not guaranteed by AVX2/x86-64-v3. It may be detected and used for optional accelerations, but all mappings in this table must remain valid without AVX-512.
+
+| KBC instruction | AVX2 mapping | Count | Cycles (est.) | Notes |
+|---|---|---|---|---|
+| `nop` | Remove or emit `nop` | 0 | 0 | No architectural effect. |
+| `trap` | `ud2` | 1 | 1-3 | Pass the KBC trap code to the host trap handler. |
+| `jmp` | `jmp rel32` | 1 | 1-5 | PC-relative x86 branch. |
+| `br.cond` | `cmp` + `jcc` | 2 | 1-5 | Use signed/unsigned `jcc` according to `cond4`; AVX2 is not used. |
+| `br.z` | `test` + `je` | 2 | 2-6 | Zero check in a GPR. |
+| `br.nz` | `test` + `jne` | 2 | 2-6 | Non-zero check in a GPR. |
+| `br.fcond` | `ucomiss`/`ucomisd` + `jcc` | 2 | 1-5 | Quiet compare semantics require the full NaN/condition mapping. |
+| `call` | Direct `call rel32` | 1 | 5-30 | Internal fastcall; establish 32-byte stack alignment. |
+| `call.ind` | `call r/m64` | 1 | 5-30 | Load or retain the typed function pointer in a GPR. |
+| `call.ffi` | ABI adapter + `call r/m64` | 2-4 | 5-30 | Translate fastcall registers and shadow space according to the host C ABI. |
+| `ret` | `ret` | 1-4 | 2-12 | Restore callee-saved GPR/YMM state and the stack frame. |
+| `set.cond` | `cmp` + `setcc r/m8` + zero extension | 2 | 2-6 | AVX2-independent; unsigned predicates use unsigned conditions. |
+| `select` | `test` + `cmovcc r64,r64` | 2 | 2-6 | Alternative: two GPR loads plus `cmovcc`. |
+| `br.table` | Bounds check + scaled jump-table load/branch | 3-5 | 3-15 | Check bounds before the indirect branch. |
+| `call.tail` | Restore frame + `jmp rel32` | 2-4 | 2-8 | Preserve or remap arguments before the jump. |
+| `call.ind.tail` | Restore frame + `jmp r/m64` | 2-4 | 2-8 | Preserve or remap arguments before the jump. |
+| `mov` | `mov r64,r64` | 1 | 1-3 | GPR move; remove if destination aliases source. |
+| `addi` | `add r64, imm32` or `lea r64,[r64+imm]` | 1 | 1-3 | Use a sign-extended 32-bit immediate; for a zero immediate emit no instruction. |
+| `add` | `add r64,r64` | 1 | 1-3 | Two's-complement wrapping. |
+| `sub` | `sub r64,r64` | 1 | 1-3 | Two's-complement wrapping. |
+| `mul` | `imul r64,r64` | 1 | 3-8 | Low 64 bits only. |
+| `mulh.s` | `imul r64` + `rdx` | 2 | 3-8 | Signed high 64 bits; `imul r/m64` writes the 128-bit product to `rdx:rax`. |
+| `mulh.u` | `mul r64` + `rdx` | 2 | 3-8 | Unsigned high 64 bits; `mul r/m64` writes `rdx:rax`. BMI2 `mulx` is an optional faster mapping. |
+| `div.s` | Signed division setup + `idiv r64` | 3-5 | 15-40 | Test divisor zero and `INT64_MIN/-1`; emit `ud2` or the host trap path on fault. |
+| `div.u` | Zero `rdx` + `div r64` | 3-4 | 15-40 | Test divisor zero; emit `ud2` or the host trap path on fault. |
+| `rem.s` | Signed division setup + `idiv r64` | 3-5 | 15-40 | Remainder is returned in `rdx`; preserve special-case traps. |
+| `rem.u` | Zero `rdx` + `div r64` | 3-4 | 15-40 | Remainder is returned in `rdx`; reject divisor zero. |
+| `and` | `and r64,r64` | 1 | 1-3 | Bitwise AND. |
+| `or` | `or r64,r64` | 1 | 1-3 | Bitwise OR. |
+| `xor` | `xor r64,r64` | 1 | 1-3 | Bitwise XOR. |
+| `not` | `not r64` | 1 | 1-3 | Bitwise complement. |
+| `shl` | `shl r64,cl` or immediate form | 1 | 1-3 | Mask counts with 63 in the emitter. |
+| `shr.u` | `shr r64,cl` or immediate form | 1 | 1-3 | Logical right shift. |
+| `shr.s` | `sar r64,cl` or immediate form | 1 | 1-3 | Arithmetic right shift. |
+| `shli` | `shl r64,imm5` | 1 | 1-3 | Immediate must be encoded as `(imm12 & 63)`. |
+| `shri` | `shr`/`sar r64,imm5` | 1-2 | 2-6 | Logical or arithmetic according to `type4`. |
+| `andi` / `ori` / `xori` | `and`/`or`/`xor r64,imm32` | 1 | 1-3 | Materialize a wider constant in a GPR if sign extension of `imm12` does not fit an encoding. |
+| `clz` | `lzcnt r64,r64` | 1 | 1-3 | LZCNT is guaranteed by the assumed x86-64-v3 baseline. |
+| `ctz` | `tzcnt r64,r64` | 1 | 1-3 | TZCNT is part of BMI1 and is guaranteed by the assumed baseline. |
+| `popcnt` | `popcnt r64,r64` | 1 | 1-3 | POPCNT is guaranteed by the assumed x86-64-v3 baseline. |
+| `sext` | `movsxb`/`movsxw`/`movsxd r64,r/m` | 1 | 1-3 | Source width is selected by `type4`. |
+| `zext` | `movzxb`/`movzxw`/`mov r32,r32` | 1 | 1-3 | The 32-bit `mov` zeroes the upper 64 bits. |
+| `bitcast.g2v` | `vmovq xmm/ymm, r64` | 1-2 | 2-6 | `vmovq` plus lane replication according to `type4`; zero/clear untouched lanes if required. |
+| `bitcast.v2g` | `vmovq r64,xmm/ymm` | 1 | 1-3 | Read only the low 64-bit lane. |
+| `ld` | Scalar width-specific `mov`/sign-zero extension | 1 | 1-3 | i8/i16 sign or zero extend to r64; i32 zero extends; i64 loads 64 bits. |
+| `st` | `mov r/m8/r/m16/r/m32/r/m64,r64` | 1 | 1-3 | Store the low source width only. |
+| `ld.const` | `mov r64,[rip+offset]` or `movabs r64,imm64` | 1-2 | 2-6 | Prefer a literal pool entry for multi-register or repeated constants. |
+| `lea` | `lea r64,[ra+imm32]` | 1 | 1-3 | Address result, with wrapping integer semantics if used as arithmetic. |
+| `vload` | `vmovdqu ymm,[mem]` | 1 | 3-8 | Unaligned 32-byte load. |
+| `vload.a` | `vmovdqa ymm,[mem]` | 1 | 3-8 | 32-byte aligned load; trap or reject misalignment. |
+| `vstore` | `vmovdqu [mem],ymm` | 1 | 3-8 | Unaligned 32-byte store. |
+| `vstore.a` | `vmovdqa [mem],ymm` | 1 | 3-8 | 32-byte aligned store; trap or reject misalignment. |
+| `vload.const` | `vmovdqa/vmovdqu ymm,[rip+32-byte pool]` | 1 | 3-8 | Constants are in 32-byte-aligned `.rodata`; a zero can use `vpxor ymm,ymm,ymm`. |
+| `vload.masked` | `vpmaskmovd`/`q` or `vmaskmovps`/`pd` | 1-32 | 3-128 | Native for 32/64-bit lanes. For i8/i16, build a lane mask and use a scalar tail loop or split masked 32-byte halves. |
+| `vstore.masked` | `vpmaskmovd`/`q` or `vmaskmovps`/`pd` | 1-32 | 3-128 | Native for 32/64-bit lanes; i8/i16 require lane-safe scalar stores or split halves. |
+| `atomic.load` | Plain `mov` or `lock` form as ordered | 1-2 | 2-6 | Relaxed/acquire use plain aligned `mov`; seq-cst load may use plain load plus ordering barriers. |
+| `atomic.store` | Plain `mov`, `xchg`, or `mov+mfence` | 1-3 | 10-40 | Preserve C11 ordering: seq-cst store use `lock xchg` or an approved barrier sequence. |
+| `atomic.cas` | `lock cmpxchg r/m,w` | 1-2 | 2-20 | Width and failure ordering are encoded in flags; natural alignment is required. |
+| `atomic.rmw` | `lock xadd`/`lock xchg`/`lock and/or/xor` | 1-4 | 10-40 | Use direct locked instructions; `lock cmpxchg` can be a portable CAS implementation where a direct form is not convenient. |
+| `atomic.fence` | `lfence`/`sfence`/`mfence` or barrier-free acquire/release lowering | 0-1 | 2-20 | Emit only the barrier required by the selected C11 ordering. |
+| `fadd` | `vaddss`/`vaddsd xmm,xmm,xmm` | 1 | 1-3 | Scalar FP, RNE, with subnormals preserved unless FTZ is explicitly permitted. |
+| `fsub` | `vsubss`/`vsubsd xmm,xmm,xmm` | 1 | 1-3 | Scalar FP. |
+| `fmul` | `vmulss`/`vmulsd xmm,xmm,xmm` | 1 | 1-3 | No implicit contraction. |
+| `fdiv` | `vdivss`/`vdivsd xmm,xmm,xmm` | 1 | 1-3 | IEEE-754 scalar divide. |
+| `fma` | `vfmadd213/132/231ss/sd` | 1-2 | 2-6 | FMA3 is guaranteed by the assumed baseline; choose the alias form matching `rd`. |
+| `fsqrt` | `vsqrtss`/`vsqrtsd xmm,xmm,xmm` | 1 | 4-12 | Native scalar square root. |
+| `fabs` / `fneg` | `vandps`/`vandpd` + sign mask or `vxorps`/`vxorpd` | 1 | 1-3 | fabs clears the sign bit; fneg toggles it. |
+| `fcopysign` | Sign-mask and `vand/or` sequence | 2-4 | 3-12 | Combine magnitude of `ra` with sign of `rb`. |
+| `fmin` | AVX128 compare + blend or AVX2 bit sequence | 3-6 | 3-18 | x86 `minss/minps` is ternary, not IEEE `minNum`; implement NaN and signed-zero semantics explicitly. |
+| `fmax` | AVX128 compare + blend or AVX2 bit sequence | 3-6 | 3-18 | Implement IEEE `maxNum`, including NaN and signed-zero semantics. |
+| `fround` | `roundss`/`roundsd` | 1 | 1-3 | SSE4.1 provides the native scalar rounding instructions. |
+| `fset.cond` | `vucomiss`/`vucomisd` + `setcc` | 2 | 2-6 | Implement quiet NaN behavior exactly, especially `ne`. |
+| `fselect` | GPR test + `vblend`/GPR `cmov` approach | 2-3 | 2-8 | Scalar result may use `test`+`cmov` after bit moving, or 128-bit `vblend` with a broadcast mask. |
+| `cvt.i2f` | `vcvtsi2ss/sd` or `vcvtdq2ps` for vector widths | 1-3 | 2-9 | Use signed/unsigned GPR handling as required. |
+| `cvt.f2i.sat` | Conversion + clamp/NaN fixup | 2-6 | 2-18 | AVX conversion does not necessarily saturate or map NaN to zero; emit explicit range and NaN handling. |
+| `cvt.f2f` | `vcvtss2sd`/`vcvtsd2ss` or `vcvtps2pd`/`vcvtpd2ps` | 1 | 1-3 | Preserve RNE and subnormal behavior. |
+| `prefetch` | `prefetcht0`/`prefetcht1`/`prefetcht2`/`prefetchnta` | 0-1 | 1-3 | Hint only; no result or fault semantics is required. |
+| `bswap` | `bswap r32/r64` | 1 | 1-3 | Width and sign are irrelevant to the reversed bit pattern. |
+| `rol` | `rol r64,cl` or immediate form | 1-2 | 2-6 | Count is masked by 63. |
+| `ror` | `ror r64,cl` or immediate form | 1-2 | 2-6 | Count is masked by 63. |
+| `vmov` | `vmovdqa` or `vmovaps`/`vmovups` | 1-2 | 3-8 | Register copy; integer or FP representation is irrelevant. |
+| `vadd` | Integer: `vpaddb/w/d/q`; FP: `vaddps/pd` | 1-4 | 2-12 | Select lane width and signedness-independent integer instruction. |
+| `vsub` | Integer: `vpsubb/w/d/q`; FP: `vsubps/pd` | 1-4 | 2-12 | Select lane width. |
+| `vmul` | i16 `vpmullw`; i32 `vpmulld`; f32 `vmulps`; f64 `vmulpd`; i8/i64 sequences | 2-16 | 2-48 | i8 widens to i16 and repacks; i64 uses unsigned 32x32 products plus shifts/adds through `vr15`. |
+| `vfdiv` | `vdivps`/`vdivpd` | 1 | 1-3 | Four or eight lanes according to type. |
+| `vfma` | `vfmadd213/132/231ps/pd` | 1-6 | 1-18 | FMA3 is guaranteed; alias-aware 213/132/231 avoids copies. |
+| `vfsqrt` | `vsqrtps`/`vsqrtpd` | 1 | 4-12 | Native lane-wise square root. |
+| `vabs` / `vneg` | Integer sign masks or FP sign-mask/XOR sequences | 1 | 1-3 | Integer abs may require sign mask and `vpadd`/`vpsub`; f32/f64 toggle or clear sign bits. |
+| `vand` / `vor` / `vxor` / `vnot` | `vpand`/`vpandn`/`vpor`/`vpxor` | 1 | 1-3 | `vnot` can be `vpandn` with an all-ones operand or `vpxor` with `-1`. |
+| `vmin` | Integer: `vpmin[b/w/d]` signed/unsigned forms; i64/FP sequences | 2-12 | 2-36 | AVX2 pmin/d variants require SSE4.1 for integer signed/unsigned widths; i64 has no direct native AVX2 min. FP requires `minNum` semantics. |
+| `vmax` | Integer: `vpmax[b/w/d]` signed/unsigned forms; i64/FP sequences | 2-12 | 2-36 | AVX2 pmax/d variants require SSE4.1 for integer signed/unsigned widths; i64 has no direct native AVX2 max. FP requires `maxNum` semantics. |
+| `vfround` | `roundps/pd` | 1 | 1-3 | SSE4.1 provides the native vector rounding instructions. |
+| `vshift.gpr` | i8 mask+shift/sequence; i16 native; i32/i64 native | 2-12 | 2-36 | Mask uniform count by `SEW-1`; i64 arithmetic right uses sign emulation. |
+| `vshift.vr` | i32 `vpsllvd/vpsrlvd/vpsravd`; i64 `vpsllvq/vpsrlvq` | 8-32 | 8-96 | Per-lane i32 variants require AVX2; i64 arithmetic right is emulated. |
+| `vcmp` | Integer signed/unsigned compare -> mask YMM; FP `vcmpps/pd` | 2-8 | 2-24 | AVX2 mask representation has lane sign MSBs set/clear. i64 signed compare can use sign-flip plus i64 compare sequences. |
+| `vtail.mask` | Bit-mask YMM construction or LUT | 2-32 | 2-96 | Construct lane-width sign MSBs for 32/64-bit lanes; i8/i16 use a scalar tail loop or a 128-bit mask sequence. |
+| `vmask.op` | `vpand/vpor/vpxor/vpandn` on YMM mask | 1-4 | 2-12 | Operands are opaque masks; preserve `vr14`'s canonical AVX2 representation. |
+| `vmask.test` | Extract/pack YMM sign MSBs into GPR | 3-8 | 3-24 | `any/all` use YMM test instructions; `to_gpr` requires canonical lane-index bit assembly. |
+| `vselect` | `vblendvps/pd` or `vpblendvb`/integer blend | 1-4 | 2-12 | Use MSBs of `vr14` as lane masks. |
+| `vbroadcast` | GPR: `vpbroadcastb/w/d/q`, `vbroadcastss/sd`; VR lane: `vpbroadcast*` plus permutation | 2-8 | 2-24 | GPR broadcast variants require AVX2 scalar-broadcast instructions. Lane extraction may use `vpshuf*`/`vperm*`. |
+| `vextract` | GPR: `vextracti/f128`, `pextr*`, or `vmovq`; VR: insert low lane | 1-4 | 2-12 | Use AVX2 extraction plus lane-specific shifts or scalar `vmov`. |
+| `vinsert` | `vpinsrb/w/d/q`/broadcast + insert or `vinserti128` split | 2-6 | 2-18 | SSE4.1 `pinsr*` may be required for byte/word/dword; fall back to mask + lane blend. |
+| `vzip` | 128-bit `vpunpck*` within halves | 2-8 | 2-24 | AVX2 performs the operation independently in each 128-bit lane. Emit `vperm2i128`/`vpermq` only for full-256-bit interleaving. |
+| `vunzip` | 128-bit `vpunpck*` or `vshuf*` sequence | 2-8 | 2-24 | AVX2 de-interleaves independently within halves; add cross-half permutes if full-width semantics are requested. |
+| `vreverse` | i8 `vpshufb`; i16/i32/i64 `vpshuf*` plus 128/256 half reversal | 2-16 | 2-48 | i8 uses byte permutation; all widths require cross-lane and cross-half sequences. |
+| `vpermute` | i32 `vpermd`/`vpermps`; i64 `vpermq` | 4-16 | 4-48 | Both need AVX2; validate indices and out-of-range behavior in the lowering. |
+| `vshuffle128.b` | `vpshufb` within 128-bit halves | 2-4 | 3-12 | AVX2 128-bit lane behavior; explicit zero fill for indices outside the strict range. |
+| `vreduce` | i/f add: `vextracti/f128` + log-tree; min/max/and/or/xor: same then scalar | 3-12 | 3-36 | Use `vhaddps/pd` only for FP reductions where the exact rounding order is not externally visible. |
+| `vcvt.i2f` | i32: `vcvtdq2ps`; i64Ã¢â€ â€™f64: split/sequence | 2-8 | 2-24 | i64 signed/unsigned to f64 requires software or scalar sequence with exact rounding. |
+| `vcvt.f2i.sat` | `vcvtps2dq`/`vcvtpd2dq` + clamp/NaN fixups | 2-8 | 2-24 | Native conversion behavior differs; add saturating and NaN-to-zero handling. |
+| `vcvt.widen` | i8Ã¢â€ â€™i16: `vpmovsxbw/vpmovzxbw`; i16Ã¢â€ â€™i32; i32Ã¢â€ â€™i64; f32Ã¢â€ â€™f64 | 2-8 | 2-24 | Low/high half with signed/unsigned-specific AVX2/SSE4.1 instructions or widened scalar sequences. |
+| `vcvt.narrow` | `vpackss*/vpackus*` for integers; `vcvtpd2ps`/pair packing for FP | 2-8 | 2-24 | Integer saturation is selected by signedness; FP uses RNE f64Ã¢â€ â€™f32. |
+| `vavg` | i8 `vpavgb`; i16 `vpavgw`; i32/i64 widening or scalar sequences | 2-16 | 2-48 | AVX2 native forms cover 8/16-bit averages; i32/i64 require widening, add-1, and shift. |
+| `ld.idx` | `lea r, [base+index*scale]` + `mov` | 2 | 2-6 | Scale is exactly 1/2/4/8; load is unaligned-safe. |
+| `st.idx` | `lea r, [base+index*scale]` + `mov [mem],source` | 2 | 2-6 | Scale is exactly 1/2/4/8; store is unaligned-safe. |
+| `lea.global` | Address pool/TLS or `mov r64,rip-relative` | 1-2 | 2-6 | Load-time relocation patches the global address. |
+| `lea.func` | Relocation-backed function-pointer materialization | 1-2 | 2-6 | Emit or load the trampoline/address selected by the host linker. |
+| `tls.addr` | Thread-local model-specific TLS load | 1-4 | 2-12 | ELF `gs:`, Mach-O TLV, or PE TLS callback; a backend-specific relocation is required. |
+| `alu.ovf` | `add/sub/mul` + `seto`/`setc` | 2-5 | 2-15 | Add/sub/signed-multiply overflow flag maps to GPR `rc`; `rd != rc` is required. |
+| `trap.cond` | `cmp` + `jcc` + `ud2` cold stub | 2-3 | 1-3 | The trap code remains imm12; trap branch is cold in hot loops. |
+| `eh.throw` | Side-table unwinder or pending-exception slot | 2-8 | 5-30 | `CAP_EH`; no native exception instruction is implied. |
+| `eh.throw.ref` | Side-table unwind plus opaque `exnref` check | 2-8 | 5-30 | Null reference traps and is not catchable. |
+| `eh.drop` | Host/runtime reference release | 1-4 | 2-12 | Null handle is a no-op. |
+| `pause` | `pause` | 1 | 1-3 | Spin-loop hint only; no observable synchronization. |
+| `0x6D-0x6F`, `0x7B-0x7F` | Illegal | 0 | 0 | These opcode slots are reserved and must be rejected by the verifier. |
+| `0x80-0xFD` | Dispatch only when the matching capability is supported | 1-16 | 1-48 | Use host feature checks and the later extension specification. |
+| `0xFE` / `0xFF` | Illegal in v1.0 | 0 | 0 | Reserved escape encodings; do not emit in v1.0. |
+| **AVX-512 optional: `vload.masked` / `vstore.masked`** | AVX-512BW/F/D/Q masked loads and stores | 1-8 | 1-24 | Accelerates 8/16/32/64-bit masked memory operations; not required for the AVX2 lowering. |
+| **AVX-512 optional: `vload` / `vstore`** | 256-bit EVEX `vmovdqa32/64`/`vmovdqu*` | 1-8 | 3-32 | Retains KBC 256-bit width; wider ZMM registers are not used unless a separate optimization pass elects to combine KBC vectors. |
+| **AVX-512 optional: `vmul` (`i64`)** | `vpmullq` | 1-8 | 1-24 | Removes the AVX2 unsigned-32x32 plus shifts/add emulation sequence. |
+| **AVX-512 optional: `vshift.gpr` / `vshift.vr` (`i64`, arithmetic)** | `vpsraq` or EVEX variable shifts | 1-8 | 1-24 | Removes AVX2 sign-extension/emulation sequences. |
+| **AVX-512 optional: `vmask.test` / `vselect`** | Native mask (`k`) registers plus masked/merge instructions | 1-8 | 1-24 | One-bit lane masks may replace YMM sign-MSB masks, but must be converted back to the opaque `vr14` contract. |
+| **AVX-512 optional: gathers** | `vgatherdps/pd/qps/qd` / masked gather variants | 1-8 | 3-32 | Used only when `CAP_VGATHER` is enabled and the required gather subset is detected. |
+| **Fusion: `vload` + lane arithmetic** | Memory operand on `vaddps/pd`/`vpadd*`/`vmul*` | 1-6 | 1-18 | Fuse only when no alias, trap, or load-order dependency intervenes. |
+| **Fusion: `vbroadcast` + lane arithmetic** | `vbroadcast*` memory-to-YMM plus memory/register arithmetic | 1-6 | 1-18 | Use when KBC source is a broadcasted constant or scalar loaded at a stable address. |
+| **Fusion: `vcmp` + `vselect`** | Compare mask directly to `vblendv*`/`vpblendvb` | 1-6 | 1-18 | Eliminate mask materialization by keeping AVX2 MSB-mask semantics in YMM. |
+| **Fusion: `vcmp` + `vmask.test`** | `vtestps/pd`/integer sign test path | 1-6 | 1-18 | Avoid producing a GPR mask unless `to_gpr` is required. |
+| **Fusion: `vtail.mask` + `vload.masked`** | Build mask then masked load | 1-6 | 1-18 | Keep as one logical sequence; for i8/i16 use a scalar tail loop. |
+| **Fusion: `lea` + `ld`/`st`** | Address SIB in `mov`/`vmov*` memory operand | 1-6 | 1-18 | Fuse when the effective address has base+index*scale+displacement and no separate address result is observed. |
+| **Fusion: `fma` candidates** | `vfmadd213/132/231*` | 1-6 | 1-18 | FMA3 is guaranteed; choose the form by aliasing `rd` with `ra`, `rb`, or `rc`, copying once only when no alias exists. |
+| **Fusion: `vmul` + `vadd`/`vsub`** | Do not fuse across separate KBC instructions | 1-6 | 1-18 | The spec forbids implicit contraction; fuse only when the bytecode contains an explicit `vfma`/`fma`. |
+| **Fusion: `br.cond` + integer/trap sequence** | `cmp/test` + `jcc`/`setcc`/`cmovcc` | 1-6 | 2-8 | The branch itself is the natural AVX2 scalar fuse point; tail and cold-trap stubs remain separate. |
+| **Fusion: `and/or/xor` chains** | Schedule as a logical YMM chain | 1-6 | 1-18 | Fuse register allocation and zeroing, but do not combine semantics across `vr14` without proof of mask preservation. |
+| **Fusion: `vload.const zero` + arithmetic** | `vpxor`/`vxorpd` zeroing followed by `vp...` | 1-6 | 1-18 | Prefer native YMM zero idioms where the result is permitted; reset exact state where FP signed-zero semantics matter. |
