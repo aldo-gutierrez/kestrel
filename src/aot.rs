@@ -1535,52 +1535,7 @@ fn emit_instruction(
                     "invalid vector FMA encoding",
                 ));
             }
-            let width = if type4 == 8 { 4 } else { 8 };
-            writeln!(
-                output,
-                "    for (unsigned kbc_lane_{pc} = 0; kbc_lane_{pc} < {}u; ++kbc_lane_{pc}) {{\n\
-                     \x20       const uint64_t kbc_abits_{pc} = kbc_vread(vr[{ra}], kbc_lane_{pc}, {width}u);\n\
-                     \x20       const uint64_t kbc_bbits_{pc} = kbc_vread(vr[{rb}], kbc_lane_{pc}, {width}u);\n\
-                     \x20       const uint64_t kbc_cbits_{pc} = kbc_vread(vr[{rc}], kbc_lane_{pc}, {width}u);",
-                32 / width
-            )
-            .unwrap();
-            if type4 == 8 {
-                let (neg_a, neg_c) = match flags {
-                    0 => ("", ""),
-                    1 => ("", "-"),
-                    2 => ("-", ""),
-                    _ => ("-", "-"),
-                };
-                writeln!(
-                    output,
-                    "        const float kbc_fa_{pc} = kbc_bits_f32((uint32_t)kbc_abits_{pc});\n\
-                         \x20       const float kbc_fb_{pc} = kbc_bits_f32((uint32_t)kbc_bbits_{pc});\n\
-                         \x20       const float kbc_fc_{pc} = kbc_bits_f32((uint32_t)kbc_cbits_{pc});\n\
-                         \x20       const float kbc_fr_{pc} = fmaf({neg_a}kbc_fa_{pc}, kbc_fb_{pc}, {neg_c}kbc_fc_{pc});\n\
-                         \x20       uint32_t kbc_fbits_{pc}; memcpy(&kbc_fbits_{pc}, &kbc_fr_{pc}, sizeof(kbc_fbits_{pc}));\n\
-                         \x20       kbc_vwrite(vr[{rd}], kbc_lane_{pc}, 4u, kbc_fbits_{pc});"
-                )
-                .unwrap();
-            } else {
-                let (neg_a, neg_c) = match flags {
-                    0 => ("", ""),
-                    1 => ("", "-"),
-                    2 => ("-", ""),
-                    _ => ("-", "-"),
-                };
-                writeln!(
-                    output,
-                    "        const double kbc_fa_{pc} = kbc_bits_f64(kbc_abits_{pc});\n\
-                         \x20       const double kbc_fb_{pc} = kbc_bits_f64(kbc_bbits_{pc});\n\
-                         \x20       const double kbc_fc_{pc} = kbc_bits_f64(kbc_cbits_{pc});\n\
-                         \x20       const double kbc_fr_{pc} = fma({neg_a}kbc_fa_{pc}, kbc_fb_{pc}, {neg_c}kbc_fc_{pc});\n\
-                         \x20       uint64_t kbc_fbits_{pc}; memcpy(&kbc_fbits_{pc}, &kbc_fr_{pc}, sizeof(kbc_fbits_{pc}));\n\
-                         \x20       kbc_vwrite(vr[{rd}], kbc_lane_{pc}, 8u, kbc_fbits_{pc});"
-                )
-                .unwrap();
-            }
-            output.push_str("    }\n");
+            emit_vector_fma(output, pc, rd, ra, rb, rc, type4, flags)?;
         }
         0x52 => {
             let type4 = ((word >> 8) & 0xF) as u8;
@@ -1916,6 +1871,8 @@ fn emit_instruction(
                 let lhs = format!("_mm256_loadu_si256((const __m256i *)(const void *)vr[{ra}])");
                 let rhs = format!("_mm256_loadu_si256((const __m256i *)(const void *)vr[{rb}])");
                 emit_vector_store(output, rd, format!("{avg}({lhs}, {rhs})"));
+            } else if type4 >= 4 {
+                emit_vector_average_avx2(output, pc, rd, ra, rb, type4, width);
             } else {
                 emit_vector_average_fallback(output, pc, rd, ra, rb, type4, width);
             }
@@ -2122,7 +2079,11 @@ fn emit_vector_binary(
                 if type4 == 8 { "float" } else { "double" },
             ),
         );
-    } else if !(opcode == 0x4F && matches!(width, 1 | 8)) {
+    } else if opcode == 0x4F && width == 1 {
+        emit_vector_mul_i8(output, pc, rd, ra, rb, width);
+    } else if opcode == 0x4F && width == 8 {
+        emit_vector_mul_i64(output, pc, rd, ra, rb, width);
+    } else {
         let suffix = match width {
             1 => "epi8",
             2 => "epi16",
@@ -2145,25 +2106,192 @@ fn emit_vector_binary(
                 emit_vector_load(rb)
             ),
         );
-    } else {
-        let operation = match opcode {
-            0x4D => format!("kbc_a_{pc} + kbc_b_{pc}"),
-            0x4E => format!("kbc_a_{pc} - kbc_b_{pc}"),
-            0x4F => format!("kbc_a_{pc} * kbc_b_{pc}"),
-            _ => unreachable!(),
-        };
-        writeln!(
-            output,
-            "    for (unsigned kbc_lane_{pc} = 0; kbc_lane_{pc} < {}u; ++kbc_lane_{pc}) {{\n\
-                 \x20       const uint64_t kbc_a_{pc} = kbc_vread(vr[{ra}], kbc_lane_{pc}, {width}u);\n\
-                 \x20       const uint64_t kbc_b_{pc} = kbc_vread(vr[{rb}], kbc_lane_{pc}, {width}u);\n\
-                 \x20       kbc_vwrite(vr[{rd}], kbc_lane_{pc}, {width}u, ({operation}) & kbc_vmask({width}u));\n\
-                 \x20   }}"
-            , 32 / width
-        )
-        .unwrap();
     }
     Ok(())
+}
+
+fn emit_vector_binary_scalar(
+    output: &mut String,
+    pc: usize,
+    rd: usize,
+    ra: usize,
+    rb: usize,
+    width: usize,
+    opcode: u8,
+) {
+    let operation = match opcode {
+        0x4D => format!("kbc_a_{pc} + kbc_b_{pc}"),
+        0x4E => format!("kbc_a_{pc} - kbc_b_{pc}"),
+        0x4F => format!("kbc_a_{pc} * kbc_b_{pc}"),
+        _ => unreachable!(),
+    };
+    writeln!(
+        output,
+        "    for (unsigned kbc_lane_{pc} = 0; kbc_lane_{pc} < {}u; ++kbc_lane_{pc}) {{\n\
+             \x20       const uint64_t kbc_a_{pc} = kbc_vread(vr[{ra}], kbc_lane_{pc}, {width}u);\n\
+             \x20       const uint64_t kbc_b_{pc} = kbc_vread(vr[{rb}], kbc_lane_{pc}, {width}u);\n\
+             \x20       kbc_vwrite(vr[{rd}], kbc_lane_{pc}, {width}u, ({operation}) & kbc_vmask({width}u));\n\
+             \x20   }}",
+        32 / width
+    )
+    .unwrap();
+}
+
+fn emit_commented_scalar(output: &mut String, scalar: &str) {
+    output.push_str("    /* Scalar fallback retained for reference:\n");
+    for line in scalar.lines() {
+        writeln!(output, "     * {line}").unwrap();
+    }
+    output.push_str("     */\n");
+}
+
+fn emit_vector_mul_i8(
+    output: &mut String,
+    pc: usize,
+    rd: usize,
+    ra: usize,
+    rb: usize,
+    width: usize,
+) {
+    let mut scalar = String::new();
+    emit_vector_binary_scalar(&mut scalar, pc, rd, ra, rb, width, 0x4F);
+    emit_commented_scalar(output, &scalar);
+    writeln!(
+        output,
+        "    const __m256i kbc_mul_a_{pc} = {};\n\
+         \x20   const __m256i kbc_mul_b_{pc} = {};\n\
+         \x20   const __m256i kbc_mul_a_lo16_{pc} = _mm256_cvtepu8_epi16(_mm256_castsi256_si128(kbc_mul_a_{pc}));\n\
+         \x20   const __m256i kbc_mul_a_hi16_{pc} = _mm256_cvtepu8_epi16(_mm256_extracti128_si256(kbc_mul_a_{pc}, 1));\n\
+         \x20   const __m256i kbc_mul_b_lo16_{pc} = _mm256_cvtepu8_epi16(_mm256_castsi256_si128(kbc_mul_b_{pc}));\n\
+         \x20   const __m256i kbc_mul_b_hi16_{pc} = _mm256_cvtepu8_epi16(_mm256_extracti128_si256(kbc_mul_b_{pc}, 1));\n\
+         \x20   const __m256i kbc_mul_lo_{pc} = _mm256_and_si256(_mm256_mullo_epi16(kbc_mul_a_lo16_{pc}, kbc_mul_b_lo16_{pc}), _mm256_set1_epi16(0x00ff));\n\
+         \x20   const __m256i kbc_mul_hi_{pc} = _mm256_and_si256(_mm256_mullo_epi16(kbc_mul_a_hi16_{pc}, kbc_mul_b_hi16_{pc}), _mm256_set1_epi16(0x00ff));\n\
+         \x20   const __m256i kbc_mul_packed_{pc} = _mm256_packus_epi16(kbc_mul_lo_{pc}, kbc_mul_hi_{pc});",
+        emit_vector_load(ra),
+        emit_vector_load(rb)
+    )
+    .unwrap();
+    emit_vector_store(
+        output,
+        rd,
+        format!("_mm256_permute4x64_epi64(kbc_mul_packed_{pc}, _MM_SHUFFLE(3, 1, 2, 0))"),
+    );
+}
+
+fn emit_vector_mul_i64(
+    output: &mut String,
+    pc: usize,
+    rd: usize,
+    ra: usize,
+    rb: usize,
+    width: usize,
+) {
+    let mut scalar = String::new();
+    emit_vector_binary_scalar(&mut scalar, pc, rd, ra, rb, width, 0x4F);
+    emit_commented_scalar(output, &scalar);
+    writeln!(
+        output,
+        "    const __m256i kbc_mul_a_{pc} = {};\n\
+         \x20   const __m256i kbc_mul_b_{pc} = {};\n\
+         \x20   const __m256i kbc_mul_a_hi_{pc} = _mm256_srli_epi64(kbc_mul_a_{pc}, 32);\n\
+         \x20   const __m256i kbc_mul_b_hi_{pc} = _mm256_srli_epi64(kbc_mul_b_{pc}, 32);\n\
+         \x20   const __m256i kbc_mul_low_{pc} = _mm256_mul_epu32(kbc_mul_a_{pc}, kbc_mul_b_{pc});\n\
+         \x20   const __m256i kbc_mul_cross_{pc} = _mm256_add_epi64(\n\
+         \x20       _mm256_mul_epu32(kbc_mul_a_{pc}, kbc_mul_b_hi_{pc}),\n\
+         \x20       _mm256_mul_epu32(kbc_mul_a_hi_{pc}, kbc_mul_b_{pc}));",
+        emit_vector_load(ra),
+        emit_vector_load(rb)
+    )
+    .unwrap();
+    emit_vector_store(
+        output,
+        rd,
+        format!("_mm256_add_epi64(kbc_mul_low_{pc}, _mm256_slli_epi64(kbc_mul_cross_{pc}, 32))"),
+    );
+}
+
+fn emit_vector_fma(
+    output: &mut String,
+    pc: usize,
+    rd: usize,
+    ra: usize,
+    rb: usize,
+    rc: usize,
+    type4: u8,
+    flags: u8,
+) -> Result<(), KbcError> {
+    let mut scalar = String::new();
+    emit_vector_fma_scalar(&mut scalar, pc, rd, ra, rb, rc, type4, flags);
+    output.push_str("    /* Scalar fallback retained for reference:\n");
+    for line in scalar.lines() {
+        writeln!(output, "     * {line}").unwrap();
+    }
+    output.push_str("     */\n");
+
+    let (suffix, cast) = if type4 == 8 {
+        ("ps", "_mm256_castps_si256")
+    } else {
+        ("pd", "_mm256_castpd_si256")
+    };
+    let operation = match flags {
+        0 => "fmadd",
+        1 => "fmsub",
+        2 => "fnmadd",
+        3 => "fnmsub",
+        _ => return Err(KbcError("invalid vector FMA flags".into())),
+    };
+    let element_type = if type4 == 8 { "float" } else { "double" };
+    emit_vector_store(
+        output,
+        rd,
+        format!(
+            "{cast}(_mm256_{operation}_{suffix}(_mm256_loadu_{suffix}((const {element_type} *)(const void *)vr[{ra}]), _mm256_loadu_{suffix}((const {element_type} *)(const void *)vr[{rb}]), _mm256_loadu_{suffix}((const {element_type} *)(const void *)vr[{rc}])))"
+        ),
+    );
+    Ok(())
+}
+
+fn emit_vector_fma_scalar(
+    output: &mut String,
+    pc: usize,
+    rd: usize,
+    ra: usize,
+    rb: usize,
+    rc: usize,
+    type4: u8,
+    flags: u8,
+) {
+    let width = if type4 == 8 { 4 } else { 8 };
+    let (neg_a, neg_c) = match flags {
+        0 => ("", ""),
+        1 => ("", "-"),
+        2 => ("-", ""),
+        _ => ("-", "-"),
+    };
+    let float_type = if type4 == 8 { "float" } else { "double" };
+    let bits_type = if type4 == 8 { "uint32_t" } else { "uint64_t" };
+    let bits_f = if type4 == 8 {
+        "kbc_bits_f32"
+    } else {
+        "kbc_bits_f64"
+    };
+    let fma = if type4 == 8 { "fmaf" } else { "fma" };
+    writeln!(
+        output,
+        "    for (unsigned kbc_lane_{pc} = 0; kbc_lane_{pc} < {}u; ++kbc_lane_{pc}) {{\n\
+         \x20       const uint64_t kbc_abits_{pc} = kbc_vread(vr[{ra}], kbc_lane_{pc}, {width}u);\n\
+         \x20       const uint64_t kbc_bbits_{pc} = kbc_vread(vr[{rb}], kbc_lane_{pc}, {width}u);\n\
+         \x20       const uint64_t kbc_cbits_{pc} = kbc_vread(vr[{rc}], kbc_lane_{pc}, {width}u);\n\
+         \x20       const {float_type} kbc_fa_{pc} = {bits_f}(({bits_type})kbc_abits_{pc});\n\
+         \x20       const {float_type} kbc_fb_{pc} = {bits_f}(({bits_type})kbc_bbits_{pc});\n\
+         \x20       const {float_type} kbc_fc_{pc} = {bits_f}(({bits_type})kbc_cbits_{pc});\n\
+         \x20       const {float_type} kbc_fr_{pc} = {fma}({neg_a}kbc_fa_{pc}, kbc_fb_{pc}, {neg_c}kbc_fc_{pc});\n\
+         \x20       {bits_type} kbc_fbits_{pc}; memcpy(&kbc_fbits_{pc}, &kbc_fr_{pc}, sizeof(kbc_fbits_{pc}));\n\
+         \x20       kbc_vwrite(vr[{rd}], kbc_lane_{pc}, {width}u, kbc_fbits_{pc});\n\
+         \x20   }}",
+        32 / width
+    )
+    .unwrap();
 }
 
 fn emit_vector_sign(
@@ -2220,8 +2348,9 @@ fn emit_vector_sign(
             format!("_mm256_abs_{suffix}({})", emit_vector_load(ra)),
         );
     } else {
+        let mut scalar = String::new();
         writeln!(
-            output,
+            &mut scalar,
             "    for (unsigned kbc_lane_{pc} = 0; kbc_lane_{pc} < {}u; ++kbc_lane_{pc}) {{\n\
                  \x20       const uint64_t kbc_value_{pc} = kbc_vread(vr[{ra}], kbc_lane_{pc}, 8u);\n\
                  \x20       const int64_t kbc_signed_{pc} = kbc_vsign(kbc_value_{pc}, 64u);\n\
@@ -2231,6 +2360,20 @@ fn emit_vector_sign(
             32 / width
         )
         .unwrap();
+        emit_commented_scalar(output, &scalar);
+        let value = emit_vector_load(ra);
+        writeln!(
+            output,
+            "    const __m256i kbc_abs_sign_{pc} = _mm256_cmpgt_epi64(_mm256_setzero_si256(), {value});"
+        )
+        .unwrap();
+        emit_vector_store(
+            output,
+            rd,
+            format!(
+                "_mm256_sub_epi64(_mm256_xor_si256({value}, kbc_abs_sign_{pc}), kbc_abs_sign_{pc})"
+            ),
+        );
     }
     Ok(())
 }
@@ -2266,6 +2409,60 @@ fn emit_vector_minmax(
                 emit_vector_load(ra),
                 emit_vector_load(rb)
             ),
+        );
+    } else if type4 < 8 && width == 8 {
+        let signed = type4 % 2 == 0;
+        let condition = if signed {
+            format!(
+                "kbc_vsign(kbc_a_{pc}, 64u) {} kbc_vsign(kbc_b_{pc}, 64u)",
+                if opcode == 0x55 { "<=" } else { ">=" }
+            )
+        } else {
+            format!(
+                "kbc_a_{pc} {} kbc_b_{pc}",
+                if opcode == 0x55 { "<=" } else { ">=" }
+            )
+        };
+        writeln!(
+            output,
+            "    /* Scalar fallback retained for reference:\n\
+             \x20    for (unsigned kbc_lane_{pc} = 0; kbc_lane_{pc} < 4u; ++kbc_lane_{pc}) {{\n\
+             \x20        const uint64_t kbc_a_{pc} = kbc_vread(vr[{ra}], kbc_lane_{pc}, 8u);\n\
+             \x20        const uint64_t kbc_b_{pc} = kbc_vread(vr[{rb}], kbc_lane_{pc}, 8u);\n\
+             \x20        kbc_vwrite(vr[{rd}], kbc_lane_{pc}, 8u, ({condition}) ? kbc_a_{pc} : kbc_b_{pc});\n\
+             \x20    }}\n\
+             \x20    */"
+        )
+        .unwrap();
+        let lhs = format!("kbc_minmax_a_{pc}");
+        let rhs = format!("kbc_minmax_b_{pc}");
+        writeln!(
+            output,
+            "    const __m256i {lhs} = {};\n\
+             \x20   const __m256i {rhs} = {};",
+            emit_vector_load(ra),
+            emit_vector_load(rb)
+        )
+        .unwrap();
+        let (compare_lhs, compare_rhs) = if signed {
+            (lhs.clone(), rhs.clone())
+        } else {
+            let sign = "_mm256_set1_epi64x((long long)UINT64_C(0x8000000000000000))";
+            (
+                format!("_mm256_xor_si256({lhs}, {sign})"),
+                format!("_mm256_xor_si256({rhs}, {sign})"),
+            )
+        };
+        let (compare_left, compare_right) = if opcode == 0x55 {
+            (compare_lhs, compare_rhs)
+        } else {
+            (compare_rhs, compare_lhs)
+        };
+        let comparison = format!("_mm256_cmpgt_epi64({compare_left}, {compare_right})");
+        emit_vector_store(
+            output,
+            rd,
+            format!("_mm256_blendv_epi8({lhs}, {rhs}, {comparison})"),
         );
     } else {
         let operation = if opcode == 0x55 { "min" } else { "max" };
@@ -2736,6 +2933,166 @@ fn emit_vector_reduce(
     if operation > 5 || (operation >= 3 && type4 >= 8) {
         return Err(KbcError("invalid vector reduction operation".into()));
     }
+    if type4 < 8 {
+        let mut scalar = String::new();
+        emit_vector_reduce_scalar(&mut scalar, pc, rd, ra, type4, operation)?;
+        emit_commented_scalar(output, &scalar);
+        emit_vector_reduce_avx2(output, pc, rd, ra, type4, operation, width);
+    } else {
+        emit_vector_reduce_scalar(output, pc, rd, ra, type4, operation)?;
+    }
+    Ok(())
+}
+
+fn emit_vector_reduce_avx2(
+    output: &mut String,
+    pc: usize,
+    rd: usize,
+    ra: usize,
+    type4: u8,
+    operation: u8,
+    width: usize,
+) {
+    let mut stage = 0usize;
+    let mut current = format!("kbc_reduce_vec_{pc}_{stage}");
+    writeln!(
+        output,
+        "    const __m256i {current} = {};",
+        emit_vector_load(ra)
+    )
+    .unwrap();
+    stage += 1;
+
+    let cross = format!("kbc_reduce_vec_{pc}_{stage}");
+    writeln!(
+        output,
+        "    const __m256i {cross} = _mm256_permute2x128_si256({current}, {current}, 0x01);"
+    )
+    .unwrap();
+    stage += 1;
+    let next = format!("kbc_reduce_vec_{pc}_{stage}");
+    writeln!(
+        output,
+        "    const __m256i {next} = {};",
+        vector_reduce_combine(&current, &cross, type4, operation, width)
+    )
+    .unwrap();
+    current = next;
+    stage += 1;
+
+    let mut shuffle_step = (16 / width) / 2;
+    while shuffle_step != 0 {
+        let shuffled = format!("kbc_reduce_vec_{pc}_{stage}");
+        writeln!(
+            output,
+            "    const __m256i {shuffled} = _mm256_shuffle_epi8({current}, {});",
+            vector_reduce_shuffle_mask(width, shuffle_step)
+        )
+        .unwrap();
+        stage += 1;
+        let next = format!("kbc_reduce_vec_{pc}_{stage}");
+        writeln!(
+            output,
+            "    const __m256i {next} = {};",
+            vector_reduce_combine(&current, &shuffled, type4, operation, width)
+        )
+        .unwrap();
+        current = next;
+        stage += 1;
+        shuffle_step /= 2;
+    }
+
+    writeln!(
+        output,
+        "    uint64_t kbc_reduce_result_{pc} = 0;\n\
+         \x20   memcpy(&kbc_reduce_result_{pc}, &{current}, {width}u);\n\
+         \x20   kbc_vwrite(vr[{rd}], 0u, {width}u, kbc_reduce_result_{pc});"
+    )
+    .unwrap();
+}
+
+fn vector_reduce_combine(lhs: &str, rhs: &str, type4: u8, operation: u8, width: usize) -> String {
+    match operation {
+        0 => {
+            let suffix = match width {
+                1 => "epi8",
+                2 => "epi16",
+                4 => "epi32",
+                8 => "epi64",
+                _ => unreachable!(),
+            };
+            format!("_mm256_add_{suffix}({lhs}, {rhs})")
+        }
+        1 | 2 if width < 8 => {
+            let signed = type4 % 2 == 0;
+            let suffix = match (width, signed) {
+                (1, true) => "epi8",
+                (1, false) => "epu8",
+                (2, true) => "epi16",
+                (2, false) => "epu16",
+                (4, true) => "epi32",
+                (4, false) => "epu32",
+                _ => unreachable!(),
+            };
+            format!(
+                "_mm256_{}_{}({lhs}, {rhs})",
+                if operation == 1 { "min" } else { "max" },
+                suffix
+            )
+        }
+        1 | 2 => {
+            let signed = type4 % 2 == 0;
+            let (compare_lhs, compare_rhs) = if signed {
+                (lhs.to_owned(), rhs.to_owned())
+            } else {
+                let sign = "_mm256_set1_epi64x((long long)UINT64_C(0x8000000000000000))";
+                (
+                    format!("_mm256_xor_si256({lhs}, {sign})"),
+                    format!("_mm256_xor_si256({rhs}, {sign})"),
+                )
+            };
+            let (compare_left, compare_right) = if operation == 1 {
+                (compare_lhs, compare_rhs)
+            } else {
+                (compare_rhs, compare_lhs)
+            };
+            let comparison = format!("_mm256_cmpgt_epi64({compare_left}, {compare_right})");
+            format!("_mm256_blendv_epi8({lhs}, {rhs}, {comparison})")
+        }
+        3 => format!("_mm256_and_si256({lhs}, {rhs})"),
+        4 => format!("_mm256_or_si256({lhs}, {rhs})"),
+        5 => format!("_mm256_xor_si256({lhs}, {rhs})"),
+        _ => unreachable!(),
+    }
+}
+
+fn vector_reduce_shuffle_mask(width: usize, step: usize) -> String {
+    let controls = (0..32)
+        .map(|byte| {
+            let half_byte = byte % 16;
+            let lane = half_byte / width;
+            let lane_byte = half_byte % width;
+            (lane ^ step) * width + lane_byte
+        })
+        .map(|control| control.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("_mm256_setr_epi8({controls})")
+}
+
+fn emit_vector_reduce_scalar(
+    output: &mut String,
+    pc: usize,
+    rd: usize,
+    ra: usize,
+    type4: u8,
+    operation: u8,
+) -> Result<(), KbcError> {
+    let width =
+        vector_width(type4).ok_or_else(|| KbcError("invalid vector reduction type".into()))?;
+    if operation > 5 || (operation >= 3 && type4 >= 8) {
+        return Err(KbcError("invalid vector reduction operation".into()));
+    }
     writeln!(
         output,
         "    uint64_t kbc_reduce_{pc} = kbc_vread(vr[{ra}], 0u, {width}u);\n\
@@ -3063,6 +3420,55 @@ fn emit_vector_average_fallback(
     .unwrap();
 }
 
+fn emit_vector_average_avx2(
+    output: &mut String,
+    pc: usize,
+    rd: usize,
+    ra: usize,
+    rb: usize,
+    type4: u8,
+    width: usize,
+) {
+    let signed = type4 % 2 == 0;
+    let suffix = if width == 4 { "epi32" } else { "epi64" };
+    let one = if width == 4 {
+        "_mm256_set1_epi32(1)"
+    } else {
+        "_mm256_set1_epi64x(1)"
+    };
+    let shift = if signed && width == 4 {
+        format!("_mm256_srai_epi32(kbc_average_xor_{pc}, 1)")
+    } else if signed {
+        format!(
+            "_mm256_or_si256(_mm256_srli_epi64(kbc_average_xor_{pc}, 1), _mm256_and_si256(_mm256_cmpgt_epi64(_mm256_setzero_si256(), kbc_average_xor_{pc}), _mm256_set1_epi64x(INT64_MIN)))"
+        )
+    } else if width == 4 {
+        format!("_mm256_srli_epi32(kbc_average_xor_{pc}, 1)")
+    } else {
+        format!("_mm256_srli_epi64(kbc_average_xor_{pc}, 1)")
+    };
+    let mut scalar = String::new();
+    emit_vector_average_fallback(&mut scalar, pc, rd, ra, rb, type4, width);
+    emit_commented_scalar(output, &scalar);
+    writeln!(
+        output,
+        "    const __m256i kbc_average_a_{pc} = {};\n\
+         \x20   const __m256i kbc_average_b_{pc} = {};\n\
+         \x20   const __m256i kbc_average_xor_{pc} = _mm256_xor_si256(kbc_average_a_{pc}, kbc_average_b_{pc});\n\
+         \x20   const __m256i kbc_average_floor_{pc} = _mm256_add_{suffix}(\n\
+         \x20       _mm256_and_si256(kbc_average_a_{pc}, kbc_average_b_{pc}), {shift});\n\
+         \x20   const __m256i kbc_average_odd_{pc} = _mm256_and_si256(kbc_average_xor_{pc}, {one});",
+        emit_vector_load(ra),
+        emit_vector_load(rb),
+    )
+    .unwrap();
+    emit_vector_store(
+        output,
+        rd,
+        format!("_mm256_add_{suffix}(kbc_average_floor_{pc}, kbc_average_odd_{pc})"),
+    );
+}
+
 fn emit_vector_gather(
     output: &mut String,
     pc: usize,
@@ -3101,6 +3507,128 @@ fn emit_vector_gather(
 }
 
 fn emit_vector_dot4(
+    output: &mut String,
+    pc: usize,
+    rd: usize,
+    ra: usize,
+    rb: usize,
+    rc: usize,
+    flags: u8,
+) -> Result<(), KbcError> {
+    let mode = flags & 3;
+    let mut scalar = String::new();
+    emit_vector_dot4_scalar(&mut scalar, pc, rd, ra, rb, rc, flags)?;
+    output.push_str("    /* Scalar fallback retained for reference:\n");
+    for line in scalar.lines() {
+        writeln!(output, "     * {line}").unwrap();
+    }
+    output.push_str("     */\n");
+
+    let extend_a = if mode == 0 {
+        "_mm256_cvtepi8_epi16"
+    } else {
+        "_mm256_cvtepu8_epi16"
+    };
+    let extend_b = if mode == 1 {
+        "_mm256_cvtepu8_epi16"
+    } else {
+        "_mm256_cvtepi8_epi16"
+    };
+    writeln!(
+        output,
+        "    const __m256i kbc_dot_a_{pc} = {};\n\
+         \x20   const __m256i kbc_dot_b_{pc} = {};\n\
+         \x20   const __m256i kbc_dot_c_{pc} = {};\n\
+         \x20   const __m128i kbc_dot_a_lo_{pc} = _mm256_castsi256_si128(kbc_dot_a_{pc});\n\
+         \x20   const __m128i kbc_dot_a_hi_{pc} = _mm256_extracti128_si256(kbc_dot_a_{pc}, 1);\n\
+         \x20   const __m128i kbc_dot_b_lo_{pc} = _mm256_castsi256_si128(kbc_dot_b_{pc});\n\
+         \x20   const __m128i kbc_dot_b_hi_{pc} = _mm256_extracti128_si256(kbc_dot_b_{pc}, 1);\n\
+         \x20   const __m256i kbc_dot_a_lo16_{pc} = {extend_a}(kbc_dot_a_lo_{pc});\n\
+         \x20   const __m256i kbc_dot_a_hi16_{pc} = {extend_a}(kbc_dot_a_hi_{pc});\n\
+         \x20   const __m256i kbc_dot_b_lo16_{pc} = {extend_b}(kbc_dot_b_lo_{pc});\n\
+         \x20   const __m256i kbc_dot_b_hi16_{pc} = {extend_b}(kbc_dot_b_hi_{pc});\n\
+         \x20   const __m256i kbc_dot_raw_lo_{pc} = _mm256_mullo_epi16(kbc_dot_a_lo16_{pc}, kbc_dot_b_lo16_{pc});\n\
+         \x20   const __m256i kbc_dot_raw_hi_{pc} = _mm256_mullo_epi16(kbc_dot_a_hi16_{pc}, kbc_dot_b_hi16_{pc});",
+        emit_vector_load(ra),
+        emit_vector_load(rb),
+        emit_vector_load(rc),
+    )
+    .unwrap();
+    if mode == 1 {
+        writeln!(
+            output,
+            "    const __m256i kbc_dot_products_lo_{pc} = _mm256_xor_si256(kbc_dot_raw_lo_{pc}, _mm256_set1_epi16(INT16_MIN));\n\
+             \x20   const __m256i kbc_dot_products_hi_{pc} = _mm256_xor_si256(kbc_dot_raw_hi_{pc}, _mm256_set1_epi16(INT16_MIN));"
+        )
+        .unwrap();
+    } else {
+        writeln!(
+            output,
+            "    const __m256i kbc_dot_products_lo_{pc} = kbc_dot_raw_lo_{pc};\n\
+             \x20   const __m256i kbc_dot_products_hi_{pc} = kbc_dot_raw_hi_{pc};"
+        )
+        .unwrap();
+    }
+    writeln!(
+        output,
+        "    const __m256i kbc_dot_pairs_lo_{pc} = _mm256_madd_epi16(kbc_dot_products_lo_{pc}, _mm256_set1_epi16(1));\n\
+         \x20   const __m256i kbc_dot_pairs_hi_{pc} = _mm256_madd_epi16(kbc_dot_products_hi_{pc}, _mm256_set1_epi16(1));\n\
+         \x20   const __m256i kbc_dot_sums_lo_{pc} = _mm256_hadd_epi32(kbc_dot_pairs_lo_{pc}, kbc_dot_pairs_lo_{pc});\n\
+         \x20   const __m256i kbc_dot_sums_hi_{pc} = _mm256_hadd_epi32(kbc_dot_pairs_hi_{pc}, kbc_dot_pairs_hi_{pc});\n\
+         \x20   const __m256i kbc_dot_lanes_lo_{pc} = _mm256_permutevar8x32_epi32(kbc_dot_sums_lo_{pc}, _mm256_setr_epi32(0, 1, 4, 5, 0, 1, 4, 5));\n\
+         \x20   const __m256i kbc_dot_lanes_hi_{pc} = _mm256_permutevar8x32_epi32(kbc_dot_sums_hi_{pc}, _mm256_setr_epi32(0, 1, 4, 5, 0, 1, 4, 5));\n\
+         \x20   const __m256i kbc_dot_vector_{pc} = _mm256_permute2x128_si256(kbc_dot_lanes_lo_{pc}, kbc_dot_lanes_hi_{pc}, 0x20);"
+    )
+    .unwrap();
+    if mode == 1 {
+        output.push_str("    const __m256i kbc_dot_corrected_");
+        write!(
+            output,
+            "{pc} = _mm256_add_epi32(kbc_dot_vector_{pc}, _mm256_set1_epi32(131072));\n"
+        )
+        .unwrap();
+    }
+    let dot = if mode == 1 {
+        format!("kbc_dot_corrected_{pc}")
+    } else {
+        format!("kbc_dot_vector_{pc}")
+    };
+    writeln!(
+        output,
+        "    const __m256i kbc_dot_acc_{pc} = _mm256_add_epi32(kbc_dot_c_{pc}, {dot});"
+    )
+    .unwrap();
+    if flags & 4 != 0 {
+        if mode == 1 {
+            writeln!(
+                output,
+                "    const __m256i kbc_dot_unsigned_sign_{pc} = _mm256_set1_epi32((int)0x80000000u);\n\
+                 \x20   const __m256i kbc_dot_overflow_{pc} = _mm256_cmpgt_epi32(\n\
+                 \x20       _mm256_xor_si256(kbc_dot_c_{pc}, kbc_dot_unsigned_sign_{pc}),\n\
+                 \x20       _mm256_xor_si256(kbc_dot_acc_{pc}, kbc_dot_unsigned_sign_{pc}));\n\
+                 \x20   const __m256i kbc_dot_result_{pc} = _mm256_blendv_epi8(kbc_dot_acc_{pc}, _mm256_set1_epi32(-1), kbc_dot_overflow_{pc});"
+            )
+            .unwrap();
+        } else {
+            writeln!(
+                output,
+                "    const __m256i kbc_dot_overflow_bits_{pc} = _mm256_and_si256(\n\
+                 \x20       _mm256_xor_si256(kbc_dot_c_{pc}, kbc_dot_acc_{pc}),\n\
+                 \x20       _mm256_xor_si256({dot}, kbc_dot_acc_{pc}));\n\
+                 \x20   const __m256i kbc_dot_overflow_{pc} = _mm256_cmpgt_epi32(_mm256_setzero_si256(), kbc_dot_overflow_bits_{pc});\n\
+                 \x20   const __m256i kbc_dot_limit_{pc} = _mm256_blendv_epi8(_mm256_set1_epi32(INT32_MAX), _mm256_set1_epi32(INT32_MIN), _mm256_srai_epi32(kbc_dot_c_{pc}, 31));\n\
+                 \x20   const __m256i kbc_dot_result_{pc} = _mm256_blendv_epi8(kbc_dot_acc_{pc}, kbc_dot_limit_{pc}, kbc_dot_overflow_{pc});"
+            )
+            .unwrap();
+        }
+        emit_vector_store(output, rd, format!("kbc_dot_result_{pc}"));
+    } else {
+        emit_vector_store(output, rd, format!("kbc_dot_acc_{pc}"));
+    }
+    Ok(())
+}
+
+fn emit_vector_dot4_scalar(
     output: &mut String,
     pc: usize,
     rd: usize,

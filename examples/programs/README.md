@@ -106,7 +106,7 @@ The CPU instruction corpus builds through the AVX2 AOT backend:
 
 ```powershell
 cargo run -- aot examples\programs\cpu_instruction_conformance.kbcasm -o target\debug\cpu_instructions_aot.c
-gcc -std=c11 -O2 -mavx2 target\debug\cpu_instructions_aot.c -lm -o target\debug\cpu_instructions_aot.exe
+gcc -std=c11 -O2 -mavx2 -mfma target\debug\cpu_instructions_aot.c -lm -o target\debug\cpu_instructions_aot.exe
 target\debug\cpu_instructions_aot.exe
 ```
 
@@ -122,19 +122,19 @@ references; the CLI displays it as a decimal `r0` value. The PPM AOT output
 uses AVX2 loads/stores for the 224-byte output prefix and scalar accesses for
 the 23-byte tail.
 
-Generate and compile the PPM AOT version with an AVX2-enabled C compiler:
+Generate and compile the PPM AOT version with an AVX2/FMA3-enabled C compiler:
 
 ```powershell
 cargo run -- aot examples\programs\ppm_image_pipeline.kbcasm -o target\debug\ppm_aot.c
-gcc -std=c11 -O2 -mavx2 target\debug\ppm_aot.c -o target\debug\ppm_aot.exe
+gcc -std=c11 -O2 -mavx2 -mfma target\debug\ppm_aot.c -o target\debug\ppm_aot.exe
 target\debug\ppm_aot.exe
 ```
 
-The quantized MLP also builds through `kbc aot` and the AVX2-enabled C compiler:
+The quantized MLP also builds through `kbc aot` and the AVX2/FMA3-enabled C compiler:
 
 ```powershell
 cargo run -- aot examples\programs\quantized_mlp.kbcasm -o target\debug\quantized_mlp_aot.c
-gcc -std=c11 -O2 -mavx2 target\debug\quantized_mlp_aot.c -o target\debug\quantized_mlp_aot.exe
+gcc -std=c11 -O2 -mavx2 -mfma target\debug\quantized_mlp_aot.c -o target\debug\quantized_mlp_aot.exe
 target\debug\quantized_mlp_aot.exe
 ```
 
@@ -143,7 +143,7 @@ links the math library:
 
 ```powershell
 cargo run -- aot examples\programs\particle_simulation.kbcasm -o target\debug\particle_simulation_aot.c
-gcc -std=c11 -O2 -mavx2 -ffp-contract=off target\debug\particle_simulation_aot.c -lm -o target\debug\particle_simulation_aot.exe
+gcc -std=c11 -O2 -mavx2 -mfma -ffp-contract=off target\debug\particle_simulation_aot.c -lm -o target\debug\particle_simulation_aot.exe
 target\debug\particle_simulation_aot.exe
 ```
 
@@ -151,6 +151,6 @@ Generate and compile the instruction corpus AOT version:
 
 ```powershell
 cargo run -- aot examples\programs\cpu_instruction_conformance.kbcasm -o target\debug\cpu_instructions_aot.c
-gcc -std=c11 -O2 -mavx2 target\debug\cpu_instructions_aot.c -lm -o target\debug\cpu_instructions_aot.exe
+gcc -std=c11 -O2 -mavx2 -mfma target\debug\cpu_instructions_aot.c -lm -o target\debug\cpu_instructions_aot.exe
 target\debug\cpu_instructions_aot.exe
 ```

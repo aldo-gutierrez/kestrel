@@ -53,8 +53,9 @@ For a one-off C or AOT build, set `$gcc` to the compiler path found using
 & $gcc -std=c11 -O2 examples\programs\rle_codec.c -o target\debug\rle_codec_c.exe
 target\debug\rle_codec_c.exe
 cargo run -- aot examples\programs\rle_codec.kbcasm -o target\debug\rle_codec_aot.c
-& $gcc -std=c11 -O2 -mavx2 target\debug\rle_codec_aot.c -lm -o target\debug\rle_codec_aot.exe
+& $gcc -std=c11 -O2 -mavx2 -mfma target\debug\rle_codec_aot.c -lm -o target\debug\rle_codec_aot.exe
 target\debug\rle_codec_aot.exe
 ```
 
-The generated AOT executables require an AVX2-capable x86-64 processor.
+The generated AOT executables require an AVX2- and FMA3-capable x86-64
+processor.

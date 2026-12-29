@@ -19,10 +19,10 @@ during generation rather than interpreted or silently approximated.
 It currently requires an entry function with no arguments and one integer
 result. It lowers TLS and local-tag exception handling, but rejects imports,
 relocations, and imported exception tags.
-The generated program must be compiled for AVX2 (for example, with GCC's
-`-mavx2`) and run on an AVX2-capable x86-64 machine. AVX-512 dispatch is not
-implemented yet. Floating-point AOT output uses C math-library functions and
-must be linked accordingly (for GCC, add `-lm`).
+The generated program must be compiled for AVX2 and FMA3 (for example, with
+GCC's `-mavx2 -mfma`) and run on an x86-64 machine supporting both. AVX-512
+dispatch is not implemented yet. Floating-point AOT output uses C math-library
+functions and must be linked accordingly (for GCC, add `-lm`).
 
 | KBC instruction | AVX2 mapping | Count | Cycles (est.) | Notes |
 |---|---|---|---|---|
@@ -111,12 +111,12 @@ must be linked accordingly (for GCC, add `-lm`).
 | `vsub` | Integer: `vpsubb/w/d/q`; FP: `vsubps/pd` | 1-4 | 2-12 | Select lane width. |
 | `vmul` | i16 `vpmullw`; i32 `vpmulld`; f32 `vmulps`; f64 `vmulpd`; i8/i64 sequences | 2-16 | 2-48 | i8 widens to i16 and repacks; i64 uses unsigned 32x32 products plus shifts/adds through `vr15`. |
 | `vfdiv` | `vdivps`/`vdivpd` | 1 | 1-3 | Four or eight lanes according to type. |
-| `vfma` | `vfmadd213/132/231ps/pd` | 1-6 | 1-18 | FMA3 is guaranteed; alias-aware 213/132/231 avoids copies. |
+| `vfma` | `vfmadd213/132/231ps/pd` | 1-6 | 1-18 | FMA3 is required; alias-aware 213/132/231 avoids copies. |
 | `vfsqrt` | `vsqrtps`/`vsqrtpd` | 1 | 4-12 | Native lane-wise square root. |
 | `vabs` / `vneg` | Integer sign masks or FP sign-mask/XOR sequences | 1 | 1-3 | Integer abs may require sign mask and `vpadd`/`vpsub`; f32/f64 toggle or clear sign bits. |
 | `vand` / `vor` / `vxor` / `vnot` | `vpand`/`vpandn`/`vpor`/`vpxor` | 1 | 1-3 | `vnot` can be `vpandn` with an all-ones operand or `vpxor` with `-1`. |
-| `vmin` | Integer: `vpmin[b/w/d]` signed/unsigned forms; i64/FP sequences | 2-12 | 2-36 | AVX2 pmin/d variants require SSE4.1 for integer signed/unsigned widths; i64 has no direct native AVX2 min. FP requires `minNum` semantics. |
-| `vmax` | Integer: `vpmax[b/w/d]` signed/unsigned forms; i64/FP sequences | 2-12 | 2-36 | AVX2 pmax/d variants require SSE4.1 for integer signed/unsigned widths; i64 has no direct native AVX2 max. FP requires `maxNum` semantics. |
+| `vmin` | Integer: `vpmin[b/w/d]` signed/unsigned forms; i64 `vpcmpgtq` + `vpblendvb`; FP sequences | 2-12 | 2-36 | AVX2 pmin/d variants require SSE4.1 for integer signed/unsigned widths; unsigned i64 compares bias both operands by the sign bit. FP requires `minNum` semantics. |
+| `vmax` | Integer: `vpmax[b/w/d]` signed/unsigned forms; i64 `vpcmpgtq` + `vpblendvb`; FP sequences | 2-12 | 2-36 | AVX2 pmax/d variants require SSE4.1 for integer signed/unsigned widths; unsigned i64 compares bias both operands by the sign bit. FP requires `maxNum` semantics. |
 | `vfround` | `roundps/pd` | 1 | 1-3 | SSE4.1 provides the native vector rounding instructions. |
 | `vshift.gpr` | i8 mask+shift/sequence; i16 native; i32/i64 native | 2-12 | 2-36 | Mask uniform count by `SEW-1`; i64 arithmetic right uses sign emulation. |
 | `vshift.vr` | i32 `vpsllvd/vpsrlvd/vpsravd`; i64 `vpsllvq/vpsrlvq` | 8-32 | 8-96 | Per-lane i32 variants require AVX2; i64 arithmetic right is emulated. |
@@ -133,12 +133,12 @@ must be linked accordingly (for GCC, add `-lm`).
 | `vreverse` | i8 `vpshufb`; i16/i32/i64 `vpshuf*` plus 128/256 half reversal | 2-16 | 2-48 | i8 uses byte permutation; all widths require cross-lane and cross-half sequences. |
 | `vpermute` | i32 `vpermd`/`vpermps`; i64 `vpermq` | 4-16 | 4-48 | Both need AVX2; validate indices and out-of-range behavior in the lowering. |
 | `vshuffle128.b` | `vpshufb` within 128-bit halves | 2-4 | 3-12 | AVX2 128-bit lane behavior; explicit zero fill for indices outside the strict range. |
-| `vreduce` | i/f add: `vextracti/f128` + log-tree; min/max/and/or/xor: same then scalar | 3-12 | 3-36 | Use `vhaddps/pd` only for FP reductions where the exact rounding order is not externally visible. |
+| `vreduce` | Integer: AVX2 permute/shuffle tree + packed op; FP: scalar fold | 2-10 | 3-30 | Integer reductions preserve lane-width wrapping and signedness; FP keeps the scalar fold for exact rounding order and `minNum`/`maxNum` semantics. |
 | `vcvt.i2f` | i32: `vcvtdq2ps`; i64Ã¢â€ â€™f64: split/sequence | 2-8 | 2-24 | i64 signed/unsigned to f64 requires software or scalar sequence with exact rounding. |
 | `vcvt.f2i.sat` | `vcvtps2dq`/`vcvtpd2dq` + clamp/NaN fixups | 2-8 | 2-24 | Native conversion behavior differs; add saturating and NaN-to-zero handling. |
 | `vcvt.widen` | i8→i16: `vpmovsxbw/vpmovzxbw`; i16→i32; i32→i64; f32→f64; `f16→f32` (`vcvtph2ps` F16C); `bf16→f32` (`vpmovzxwd`+`vpslld 16`) | 1-8 | 2-24 | Low/high half; `f16`/`bf16` require `CAP_AI_TYPES`. |
 | `vcvt.narrow` | `vpackss*/vpackus*` for integers; `vcvtpd2ps`/pair packing for FP; `f32→f16` (`vcvtps2ph` F16C); `f32→bf16` (RNE) | 2-10 | 2-30 | Integer saturation is selected by signedness; FP uses RNE (`f32→f16`/`bf16` require `CAP_AI_TYPES`). |
-| `vavg` | i8 `vpavgb`; i16 `vpavgw`; i32/i64 widening or scalar sequences | 2-16 | 2-48 | AVX2 native forms cover 8/16-bit averages; i32/i64 require widening, add-1, and shift. |
+| `vavg` | u8 `vpavgb`; u16 `vpavgw`; i32/i64 bitwise average sequences | 2-16 | 2-48 | Signed i8/i16 retain scalar handling; wide integer averages avoid overflow using xor/and, shifts, and a rounding correction. |
 | `ld.idx` | `lea r, [base+index*scale]` + `mov` | 2 | 2-6 | Scale is exactly 1/2/4/8; load is unaligned-safe. |
 | `st.idx` | `lea r, [base+index*scale]` + `mov [mem],source` | 2 | 2-6 | Scale is exactly 1/2/4/8; store is unaligned-safe. |
 | `lea.global` | Address pool/TLS or `mov r64,rip-relative` | 1-2 | 2-6 | Load-time relocation patches the global address. |

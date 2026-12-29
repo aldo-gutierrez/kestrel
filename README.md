@@ -96,15 +96,15 @@ generate and build the RLE program in the same PowerShell session:
 
 ```powershell
 cargo run --release -- aot examples\programs\rle_codec.kbcasm -o "$env:TEMP\rle_codec_aot.c"
-& $gcc -std=c11 -O2 -mavx2 "$env:TEMP\rle_codec_aot.c" -o "$env:TEMP\rle_codec_aot.exe"
+& $gcc -std=c11 -O2 -mavx2 -mfma "$env:TEMP\rle_codec_aot.c" -o "$env:TEMP\rle_codec_aot.exe"
 & "$env:TEMP\rle_codec_aot.exe"
 ```
 
-The generated executable targets AVX2 and requires an AVX2-capable x86-64
-processor. The RLE bytecode has no vector instructions, so it does not exercise
-the vector-op lowering; AVX-512 runtime dispatch is not implemented yet. Its
-`result=` fingerprint matches the C/Rust examples, but the AOT output does not
-yet print their detailed lengths, hashes, and encoded hex dump.
+The generated executable targets AVX2 and FMA3 and requires an x86-64 processor
+supporting both. The RLE bytecode has no vector instructions, so it does not
+exercise the vector-op lowering; AVX-512 runtime dispatch is not implemented
+yet. Its `result=` fingerprint matches the C/Rust examples, but the AOT output
+does not yet print their detailed lengths, hashes, and encoded hex dump.
 
 Run the compiler-backed cross-language parity checks (C, Rust, KBC interpreter,
 and generated AOT C) with:

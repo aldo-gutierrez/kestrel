@@ -170,6 +170,37 @@ buffer:
 }
 
 #[test]
+fn aot_lowers_i64_minmax_and_abs_with_avx2() {
+    let source = "\
+.sig main_sig () -> (u64)
+.entry main
+.func main main_sig
+  addi r1, r0, -123
+  addi r2, r0, 456
+  vbroadcast.i64 vr1, r1
+  vbroadcast.i64 vr2, r2
+  vmin.i64 vr3, vr1, vr2
+  vmin.u64 vr4, vr1, vr2
+  vmax.i64 vr5, vr1, vr2
+  vmax.u64 vr6, vr1, vr2
+  vabs.i64 vr7, vr1
+  vextract.u64 r0, vr6[0]
+  ret
+.end
+";
+    let bytes = kestrel::assemble(source).unwrap();
+    let mut module = kestrel::Module::parse(&bytes).unwrap();
+
+    assert_eq!(module.run().unwrap().r0, (-123i64) as u64);
+    let module = kestrel::Module::parse(&bytes).unwrap();
+    let generated = kestrel::aot::generate_c(&module).unwrap();
+    assert_eq!(generated.matches("_mm256_cmpgt_epi64").count(), 5);
+    assert!(generated.contains("_mm256_xor_si256"));
+    assert!(generated.contains("_mm256_sub_epi64"));
+    assert!(generated.contains("Scalar fallback retained for reference"));
+}
+
+#[test]
 fn cpu_instruction_conformance_runs_in_interpreter_and_generates_aot() {
     let source = include_str!("../examples/programs/cpu_instruction_conformance.kbcasm");
     let bytes = kestrel::assemble(source).unwrap();
@@ -179,6 +210,264 @@ fn cpu_instruction_conformance_runs_in_interpreter_and_generates_aot() {
     let module = kestrel::Module::parse(&bytes).unwrap();
     let generated = kestrel::aot::generate_c(&module).unwrap();
     assert!(generated.contains("_mm256_loadu_si256"));
+    assert!(generated.contains("_mm256_madd_epi16"));
+    assert!(generated.contains("Scalar fallback retained for reference"));
+}
+
+#[test]
+fn aot_lowers_vdot4_modes_with_avx2() {
+    let source = "\
+.cap CAP_AI_ML
+.sig main_sig () -> (u64)
+.entry main
+.rodata
+  .align 32
+vector_a:
+  .bytes 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128
+  .bytes 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128
+vector_b:
+  .bytes 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128
+  .bytes 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128
+signed_acc:
+  .i32 2147483637, 0, 0, 0, 0, 0, 0, 0
+unsigned_acc:
+  .i32 -11, 0, 0, 0, 0, 0, 0, 0
+.end
+.func main main_sig
+  vload.const vr1, vector_a
+  vload.const vr2, vector_b
+  vload.const vr3, signed_acc
+  vload.const vr4, unsigned_acc
+  vdot4.s8s8.sat vr5, vr1, vr2, vr3
+  vdot4.u8u8.sat vr6, vr1, vr2, vr4
+  vdot4.u8s8.wrap vr7, vr1, vr2, vr3
+  vextract.i32 r1, vr5[0]
+  vextract.i32 r2, vr6[0]
+  vextract.i32 r3, vr7[0]
+  add r0, r0, r1
+  add r0, r0, r2
+  add r0, r0, r3
+  ret
+.end
+";
+    let bytes = kestrel::assemble(source).unwrap();
+    let mut module = kestrel::Module::parse(&bytes).unwrap();
+
+    assert_eq!(module.run().unwrap().r0, 8_589_869_043);
+    let module = kestrel::Module::parse(&bytes).unwrap();
+    let generated = kestrel::aot::generate_c(&module).unwrap();
+    assert!(generated.contains("_mm256_madd_epi16"));
+    assert!(generated.contains("_mm256_set1_epi32(131072)"));
+    assert!(generated.contains("_mm256_srai_epi32"));
+}
+
+#[test]
+fn aot_lowers_i8_and_i64_vector_multiply_with_avx2() {
+    let source = "\
+.sig main_sig () -> (u64)
+.entry main
+.rodata
+  .align 32
+bytes_a:
+  .bytes 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16
+  .bytes 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32
+bytes_b:
+  .bytes 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17
+  .bytes 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17
+words_a:
+  .u64 4294967299, 4, 5, 6
+words_b:
+  .u64 8589934597, 6, 7, 8
+.end
+.func main main_sig
+  vload.const vr1, bytes_a
+  vload.const vr2, bytes_b
+  vmul.i8 vr3, vr1, vr2
+  vmul.u8 vr4, vr1, vr2
+  vload.const vr5, words_a
+  vload.const vr6, words_b
+  vmul.i64 vr7, vr5, vr6
+  vmul.u64 vr8, vr5, vr6
+  vextract.i8 r1, vr3[0]
+  vextract.u8 r2, vr4[0]
+  vextract.u8 r3, vr3[8]
+  vextract.u8 r4, vr3[16]
+  vextract.i64 r5, vr7[0]
+  vextract.u64 r6, vr8[0]
+  add r0, r0, r1
+  add r0, r0, r2
+  add r0, r0, r3
+  add r0, r0, r4
+  add r0, r0, r5
+  add r0, r0, r6
+  ret
+.end
+";
+    let bytes = kestrel::assemble(source).unwrap();
+    let mut module = kestrel::Module::parse(&bytes).unwrap();
+
+    assert_eq!(module.run().unwrap().r0, 94_489_280_762);
+    let module = kestrel::Module::parse(&bytes).unwrap();
+    let generated = kestrel::aot::generate_c(&module).unwrap();
+    assert!(generated.contains("_mm256_packus_epi16"));
+    assert!(generated.contains("_mm256_mul_epu32"));
+    assert!(generated.contains("_mm256_slli_epi64"));
+    assert!(generated.contains("Scalar fallback retained for reference"));
+}
+
+#[test]
+fn aot_lowers_integer_vector_reductions_with_avx2() {
+    let source = "\
+.sig main_sig () -> (u64)
+.entry main
+.rodata
+  .align 32
+vector_input:
+  .bytes 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
+  .bytes 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
+.end
+.func main main_sig
+  vload.const vr1, vector_input
+  vreduce.add.i8 vr2, vr1
+  vreduce.min.u8 vr3, vr1
+  vreduce.max.i64 vr4, vr1
+  vreduce.xor.i32 vr5, vr1
+  vreduce.and.i16 vr6, vr1
+  vreduce.or.u16 vr7, vr1
+  vreduce.max.u32 vr8, vr1
+  vextract.u8 r0, vr3[0]
+  ret
+.end
+";
+    let bytes = kestrel::assemble(source).unwrap();
+    let mut module = kestrel::Module::parse(&bytes).unwrap();
+
+    assert_eq!(module.run().unwrap().r0, 1);
+    let module = kestrel::Module::parse(&bytes).unwrap();
+    let generated = kestrel::aot::generate_c(&module).unwrap();
+    assert!(generated.contains("_mm256_shuffle_epi8"));
+    assert!(generated.contains("_mm256_permute2x128_si256"));
+    assert!(generated.contains("_mm256_min_epu8"));
+    assert!(generated.contains("_mm256_and_si256"));
+    assert!(generated.contains("_mm256_or_si256"));
+    assert!(generated.contains("_mm256_max_epu32"));
+    assert!(generated.contains("_mm256_cmpgt_epi64"));
+    assert!(generated.contains("Scalar fallback retained for reference"));
+}
+
+#[test]
+fn aot_lowers_wide_vector_averages_with_avx2() {
+    let source = "\
+.sig main_sig () -> (u64)
+.entry main
+.rodata
+  .align 32
+i32_a:
+  .i32 -2147483648, 2147483647, -3, 4, 0, 1, -1, 7
+i32_b:
+  .i32 2147483647, -2147483648, 0, -4, 1, 2, 1, -7
+u32_a:
+  .u32 4294967295, 0, 1, 2, 3, 4, 5, 6
+u32_b:
+  .u32 0, 1, 2, 3, 4, 5, 6, 7
+i64_a:
+  .i64 -9223372036854775808, 9223372036854775807, -3, 4
+i64_b:
+  .i64 9223372036854775807, -9223372036854775808, 0, -4
+u64_a:
+  .u64 18446744073709551615, 0, 1, 2
+u64_b:
+  .u64 0, 1, 2, 3
+.end
+.func main main_sig
+  vload.const vr1, i32_a
+  vload.const vr2, i32_b
+  vavg.i32 vr3, vr1, vr2
+  vextract.i32 r1, vr3[0]
+  vload.const vr1, u32_a
+  vload.const vr2, u32_b
+  vavg.u32 vr4, vr1, vr2
+  vextract.u32 r2, vr4[0]
+  vload.const vr1, i64_a
+  vload.const vr2, i64_b
+  vavg.i64 vr5, vr1, vr2
+  vextract.i64 r3, vr5[0]
+  vload.const vr1, u64_a
+  vload.const vr2, u64_b
+  vavg.u64 vr6, vr1, vr2
+  vextract.u64 r4, vr6[0]
+  add r0, r0, r1
+  add r0, r0, r2
+  add r0, r0, r3
+  add r0, r0, r4
+  ret
+.end
+";
+    let bytes = kestrel::assemble(source).unwrap();
+    let mut module = kestrel::Module::parse(&bytes).unwrap();
+
+    assert_eq!(module.run().unwrap().r0, 9_223_372_039_002_259_456);
+    let module = kestrel::Module::parse(&bytes).unwrap();
+    let generated = kestrel::aot::generate_c(&module).unwrap();
+    assert!(generated.contains("_mm256_srai_epi32"));
+    assert!(generated.contains("_mm256_srli_epi32"));
+    assert!(generated.contains("_mm256_cmpgt_epi64"));
+    assert!(generated.contains("_mm256_srli_epi64"));
+    assert!(generated.contains("Scalar fallback retained for reference"));
+}
+
+#[test]
+fn aot_lowers_vfma_variants_with_fma3() {
+    let source = "\
+.sig main_sig () -> (u64)
+.entry main
+.rodata
+  .align 32
+ones_f32:
+  .u32 1065353216, 1065353216, 1065353216, 1065353216, 1065353216, 1065353216, 1065353216, 1065353216
+ones_f64:
+  .u64 4607182418800017408, 4607182418800017408, 4607182418800017408, 4607182418800017408
+zero_vector:
+  .zero 32
+.end
+.func main main_sig
+  vload.const vr1, ones_f32
+  vload.const vr2, ones_f32
+  vload.const vr3, zero_vector
+  vfmadd.f32 vr3, vr1, vr2, vr3
+  vfmsub.f32 vr3, vr1, vr2, vr3
+  vfnmadd.f32 vr3, vr1, vr2, vr3
+  vfnmsub.f32 vr3, vr1, vr2, vr3
+  vload.const vr4, ones_f64
+  vload.const vr5, ones_f64
+  vload.const vr6, zero_vector
+  vfmadd.f64 vr6, vr4, vr5, vr6
+  vfmsub.f64 vr6, vr4, vr5, vr6
+  vfnmadd.f64 vr6, vr4, vr5, vr6
+  vfnmsub.f64 vr6, vr4, vr5, vr6
+  vextract.f64 r0, vr6[0]
+  ret
+.end
+";
+    let bytes = kestrel::assemble(source).unwrap();
+    let mut module = kestrel::Module::parse(&bytes).unwrap();
+
+    assert_eq!(module.run().unwrap().r0, 0);
+    let module = kestrel::Module::parse(&bytes).unwrap();
+    let generated = kestrel::aot::generate_c(&module).unwrap();
+    for intrinsic in [
+        "_mm256_fmadd_ps",
+        "_mm256_fmsub_ps",
+        "_mm256_fnmadd_ps",
+        "_mm256_fnmsub_ps",
+        "_mm256_fmadd_pd",
+        "_mm256_fmsub_pd",
+        "_mm256_fnmadd_pd",
+        "_mm256_fnmsub_pd",
+    ] {
+        assert!(generated.contains(intrinsic), "missing {intrinsic}");
+    }
+    assert!(generated.contains("Scalar fallback retained for reference"));
 }
 
 #[test]
