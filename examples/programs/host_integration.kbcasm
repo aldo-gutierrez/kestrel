@@ -1,0 +1,193 @@
+.checksum crc32c
+.cap CAP_ATOMICS CAP_TLS CAP_EH
+.sig init_sig () -> ()
+.sig worker_sig extern_c (u64) -> (u64)
+.sig summary_sig extern_c (u64, u64, u64, u64) -> (u64)
+.sig transform_sig extern_c (u64, u64) -> (u64)
+.sig job_error_sig (u64, u64) -> ()
+.sig hash_sig (u64, u64, u64) -> (u64)
+.entry initialize
+.import "transform" transform_sig
+.export "worker" worker
+.export "summary" summary
+.tag job_error job_error_sig local
+
+.rodata
+fnv_offset:
+  .u64 14695981039346656037
+fnv_prime:
+  .u64 1099511628211
+.end
+
+.data
+processed:
+  .zero 8
+counter:
+  .zero 8
+max_job:
+  .zero 8
+exception_count:
+  .zero 8
+rethrow_count:
+  .zero 8
+summary_data:
+  .zero 80
+.end
+
+.tdata
+tls_sum:
+  .u64 0
+.end
+
+.func initialize init_sig
+  lea.global r1, processed
+  xor r0, r0, r0
+  atomic.store.i64.seq_cst [r1], r0
+  lea.global r1, counter
+  atomic.store.i64.seq_cst [r1], r0
+  lea.global r1, max_job
+  atomic.store.i64.seq_cst [r1], r0
+  lea.global r1, exception_count
+  atomic.store.i64.seq_cst [r1], r0
+  lea.global r1, rethrow_count
+  atomic.store.i64.seq_cst [r1], r0
+  ret
+.end
+
+.func worker worker_sig extern_c
+  .eh_region worker_outer_start worker_outer_end { catch.all.ref -> worker_outer_catch }
+  .eh_region worker_inner_start worker_inner_end parent=0 { catch.ref job_error -> worker_inner_catch }
+  mov r10, r0
+  xor r11, r11, r11
+  xor r12, r12, r12
+  xor r13, r13, r13
+  addi r13, r13, 256
+worker_loop:
+  br.ge.u r11, r13, worker_finish
+worker_outer_start:
+worker_inner_start:
+  xor r5, r5, r5
+  addi r5, r5, 97
+  rem.u r6, r11, r5
+  br.nz r6, worker_valid
+  mov r0, r10
+  mov r1, r11
+  eh.throw job_error
+worker_inner_end:
+worker_valid:
+  mov r0, r10
+  mov r1, r11
+  call.ffi transform
+
+  lea.global r3, counter
+  xor r4, r4, r4
+  addi r4, r4, 1
+  atomic.add.i64.seq_cst r5, [r3], r4
+
+  tls.addr r3, tls_sum
+  ld.u64 r4, [r3]
+  add r4, r4, r0
+  st.u64 r4, [r3]
+
+  shli r14, r10, 32
+  or r14, r14, r11
+  lea.global r3, max_job
+worker_max_loop:
+  atomic.load.i64.seq_cst r4, [r3]
+  br.ge.u r4, r14, worker_next
+  atomic.cas.i64.seq_cst r5, [r3], r4, r14
+  br.ne r5, r4, worker_max_loop
+  jmp worker_next
+
+worker_inner_catch:
+  mov r11, r1
+  xor r5, r5, r5
+  addi r5, r5, 194
+  rem.u r6, r11, r5
+  br.z r6, worker_rethrow
+  lea.global r3, exception_count
+  xor r4, r4, r4
+  addi r4, r4, 1
+  atomic.add.i64.seq_cst r5, [r3], r4
+  eh.drop r8
+  jmp worker_next
+worker_rethrow:
+  lea.global r3, rethrow_count
+  xor r4, r4, r4
+  addi r4, r4, 1
+  atomic.add.i64.seq_cst r5, [r3], r4
+  eh.throw.ref r8
+worker_outer_end:
+worker_outer_catch:
+  lea.global r3, exception_count
+  xor r4, r4, r4
+  addi r4, r4, 1
+  atomic.add.i64.seq_cst r5, [r3], r4
+  eh.drop r8
+  jmp worker_next
+worker_next:
+  lea.global r3, processed
+  xor r4, r4, r4
+  addi r4, r4, 1
+  atomic.add.i64.seq_cst r5, [r3], r4
+  addi r11, r11, 1
+  jmp worker_loop
+worker_finish:
+  atomic.fence.seq_cst
+  tls.addr r3, tls_sum
+  ld.u64 r0, [r3]
+  ret
+.end
+
+.func summary summary_sig extern_c
+  lea.global r5, summary_data
+  st.u64 r0, [r5 + 40]
+  st.u64 r1, [r5 + 48]
+  st.u64 r2, [r5 + 56]
+  st.u64 r3, [r5 + 64]
+  add r6, r0, r1
+  add r6, r6, r2
+  add r6, r6, r3
+  st.u64 r6, [r5 + 72]
+
+  lea.global r7, processed
+  atomic.load.i64.seq_cst r8, [r7]
+  st.u64 r8, [r5 + 0]
+  lea.global r7, exception_count
+  atomic.load.i64.seq_cst r8, [r7]
+  st.u64 r8, [r5 + 8]
+  lea.global r7, rethrow_count
+  atomic.load.i64.seq_cst r8, [r7]
+  st.u64 r8, [r5 + 16]
+  lea.global r7, counter
+  atomic.load.i64.seq_cst r8, [r7]
+  st.u64 r8, [r5 + 24]
+  lea.global r7, max_job
+  atomic.load.i64.seq_cst r8, [r7]
+  st.u64 r8, [r5 + 32]
+
+  lea.global r0, summary_data
+  xor r1, r1, r1
+  addi r1, r1, 80
+  ld.const r2, fnv_offset
+  call hash_bytes
+  ret
+.end
+
+.func hash_bytes hash_sig
+  mov r4, r0
+  mov r5, r1
+  mov r6, r2
+  ld.const r8, fnv_prime
+  xor r7, r7, r7
+hash_loop:
+  br.ge.u r7, r5, hash_done
+  ld.idx.u8 r9, [r4 + r7]
+  xor r6, r6, r9
+  mul r6, r6, r8
+  addi r7, r7, 1
+  jmp hash_loop
+hash_done:
+  mov r0, r6
+  ret
+.end

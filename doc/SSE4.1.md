@@ -100,9 +100,9 @@ SSE4.2 and POPCNT are not guaranteed by SSE4.1. LZCNT/ABM, BMI1/BMI2, MOVBE, AES
 | `vfround` | `roundps/pd` low/high halves | 2 | 2-6 | Native SSE4.1 vector rounding. |
 | `vshift.gpr` | Split XMM shifts or scalar emulation | 4-24 | 4-72 | Uniform GPR count is masked by `SEW-1`; i8/i64 may require emulation. |
 | `vshift.vr` | Scalar per-lane lowering | 16-32 | 16-96 | SSE4.1 has no variable XMM shifts. |
-| `vcmp` | FP `cmpps/pd`; integer split XMM comparisons | 2-8 | 2-24 | Build lane sign-MSB XMM masks for low/high halves. |
+| `vcmp` | FP `cmpps/pd`; integer split XMM comparisons (+ combine via `vr15`) | 2-10 | 2-30 | Build lane sign-MSB XMM masks for low/high halves; `flags8[5:4]` combines into `vr14`. |
 | `vtail.mask` | Scalar tail or split XMM/SSE mask generation | 4-32 | 4-96 | No native fault-safe packed tail load/store for all widths. |
-| `vmask.op` | Split XMM mask operations | 2-8 | 2-24 | Use `andps/pand`, `orps/por`, `xorps/pxor`, or `andnps/pandn`. |
+| `vmask.op` | `not`: split XMM invert; GPR `and/or/xor/from_gpr`: expand `rb` + `pand/por/pxor` | 2-12 | 2-36 | Expand packed GPR bitmask `rb` into canonical low/high XMM masks. |
 | `vmask.test` | Extract/pack XMM sign MSBs into GPR | 4-12 | 4-36 | Test low/high halves and assemble a canonical little-endian bitmask. |
 | `vselect` | `blendvps/pd` split; integer `pblendvb` twice | 2-6 | 2-18 | SSE4.1 variable blend instructions operate on XMM halves. |
 | `vbroadcast` | `movd/ss/sd/movq` + XMM shuffle/unpack | 2-8 | 2-24 | i16/i8 widen and use `punpck`/`pshufb`; copy each half. |
@@ -116,8 +116,8 @@ SSE4.2 and POPCNT are not guaranteed by SSE4.1. LZCNT/ABM, BMI1/BMI2, MOVBE, AES
 | `vreduce` | Split XMM halves + horizontal/min/max/log-tree | 4-16 | 4-48 | Scalar or XMM horizontal sequences. |
 | `vcvt.i2f` | i32 `cvtdq2ps` twice; i64â†’f64 split or scalar | 4-16 | 4-48 | i64 conversion may require software or scalar lanes. |
 | `vcvt.f2i.sat` | `cvtps2dq/cvtpd2dq` split + clamp/NaN fixups | 4-16 | 4-48 | Native conversion behavior differs. |
-| `vcvt.widen` | Split XMM widening instructions or scalar lanes | 4-16 | 4-48 | i8â†’i16, i16â†’i32, i32â†’i64, f32â†’f64; signed/unsigned form matters. |
-| `vcvt.narrow` | Split `packss*/packus*` or FP pair conversion | 4-16 | 4-48 | Integer saturation is selected by signedness. |
+| `vcvt.widen` | Split XMM widening instructions or scalar/software (`f16`/`bf16`→`f32`) | 4-16 | 4-48 | i8→i16, i16→i32, i32→i64, f32→f64; `f16`/`bf16` require `CAP_AI_TYPES`. |
+| `vcvt.narrow` | Split `packss*/packus*` or FP pair conversion (`f32`→`f16`/`bf16` RNE) | 4-18 | 4-54 | Integer saturation by signedness; `f32→f16`/`bf16` require `CAP_AI_TYPES`. |
 | `vavg` | i8 `pavgb` twice; i16 `pavgw` twice; i32/i64 widening or scalar | 4-16 | 4-48 | Use exact add-1 division semantics. |
 | `ld.idx` | `lea r,[base+index*scale]` + `mov` | 2 | 2-6 | Scale 1/2/4/8. |
 | `st.idx` | `lea r,[base+index*scale]` + `mov [mem],source` | 2 | 2-6 | Scale 1/2/4/8. |
@@ -130,7 +130,9 @@ SSE4.2 and POPCNT are not guaranteed by SSE4.1. LZCNT/ABM, BMI1/BMI2, MOVBE, AES
 | `eh.throw.ref` | Side-table unwind plus opaque `exnref` check | 2-8 | 5-30 | Null reference traps and is not catchable. |
 | `eh.drop` | Host/runtime reference release | 1-4 | 2-12 | Null handle is a no-op. |
 | `pause` | `pause` | 1 | 1-3 | Spin-loop hint only. |
-| `0x6D-0x6F`, `0x7B-0x7F` | Illegal | 0 | 0 | Reserved opcode slots must be rejected. |
+| `vgather` (`0x6D`, `CAP_VGATHER`) | `pextrd`/`movq` + scalar `mov` + `pinsrd/q` into 2×XMM | 12-28 | 12-84 | SSE4.1 has no hardware gather; lower via scalar lane loop while keeping inactive lanes fault-safe. |
+| `vdot4` (`0x6E`, `CAP_AI_ML`) | Split XMM `pmovsxbw`/`pmovzxbw` + `pmaddwd` + `paddd` | 14-28 | 14-84 | Exact 32-bit accumulation across both 128-bit halves. |
+| `0x6F`, `0x7B-0x7F` | Illegal | 0 | 0 | Reserved opcode slots must be rejected. |
 | `0x80-0xFD` | Dispatch only when the matching capability is supported | 1-16 | 1-48 | Host feature and extension checks are required. |
 | `0xFE` / `0xFF` | Illegal in v1.0 | 0 | 0 | Reserved escape encodings. |
 | **Optional SSE4.2: extra string/CRC support** | `pcmpistri/pcmpistrm` or CRC32 when detected | 1-4 | 2-12 | SSE4.2 is not guaranteed by SSE4.1 and is not required for core KBC lowering. |

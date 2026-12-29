@@ -13,3 +13,106 @@ See
 [SPEC.md](doc/SPEC.md) for more details.
 
 [MATRIX.md](doc/MATRIX.md) for a language and runtime matrix.
+
+[programs/README.md](doc/programs/README.md) for the planned cross-language
+workloads and benchmark contract.
+
+## Rust reference interpreter
+
+The Rust reference interpreter parses and verifies KBC v1.0 modules before
+execution and implements all 122 allocated v1.0 opcodes (116 core + 6 optional
+v1.0 capability-gated opcodes for `CAP_TLS`, `CAP_EH`, `CAP_VGATHER`, and
+`CAP_AI_ML`) plus `CAP_AI_TYPES` (`f16`/`bf16` ↔ `f32` via `vcvt.widen`/
+`vcvt.narrow`): scalar integer and control-flow instructions, scalar
+floating-point arithmetic/FMA/rounding/conversions, direct/indirect and tail
+calls (including typed `call.ind` / `call.ind.tail`), global, fixed-frame
+stack, and per-thread TLS memory (`.tdata`/`.tbss`, `tls.addr`), structured
+exception handling (`.tags`/`.eh`, `exnref`, `eh.throw`/`eh.throw.ref`/
+`eh.drop`, and host-signaled imported tag exceptions), indexed scalar access,
+constants, load-time relocations, library modules (`entry_func = 0xFFFFFFFF`),
+C11 atomics (`CAP_ATOMICS`) backed by synchronized Rust atomic operations,
+strict single-rounded FMA (`CAP_FMA_STRICT`), and the full v1.0 vector
+instruction set (arithmetic, memory, masked loads/stores, indexed `vgather`,
+quantized 8-bit `vdot4`, masks, conversions, shuffles, permutes,
+widening/narrowing including `f16`/`bf16`, rounding averages, and horizontal
+reductions). Modules can resolve imports through the Rust `Host` callback
+interface (with safe `GuestMemory` read/write access to `.rodata`, globals,
+stack, and TLS memory) or the zero-dependency `HostRegistry` (which binds
+typed Rust and `extern "C" fn` functions directly with signature checking),
+and invoke exported or entry functions with `GuestRegisters`. Non-tail
+internal calls and `extern c` signatures support stack-overflow arguments,
+while tail calls strictly enforce register-only arguments per the
+specification.
+
+Known scope boundaries: raw dynamic `*const c_void` OS C ABI trampolines are
+deferred to the JIT/AOT backend, and v2.0 (`0xFE`/`0xFF`, `CAP_MATH_EXT`)
+extensions are not implemented. The reference interpreter limits global and
+TLS memory to 256 MiB each, each guest stack to 1 MiB, call depth to 1024, and
+execution to 10 million instructions.
+
+```text
+cargo test
+cargo run -- asm path\to\program.kbcasm -o path\to\module.kbc
+cargo run -- disasm path\to\module.kbc
+cargo run -- verify path\to\module.kbc
+cargo run -- info path\to\module.kbc
+cargo run -- run path\to\module.kbc
+```
+
+`cargo test` runs the interpreter and verifier unit tests, CLI integration tests,
+and the assembler/disassembler conformance checks. See
+[CONFORMANCE.md](doc/CONFORMANCE.md) for what those checks cover.
+
+The CLI includes a full KBC v1.0 assembler (`kbc asm`), disassembler
+(`kbc disasm`), verifier (`kbc verify`), inspector (`kbc info`), interpreter
+runner (`kbc run`), and an AVX2 AOT-to-C backend (`kbc aot`). The executable is
+native Rust code. The AOT backend emits direct C control flow, scalar
+operations, AVX2 vector lowerings, and supported TLS/exception paths;
+unsupported instructions are reported during generation. See
+[AVX2.md](doc/AVX2.md) for its current limits and lowering coverage.
+
+## Building C examples with CLion MinGW (Windows)
+
+CLion's bundled MinGW compiler is under the CLion installation directory at
+`bin\mingw\bin\gcc.exe`. On this machine, the path is
+`C:\Program Files\JetBrains\CLion 2026.3.2.1\bin\mingw\bin\gcc.exe`; the
+versioned CLion directory may differ on other machines. From PowerShell at the
+repository root, locate the compiler and build the RLE example with:
+
+```powershell
+$gcc = Get-ChildItem 'C:\Program Files\JetBrains\CLion*\bin\mingw\bin\gcc.exe' -File -ErrorAction SilentlyContinue |
+    Select-Object -First 1 -ExpandProperty FullName
+if (-not $gcc) { throw 'CLion MinGW gcc.exe was not found' }
+& $gcc -std=c11 -Wall -Wextra -Wpedantic -O2 examples\programs\rle_codec.c -o "$env:TEMP\rle_codec.exe"
+```
+
+If the compiler is not found, check CLion's installation location and look
+under its `bin\mingw\bin` directory.
+
+Running the AOT compiler requires Rust/Cargo on `PATH`. Building its generated C
+requires a C compiler such as the CLion-bundled MinGW GCC above; it does not
+have to be on `PATH` when invoked through `$gcc`. From the repository root,
+generate and build the RLE program in the same PowerShell session:
+
+```powershell
+cargo run --release -- aot examples\programs\rle_codec.kbcasm -o "$env:TEMP\rle_codec_aot.c"
+& $gcc -std=c11 -O2 -mavx2 "$env:TEMP\rle_codec_aot.c" -o "$env:TEMP\rle_codec_aot.exe"
+& "$env:TEMP\rle_codec_aot.exe"
+```
+
+The generated executable targets AVX2 and requires an AVX2-capable x86-64
+processor. The RLE bytecode has no vector instructions, so it does not exercise
+the vector-op lowering; AVX-512 runtime dispatch is not implemented yet. Its
+`result=` fingerprint matches the C/Rust examples, but the AOT output does not
+yet print their detailed lengths, hashes, and encoded hex dump.
+
+Run the compiler-backed cross-language parity checks (C, Rust, KBC interpreter,
+and generated AOT C) with:
+
+```powershell
+.\tests\run-cross-language-parity.ps1
+```
+
+The script auto-detects CLion MinGW GCC or `gcc.exe` on `PATH`; select a
+different compiler with `-GccPath`. It builds the standalone examples and the
+TLS/EH AOT regression under `target\cross-language-parity`.

@@ -100,9 +100,9 @@ SSE2 represents a fixed 256-bit KBC vector as two 128-bit XMM halves. Integer ve
 | `vfround` | Software/convert rounding sequence in both halves | 8-32 | 8-96 | SSE2 lacks native floor/ceil/trunc/round-even vector instructions. |
 | `vshift.gpr` | Split XMM shifts or scalar emulation | 6-32 | 6-96 | Uniform GPR count is masked by `SEW-1`; i8/i64 often require per-lane loops. |
 | `vshift.vr` | Scalar per-lane lowering | 16-64 | 16-192 | SSE2 has no variable packed shifts. |
-| `vcmp` | FP `cmpps/pd`; integer split XMM comparisons or scalar lanes | 4-16 | 4-48 | Build lane sign-MSB XMM masks for low/high halves. |
+| `vcmp` | FP `cmpps/pd`; integer split XMM comparisons or scalar lanes (+ combine via `vr15`) | 4-18 | 4-54 | Build lane sign-MSB XMM masks for low/high halves; `flags8[5:4]` combines into `vr14`. |
 | `vtail.mask` | Scalar tail or split XMM mask generation | 8-64 | 8-192 | SSE2 has no fault-safe packed tail mask/load/store. |
-| `vmask.op` | Split XMM mask operations | 2-8 | 2-24 | Use `andps/pand`, `orps/por`, `xorps/pxor`, or `andnps/pandn`. |
+| `vmask.op` | `not`: split XMM invert; GPR `and/or/xor/from_gpr`: expand `rb` + `pand/por/pxor` | 2-16 | 2-48 | Expand packed GPR bitmask `rb` into canonical low/high XMM masks. |
 | `vmask.test` | Extract/pack XMM sign MSBs or scalar lane test | 8-16 | 8-48 | Test low/high halves and assemble a canonical little-endian bitmask. |
 | `vselect` | Packed FP/byte mask emulation or scalar lane selection | 4-24 | 4-72 | SSE2 has no variable 32/64-bit blend primitive. |
 | `vbroadcast` | `movd/ss/sd/movq` + XMM shuffle/unpack | 4-16 | 4-48 | i16/i8 use split-width XMM shuffles and copies. |
@@ -116,8 +116,8 @@ SSE2 represents a fixed 256-bit KBC vector as two 128-bit XMM halves. Integer ve
 | `vreduce` | Split XMM halves + horizontal/min/max/log-tree | 8-32 | 8-96 | Scalar or XMM horizontal sequences; no native add/sub horizontal cross-half family for integers. |
 | `vcvt.i2f` | i32 `cvtdq2ps` twice; i64â†’f64 split or scalar | 8-32 | 8-96 | i64 conversion may require software or scalar lanes. |
 | `vcvt.f2i.sat` | `cvtps2dq/cvtpd2dq` split + clamp/NaN fixups | 8-32 | 8-96 | Native conversion behavior differs. |
-| `vcvt.widen` | Split XMM widening emulation or scalar lanes | 8-32 | 8-96 | i8â†’i16, i16â†’i32, i32â†’i64, f32â†’f64. |
-| `vcvt.narrow` | Split `packss*/packus*` or FP pair conversion | 8-32 | 8-96 | Integer saturation is selected by signedness; SSE2 integer packing is available for 16/32/64 widths. |
+| `vcvt.widen` | Split XMM widening emulation or scalar/software (`f16`/`bf16`→`f32`) | 8-32 | 8-96 | i8→i16, i16→i32, i32→i64, f32→f64; `f16`/`bf16` require `CAP_AI_TYPES`. |
+| `vcvt.narrow` | Split `packss*/packus*` or FP pair conversion (`f32`→`f16`/`bf16` RNE) | 8-32 | 8-96 | Integer saturation by signedness; `f32→f16`/`bf16` require `CAP_AI_TYPES`. |
 | `vavg` | i8/i16 widened emulation; i32/i64 scalar lanes | 8-32 | 8-96 | SSE2 has no native packing for all integer widths. |
 | `ld.idx` | `lea r,[base+index*scale]` + `mov` | 2 | 2-6 | Scale 1/2/4/8. |
 | `st.idx` | `lea r,[base+index*scale]` + `mov [mem],source` | 2 | 2-6 | Scale 1/2/4/8. |
@@ -130,7 +130,9 @@ SSE2 represents a fixed 256-bit KBC vector as two 128-bit XMM halves. Integer ve
 | `eh.throw.ref` | Side-table unwind plus opaque `exnref` check | 2-8 | 5-30 | Null reference traps and is not catchable. |
 | `eh.drop` | Host/runtime reference release | 1-4 | 2-12 | Null handle is a no-op. |
 | `pause` | `pause` | 1 | 1-3 | Spin-loop hint only. |
-| `0x6D-0x6F`, `0x7B-0x7F` | Illegal | 0 | 0 | Reserved opcode slots must be rejected. |
+| `vgather` (`0x6D`, `CAP_VGATHER`) | Extract indices + scalar `mov` + repack 2×XMM | 16-36 | 16-108 | SSE2 has no hardware gather; lower via scalar lane loop while keeping inactive lanes fault-safe. |
+| `vdot4` (`0x6E`, `CAP_AI_ML`) | Split XMM unpack/sign-extend + `pmaddwd` + `paddd` | 18-36 | 18-108 | Exact 32-bit accumulation across both 128-bit halves. |
+| `0x6F`, `0x7B-0x7F` | Illegal | 0 | 0 | Reserved opcode slots must be rejected. |
 | `0x80-0xFD` | Dispatch only when the matching capability is supported | 1-16 | 1-48 | Host feature and extension checks are required. |
 | `0xFE` / `0xFF` | Illegal in v1.0 | 0 | 0 | Reserved escape encodings. |
 | **Optional SSE3: horizontal FP/DAZ operations** | `haddps/haddpd`, `movddup`, `lddqu` | 1-8 | 1-24 | Use only if SSE3 CPUID is present. |

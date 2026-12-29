@@ -1,0 +1,321 @@
+.checksum crc32c
+.sig main_sig () -> (u64)
+.sig hash_sig (u64, u64, u64) -> (u64)
+.entry main
+
+.rodata
+fnv_offset:
+  .u64 14695981039346656037
+fnv_prime:
+  .u64 1099511628211
+.end
+
+.data
+rgb:
+  .zero 741
+grayscale:
+  .zero 247
+padded:
+  .zero 315
+blurred:
+  .zero 247
+gamma:
+  .zero 256
+output:
+  .zero 247
+packed_output:
+  .zero 247
+.align 8
+histogram:
+  .zero 128
+lit_count:
+  .zero 8
+.end
+
+.func main main_sig
+  ; Generate the interleaved RGB8 image.
+  lea.global r1, rgb
+  addi r2, r0, 0
+  addi r13, r0, 247
+  addi r14, r0, 19
+generate_input:
+  br.ge.u r2, r13, grayscale_start
+  div.u r3, r2, r14
+  rem.u r4, r2, r14
+
+  shli r5, r4, 4
+  add r5, r5, r4
+  shli r6, r3, 3
+  shli r7, r3, 2
+  add r6, r6, r7
+  add r6, r6, r3
+  add r5, r5, r6
+  addi r5, r5, 29
+  andi r5, r5, 255
+
+  shli r6, r4, 2
+  shli r7, r4, 1
+  add r6, r6, r7
+  add r6, r6, r4
+  shli r7, r3, 4
+  shli r8, r3, 2
+  add r7, r7, r8
+  shli r8, r3, 1
+  add r7, r7, r8
+  add r7, r7, r3
+  add r6, r6, r7
+  addi r6, r6, 71
+  andi r6, r6, 255
+
+  shli r7, r4, 5
+  sub r7, r7, r4
+  shli r8, r3, 2
+  add r8, r8, r3
+  add r7, r7, r8
+  addi r7, r7, 11
+  andi r7, r7, 255
+
+  shli r8, r2, 1
+  add r8, r8, r2
+  st.idx.u8 r5, [r1 + r8]
+  addi r9, r8, 1
+  st.idx.u8 r6, [r1 + r9]
+  addi r9, r8, 2
+  st.idx.u8 r7, [r1 + r9]
+  addi r2, r2, 1
+  jmp generate_input
+
+  ; Convert RGB to grayscale.
+grayscale_start:
+  lea.global r1, rgb
+  lea.global r2, grayscale
+  addi r3, r0, 0
+  addi r14, r0, 247
+  addi r10, r0, 77
+  addi r11, r0, 150
+  addi r12, r0, 29
+  addi r13, r0, 128
+grayscale_loop:
+  br.ge.u r3, r14, pad_start
+  shli r4, r3, 1
+  add r4, r4, r3
+  ld.idx.u8 r5, [r1 + r4]
+  addi r6, r4, 1
+  ld.idx.u8 r7, [r1 + r6]
+  addi r6, r4, 2
+  ld.idx.u8 r8, [r1 + r6]
+  mul r5, r5, r10
+  mul r7, r7, r11
+  mul r8, r8, r12
+  add r5, r5, r7
+  add r5, r5, r8
+  add r5, r5, r13
+  shri.u r5, r5, 8
+  st.idx.u8 r5, [r2 + r3]
+  addi r3, r3, 1
+  jmp grayscale_loop
+
+  ; Extend the grayscale image by clamping its borders.
+pad_start:
+  lea.global r1, grayscale
+  lea.global r2, padded
+  addi r3, r0, 0
+  addi r4, r0, 15
+  addi r5, r0, 21
+  addi r6, r0, 19
+pad_y_loop:
+  br.ge.u r3, r4, blur_start
+  addi r10, r3, -1
+  br.z r3, pad_y_top
+  addi r11, r0, 14
+  br.ge.u r3, r11, pad_y_bottom
+  jmp pad_y_ready
+pad_y_top:
+  addi r10, r0, 0
+  jmp pad_y_ready
+pad_y_bottom:
+  addi r10, r0, 12
+pad_y_ready:
+  addi r12, r0, 0
+pad_x_loop:
+  br.ge.u r12, r5, pad_next_row
+  addi r13, r12, -1
+  br.z r12, pad_x_left
+  br.ge.u r12, r6, pad_x_right
+  jmp pad_x_ready
+pad_x_left:
+  addi r13, r0, 0
+  jmp pad_x_ready
+pad_x_right:
+  addi r13, r0, 18
+pad_x_ready:
+  shli r14, r10, 4
+  shli r11, r10, 1
+  add r14, r14, r11
+  add r14, r14, r10
+  add r14, r14, r13
+  ld.idx.u8 r14, [r1 + r14]
+  shli r11, r3, 4
+  shli r9, r3, 2
+  add r11, r11, r9
+  add r11, r11, r3
+  add r11, r11, r12
+  st.idx.u8 r14, [r2 + r11]
+  addi r12, r12, 1
+  jmp pad_x_loop
+pad_next_row:
+  addi r3, r3, 1
+  jmp pad_y_loop
+
+  ; Apply the rounded 3-by-3 box blur.
+blur_start:
+  lea.global r1, padded
+  lea.global r2, blurred
+  addi r3, r0, 0
+  addi r4, r0, 13
+  addi r6, r0, 19
+  addi r12, r0, 9
+  addi r14, r0, 21
+blur_y_loop:
+  br.ge.u r3, r4, gamma_start
+  addi r5, r0, 0
+  shli r7, r3, 4
+  shli r11, r3, 2
+  add r7, r7, r11
+  add r7, r7, r3
+  addi r7, r7, 22
+  add r8, r1, r7
+  shli r13, r3, 4
+  shli r11, r3, 1
+  add r13, r13, r11
+  add r13, r13, r3
+blur_x_loop:
+  br.ge.u r5, r6, blur_next_row
+  addi r10, r0, 0
+  ld.u8 r11, [r8 - 22]
+  add r10, r10, r11
+  ld.u8 r11, [r8 - 21]
+  add r10, r10, r11
+  ld.u8 r11, [r8 - 20]
+  add r10, r10, r11
+  ld.u8 r11, [r8 - 1]
+  add r10, r10, r11
+  ld.u8 r11, [r8]
+  add r10, r10, r11
+  ld.u8 r11, [r8 + 1]
+  add r10, r10, r11
+  ld.u8 r11, [r8 + 20]
+  add r10, r10, r11
+  ld.u8 r11, [r8 + 21]
+  add r10, r10, r11
+  ld.u8 r11, [r8 + 22]
+  add r10, r10, r11
+  addi r10, r10, 4
+  div.u r10, r10, r12
+  add r9, r13, r5
+  st.idx.u8 r10, [r2 + r9]
+  addi r5, r5, 1
+  addi r8, r8, 1
+  jmp blur_x_loop
+blur_next_row:
+  addi r3, r3, 1
+  jmp blur_y_loop
+
+  ; Build the integer gamma table.
+gamma_start:
+  lea.global r1, gamma
+  addi r2, r0, 0
+  addi r3, r0, 256
+  addi r4, r0, 255
+gamma_loop:
+  br.ge.u r2, r3, output_start
+  mul r5, r2, r2
+  addi r5, r5, 127
+  div.u r5, r5, r4
+  st.idx.u8 r5, [r1 + r2]
+  addi r2, r2, 1
+  jmp gamma_loop
+
+  ; Apply gamma and accumulate histogram and lit-pixel count.
+output_start:
+  lea.global r1, blurred
+  lea.global r2, gamma
+  lea.global r3, output
+  lea.global r4, histogram
+  addi r5, r0, 0
+  addi r6, r0, 247
+  addi r12, r0, 0
+  addi r13, r0, 128
+output_loop:
+  br.ge.u r5, r6, output_done
+  ld.idx.u8 r7, [r1 + r5]
+  ld.idx.u8 r8, [r2 + r7]
+  st.idx.u8 r8, [r3 + r5]
+  shri.u r9, r8, 4
+  ld.idx.u64 r10, [r4 + r9 * 8]
+  addi r10, r10, 1
+  st.idx.u64 r10, [r4 + r9 * 8]
+  br.lt.u r8, r13, output_not_lit
+  addi r12, r12, 1
+output_not_lit:
+  addi r5, r5, 1
+  jmp output_loop
+output_done:
+  lea.global r1, lit_count
+  st.u64 r12, [r1]
+
+  ; Pack the output with AVX2 loads/stores, then copy the 23-byte tail safely.
+  lea.global r1, output
+  lea.global r2, packed_output
+  addi r3, r0, 0
+  addi r4, r0, 224
+pack_vector_loop:
+  br.ge.u r3, r4, pack_tail_start
+  add r5, r1, r3
+  add r6, r2, r3
+  vload vr0, [r5]
+  vstore vr0, [r6]
+  addi r3, r3, 32
+  jmp pack_vector_loop
+pack_tail_start:
+  addi r4, r0, 247
+pack_tail_loop:
+  br.ge.u r3, r4, hash_start
+  ld.idx.u8 r5, [r1 + r3]
+  st.idx.u8 r5, [r2 + r3]
+  addi r3, r3, 1
+  jmp pack_tail_loop
+
+  ; Hash output bytes, histogram counters, and lit count.
+hash_start:
+  lea.global r0, packed_output
+  xor r1, r1, r1
+  addi r1, r1, 247
+  ld.const r2, fnv_offset
+  call hash_bytes
+  mov r10, r0
+  lea.global r0, histogram
+  xor r1, r1, r1
+  addi r1, r1, 136
+  mov r2, r10
+  call hash_bytes
+  ret
+.end
+
+.func hash_bytes hash_sig
+  mov r4, r0
+  mov r5, r1
+  mov r6, r2
+  ld.const r8, fnv_prime
+  xor r7, r7, r7
+hash_loop:
+  br.ge.u r7, r5, hash_done
+  ld.idx.u8 r9, [r4 + r7]
+  xor r6, r6, r9
+  mul r6, r6, r8
+  addi r7, r7, 1
+  jmp hash_loop
+hash_done:
+  mov r0, r6
+  ret
+.end

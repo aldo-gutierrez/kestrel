@@ -2,7 +2,7 @@
 
 Status reflects the requirements in `SPEC.md`, `ADDENDUM.md`, and `README.md`:
 
-- **Supported**: specified directly by the v1.0/v1.1 architecture.
+- **Supported**: specified directly by the v1.0 architecture (including optional v1.0 capabilities `CAP_TLS`, `CAP_EH`, `CAP_VGATHER`).
 - **Planned**: identified in the project description or intended by a capability, but no implementation is specified.
 - **Not specified**: no current specification or implementation claim found.
 - **N/A**: not applicable to that integration model.
@@ -10,10 +10,10 @@ Status reflects the requirements in `SPEC.md`, `ADDENDUM.md`, and `README.md`:
 | Language | AOT compiling to KBC | VM on top of KBC, GC and VM C/C++ compiled to KBC or C extern call  | Bytecode-to-bytecode AOT | Bytecode-to-bytecode JIT | Comments |
 |---|---|---|---|---|---|
 | C | **Supported** (v1.0) | N/A | N/A | N/A | Modern C99/C11/C17/C23 is supported directly. Heap allocation is delegated to host `extern c` functions; KBC has no built-in allocator or GC. |
-| C++ | **Supported** (v1.0; v1.1 for exceptions) | N/A | N/A | N/A | v1.0 supports C++ compiled with `-fno-exceptions`; v1.1 `CAP_EH` supports exceptions and unwinding. |
-| Rust | **Supported** (v1.0; v1.1 for unwind) | N/A | N/A | N/A | `no_std` or a host-backed allocator and `panic = "abort"` are supported in v1.0; `panic = "unwind"` requires v1.1 `CAP_EH`. |
+| C++ | **Supported** (v1.0) | N/A | N/A | N/A | Core v1.0 supports C++ compiled with `-fno-exceptions`; optional v1.0 `CAP_EH` supports exceptions and unwinding. |
+| Rust | **Supported** (v1.0) | N/A | N/A | N/A | `no_std` or a host-backed allocator and `panic = "abort"` are supported in core v1.0; `panic = "unwind"` uses optional v1.0 `CAP_EH`. |
 | Java JVM | **Not specified** | **Planned** | **Planned** | **Planned** | `CAP_TLS` supports JVM thread-state pointers; GC and other runtime services remain host/runtime components, not built into KBC. |
-| .NET C# | **Not specified** | **Planned** | **Planned** | **Planned** | CoreCLR/Mono interpreters and TLS/exception interoperability are intended v1.1 consumers; the GC remains outside KBC. |
+| .NET C# | **Not specified** | **Planned** | **Planned** | **Planned** | CoreCLR/Mono interpreters and TLS/exception interoperability are intended `CAP_TLS`/`CAP_EH` consumers; the GC remains outside KBC. |
 | WebAssembly 3.0 | **Planned / direct target path** | **Planned** | **Planned** | **Planned** | `CAP_EH` models WebAssembly 3.0 structured exception handling; Wasm threading and direct compilation are use cases, but a frontend is not specified. |
 | Lua | **Not specified** | **Planned** | **Not specified** | **Not specified** | KBC excludes the legacy `setjmp`/`longjmp` pattern from core lowering. |
 | PHP | **Not specified** | **Planned** | **Not specified** | **Not specified** | `CAP_EH` is designed to enable PHP exceptions; GC and runtime object services remain outside KBC. |

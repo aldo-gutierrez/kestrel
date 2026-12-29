@@ -1,6 +1,6 @@
 # Kestrel Bytecode (KBC) v1.0 — Complete Architecture & Binary Specification
 #
-# Normative v1.0 addendum changes and v1.1 `CAP_TLS` / `CAP_EH` capabilities are incorporated below.
+# Normative v1.0 addendum changes and optional v1.0 capabilities (`CAP_AI_TYPES`, `CAP_TLS`, `CAP_EH`, `CAP_VGATHER`, `CAP_AI_ML`) are incorporated below.
 
 This document is the self-contained, authoritative reference specification for **Kestrel Bytecode (KBC) v1.0** (`.kbc` container format). It is designed as a portable, predictable, low-level CPU assembly and bytecode target—conceptually analogous to Vulkan / SPIR-V for CPUs—compiling cleanly to **x86-64**, **ARM64**, and **RISC-V** via a reference interpreter, JIT compiler, or AOT compiler.
 
@@ -21,7 +21,7 @@ KBC v1.0 trades peak single-microarchitecture specialization (e.g., hand-tuned A
 
 |**Dimension**|**KBC v1.0**|**x86-64 (AVX2)**|**ARM64 (NEON)**|**RISC-V (RV64GC + RVV)**|
 |---|---|---|---|---|
-|**Allocated Core Opcodes**|**116** (`0x00`–`0x7F`, 8 unallocated reserved slots)|1,500+|~400+|~150+ (plus RVV)|
+|**Allocated Opcodes**|**122** (`0x00`–`0x7F`: 116 core + 6 capability-gated; 6 unallocated reserved slots)|1,500+|~400+|~150+ (plus RVV)|
 |**Instruction Width**|Fixed 32-bit (v1.0)|Variable (1–15 bytes)|Fixed 32-bit|Fixed 32-bit (or 16-bit C)|
 |**Condition Flags Register**|None (flagless)|`RFLAGS` (implicit clobbers)|`NZCV`|None (flagless)|
 |**SIMD Width & Predication**|Uniform 256-bit + opaque `vr14`|128/256-bit, MSB masks, 128-bit lane boundaries|128-bit, per-bit masks|Vector-length agnostic, low-bit masks; map each fixed 256-bit KBC vector using one or more RVV groups|
@@ -44,7 +44,7 @@ KBC v1.0 trades peak single-microarchitecture specialization (e.g., hand-tuned A
 ### 1.4 High-Level Language Support (C, Rust, C++)
 
 - **Supported directly in v1.0:** Modern C (C99 / C11 / C17 / C23), Rust (`no_std` or host-backed allocator with `panic = "abort"`), and C++ compiled with `-fno-exceptions`.
-- **Supported in v1.1 with `CAP_EH`:** C++ exceptions, Rust `panic = "unwind"`, and WebAssembly-style structured exception handling.
+- **Supported in v1.0 with `CAP_EH`:** C++ exceptions, Rust `panic = "unwind"`, and WebAssembly-style structured exception handling.
     
 - **Supported via standard compiler lowering:**
     
@@ -65,9 +65,9 @@ KBC v1.0 trades peak single-microarchitecture specialization (e.g., hand-tuned A
 
 |**Feature**|**Status in KBC**|**Rationale & Language Impact**|
 |---|---|---|
-|**Thread-Local Storage (`.tdata` / `.tbss`, `tls.addr`)**|**Optional v1.1 capability (`CAP_TLS`)**|Needed for C `errno` / `_Thread_local` and Rust `thread_local!`. Pure v1.0 modules may route TLS through host `extern c` helpers.|
+|**Thread-Local Storage (`.tdata` / `.tbss`, `tls.addr`)**|**Optional v1.0 capability (`CAP_TLS`)**|Needed for C `errno` / `_Thread_local` and Rust `thread_local!`. Core-only modules may route TLS through host `extern c` helpers.|
 |**Defining Variadic Bytecode Functions (`...`)**|**Deferred (v1.1+)**|Calling variadic host `extern c` functions can be flagged explicitly; defining variadic functions inside KBC is excluded in v1.0.|
-|**Stack Unwinding (C++ `try`/`catch`, Rust `panic = "unwind"`)**|**Optional v1.1 capability (`CAP_EH`)**|Implemented portably using WebAssembly 3.0-style `try_table` regions and `exnref` exception references. Pure v1.0 modules remain free of unwinding metadata and traps are never catchable.|
+|**Stack Unwinding (C++ `try`/`catch`, Rust `panic = "unwind"`)**|**Optional v1.0 capability (`CAP_EH`)**|Implemented portably using WebAssembly 3.0-style `try_table` regions and `exnref` exception references. Core-only modules remain free of unwinding metadata and traps are never catchable.|
 |**`setjmp` / `longjmp`**|**Permanently Excluded**|Still present in C standards for legacy libraries (e.g., `libpng`, `libjpeg`, `Lua`, `PostgreSQL`), but avoided in modern C because it bypasses control flow and breaks optimization.|
 |**Dynamic Stack Allocation (`alloca`, C VLAs)**|**Permanently Excluded**|Legacy dynamic stack manipulation conflicts with static fixed-frame verification and 32-byte call-boundary alignment guarantees.|
 |**CPython / CRuby C-extension binary compatibility**|**Not supported**|A native C ABI call does not provide Python/Ruby object layouts, reference-counting or GC integration, or GIL/GVL guarantees. Ordinary C libraries can be called through `extern c`; extension glue must instead be adapted to the host runtime's supported API.|
@@ -186,7 +186,9 @@ _Note: AVX-512 `k` registers and ARM SVE `P` predicate registers behave like RVV
 |`0x7`|`u64`|4|Unsigned 64-bit integer|
 |`0x8`|`f32`|8|IEEE-754 single-precision float|
 |`0x9`|`f64`|4|IEEE-754 double-precision float|
-|`0xA`–`0xF`|_(reserved)_|—|Illegal in v1.0 (reserved for `f16`, `bf16`, `f8`, `i4`/`u4` in v2.0)|
+|`0xA`|`f16`|16|IEEE-754 binary16 half-precision float (`vcvt.widen` with `CAP_AI_TYPES`)|
+|`0xB`|`bf16`|16|bfloat16 (`vcvt.widen` with `CAP_AI_TYPES`)|
+|`0xC`–`0xF`|_(reserved)_|—|Illegal in v1.0 (reserved for `f8`, `i4`/`u4` in v2.0)|
 
 _(For `shri` `0x23`: `type4` = `0` logical right shift, `1` arithmetic right shift. For `andi`/`ori`/`xori` `0x24`: `type4` = `0` and, `1` or, `2` xor. Unused `type4` bits must be `0`.)_
 
@@ -259,7 +261,9 @@ _(For `shri` `0x23`: `type4` = `0` logical right shift, `1` arithmetic right shi
     
 - **Vector Shifts (`vshift.gpr` `0x58`, `vshift.vr` `0x59`):** Bits `[1:0]`: `0` = `sll` (logical left), `1` = `srl` (logical right), `2` = `sra` (arithmetic right).
     
-- **Vector Mask Logic (`vmask.op` `0x5C`):** Bits `[1:0]`: `0` = `and`, `1` = `or`, `2` = `xor`, `3` = `not`. (Implicitly manipulates `vr14`; for binary ops `rd`=`14`, `ra`=`14`, or tracks single-mask accumulator semantics with saved GPR/spill if multi-mask needed—note: v1.0 provides one architectural mask register `vr14`, so `vmask.op` supports unary `not` on `vr14` and logical combine against a freshly computed/preserved mask.)
+- **Vector Compare (`vcmp` `0x5A`):** Bits `[3:0]` = `cond4` (`0`–`9` for integers, `0`–`5` for `f32`/`f64`). Bits `[5:4]` = combine mode into `vr14`: `0` = `set` (`vr14 = cmp`), `1` = `and` (`vr14 &= cmp`), `2` = `or` (`vr14 |= cmp`), `3` = `xor` (`vr14 ^= cmp`). Bits `[7:6]` must be `0`.
+    
+- **Vector Mask Logic (`vmask.op` `0x5C`):** Bits `[2:0]`: `0` = `and`, `1` = `or`, `2` = `xor`, `3` = `not`, `4` = `from_gpr` (`5`–`7` illegal); bits `[7:3]` must be `0`. `rd` must be `14` (`vr14`). For unary `not` (`3`), `ra` must be `14` and `rb`/`type4` must be `0`. For `and`/`or`/`xor` (`0`–`2`), `ra` must be `14`, GPR `rb` supplies a packed lane bitmask (matching `vmask.test to_gpr`, bit `0` = lane `0`), and `type4` selects lane width (`0`–`9`). For `from_gpr` (`4`), `ra` must be `0`, expanding GPR `rb` into `vr14` for lane width `type4`.
     
 - **Vector Mask Test (`vmask.test` `0x5D`):** Bits `[1:0]`: `0` = `any` (returns `1` if any lane active), `1` = `all` (returns `1` if all lanes active), `2` = `to_gpr` (returns packed bitmask with bit `0` = lane `0`). `type4` sets lane width so lane count matches (32/16/8/4 bits).
     
@@ -271,13 +275,20 @@ _(For `shri` `0x23`: `type4` = `0` logical right shift, `1` arithmetic right shi
         
     - `vinsert` (`0x61`): Copies `vr[ra]` to `vr[rd]` replacing lane `flags8[4:0]`; bit `[7]` = `0` source is GPR `rb`, `1` source is low lane of `vr[rb]`.
         
-- **Zip / Unzip (`0x62`–`0x63`):** Bit `[0]`: `0` = `lo`, `1` = `hi`. (See Section 8.2 for AVX2 128-bit in-lane rule.)
+- **Zip / Unzip (`0x62`–`0x63`):** Bit `[0]`: `0` = `lo` / even, `1` = `hi` / odd. Both operations are independent within each 128-bit half of the 256-bit vector.
+- **Byte Shuffle (`vshuffle128.b` `0x66`):** Each 128-bit half uses its own 16-byte source half. Control bytes `0..15` select a byte; `128..255` produce zero. In strict mode (`flags8[0] == 0`), `16..127` also produce zero. Relaxed mode (`flags8[0] == 1`) leaves `16..127` implementation-defined; the reference interpreter produces zero for them.
+- **Full-Vector Permute (`vpermute` `0x65`):** Lane indices are unsigned; an index greater than or equal to the lane count produces a zero lane.
+- **Widen / Narrow (`0x6A`–`0x6B`):**
+    - `vcvt.widen` (`0x6A`): `flags8[0]` selects the low (`0`) or high (`1`) half of input lanes (`type4` = source element type; signed integers sign-extend, unsigned integers zero-extend, `f32` widens to `f64`). With `CAP_AI_TYPES` (bit `6`), `type4 = 0xA` (`f16`) and `type4 = 0xB` (`bf16`) widen 8 half-precision lanes into 8 `f32` lanes.
+    - `vcvt.narrow` (`0x6B`): concatenates narrowed lanes from `vr[ra]` (low half) and `vr[rb]` (high half) into `vr[rd]` (`type4` = source element type; integer `flags8[0]` selects wrapping/truncation (`0`) or saturation (`1`); `f64` → `f32` requires `flags8 = 0` and uses RNE). With `CAP_AI_TYPES` (bit `6`), `type4 = 8` (`f32`) narrows 16 `f32` lanes into 16 `f16` (`flags8 = 0`, IEEE RNE) or 16 `bf16` (`flags8 = 1`, RNE) lanes.
     
 - **Horizontal Reduction (`vreduce` `0x67`):** Bits `[2:0]`: `0` = `add`, `1` = `min`, `2` = `max`, `3` = `and`, `4` = `or`, `5` = `xor`. Result written to low lane of `vr[rd]`.
-    
-- **Widen / Narrow (`0x6A`–`0x6B`):** `vcvt.widen` bit `[0]`: `0` = low half, `1` = high half (`type4` = source element type; unsigned types zero-extend, signed types sign-extend, `f32` widens to `f64`). `vcvt.narrow` packs `vr[ra]` (low half) and `vr[rb]` (high half) into `vr[rd]` (`type4` = source element type; bit `[0]` = `0` truncate/wrap, `1` saturate for ints; `f64` narrows to `f32` using `RNE`).
 
 - **Rounding Average (`vavg` `0x6C`):** `type4` must select an integer lane type (`i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, or `u64`) and `flags8` must be `0`.
+
+- **Vector Gather (`vgather` `0x6D`, requires `CAP_VGATHER`):** `type4` selects matching element and index width (`i32`/`u32`/`f32` = 8 lanes of 32-bit indices and elements; `i64`/`u64`/`f64` = 4 lanes of 64-bit indices and elements). `flags8[1:0]` = `scale` (`0`=×1, `1`=×2, `2`=×4, `3`=×8); `flags8[2]` = `0` unmasked / `1` masked by `vr14` (inactive lanes zeroed and fault-safe); `flags8[3]` = `0` signed index / `1` unsigned index; `flags8[7:4]` must be `0`.
+
+- **Vector 4-Way 8-Bit Dot-Product Accumulate (`vdot4` `0x6E`, `R4`, requires `CAP_AI_ML`):** Computes 8 lanes of 4-element 8-bit dot products accumulated into 32-bit lanes of `vr[rc]` (`vr[rd][k] = vr[rc][k] + sum_{j=0..3} vr[ra][4k+j] * vr[rb][4k+j]`). `flags8[1:0]` selects input/accumulator signedness (`0`=`i8×i8→i32`, `1`=`u8×u8→u32`, `2`=`u8×i8→i32`, `3` illegal); `flags8[2]` selects overflow (`0`=wrapping, `1`=saturating); `flags8[7:3]` must be `0`.
 
 
 _(Note on specification precision: all `flags8` bit assignments above that were previously summarized only at the family level have been fixed to exact bit offsets so assemblers, verifiers, and backends stay wire-compatible. Unused bits in `flags8`, `type4`, and unused register fields must be encoded as `0` and checked by the verifier.)_
@@ -297,7 +308,7 @@ Mnemonic names are assembler-facing spellings. The opcode table and encoding rul
 
 ## 4. Complete Opcode Table (`0x00`–`0xFF`)
 
-All **116 allocated v1.0 opcodes** plus reserved ranges. Every opcode uses one of the 6 strictly 32-bit formats (`R4`, `R3`, `I12`, `B12`, `K20`, `J24`). Optional v1.1 capabilities may allocate additional opcodes in the remaining core range.
+All **122 allocated v1.0 opcodes** (116 core + 6 capability-gated) plus reserved ranges. Every opcode uses one of the 6 strictly 32-bit formats (`R4`, `R3`, `I12`, `B12`, `K20`, `J24`).
 
 ### 4.1 `0x00`–`0x0F` · Control Flow, Calls & Traps (16 active)
 
@@ -311,14 +322,14 @@ All **116 allocated v1.0 opcodes** plus reserved ranges. Every opcode uses one o
 |`0x05`|`br.nz`|`K20`|`rd, imm20`|Jumps if GPR `rd != 0` (`pc = pc + 1 + sext(imm20)`).|
 |`0x06`|`br.fcond`|`B12`|`vr[ra], vr[rb], off12, cond4`|Quiet IEEE-754 scalar FP compare-and-branch (`cond4[3]` width, `cond4[2:0]` cond; `NaN` evaluates false, except `ne` evaluates true).|
 |`0x07`|`call`|`J24`|`off24`|Internal `fastcall` to `.funcs[off24]` (unsigned index).|
-|`0x08`|`call.ind`|`R3`|`ra`|Indirect internal `fastcall` to function pointer in GPR `ra` (`type4` unused/`0`; optional `.sigs` index checking via `flags8` if typed).|
+|`0x08`|`call.ind`|`R3`|`ra[, sig16]`|Indirect internal `fastcall` to function pointer in GPR `ra`. `rd = 0` is untyped (bits `15:0` must be `0`); `rd = 1` is typed and checks the target against `.sigs[bits 15:0]` (deterministic trap on mismatch); `rd >= 2` is illegal.|
 |`0x09`|`call.ffi`|`J24`|`off24`|Boundary `extern c` call to `.imports[off24]` (unsigned index).|
 |`0x0A`|`ret`|`J24`|`off24=0`|Return from current function (`r0:r1` / `vr0:vr1`). `off24` must be `0`.|
 |`0x0B`|`set.cond`|`R3`|`rd, ra, rb, flags8`|Writes `0` or `1` to GPR `rd` from integer `ra cond4 rb` (`flags8[3:0] = cond4`).|
 |`0x0C`|`select`|`R4`|`rd, ra, rb, rc`|Conditional integer move: `rd = (rc != 0) ? ra : rb`.|
 |`0x0D`|`br.table`|`K20`|`rd, imm20`|Verified jump table: reads unsigned index from GPR `rd`; looks up `.rodata` descriptor at byte offset `imm20` (4-byte aligned); jumps to table entry, or default entry if out of bounds.|
 |`0x0E`|`call.tail`|`J24`|`off24`|Guaranteed tail call to internal `fastcall` function `.funcs[off24]`. Reuses the caller frame and is an unconditional terminator.|
-|`0x0F`|`call.ind.tail`|`R3`|`ra`|Guaranteed indirect tail call to an internal `fastcall` function pointer in GPR `ra`. `rd`, `rb`, `type4`, and `flags8` must be `0`.|
+|`0x0F`|`call.ind.tail`|`R3`|`ra[, sig16]`|Guaranteed indirect tail call to an internal `fastcall` function pointer in GPR `ra`. Uses the same `rd` mode as `call.ind`: `rd = 0` untyped (bits `15:0` must be `0`), `rd = 1` typed against `.sigs[bits 15:0]`, `rd >= 2` illegal.|
 
 ### 4.2 `0x10`–`0x27` · Scalar Integer ALU & Bit Manipulation (64-bit, 24 active)
 
@@ -413,28 +424,30 @@ All **116 allocated v1.0 opcodes** plus reserved ranges. Every opcode uses one o
 |`0x57`|`vfround`|`R3`|`vr[rd], vr[ra], type4, flags8`|Lane-wise `floor`/`ceil`/`trunc`/`roundeven` (`f32`/`f64`).|
 |`0x58`|`vshift.gpr`|`R3`|`vr[rd], vr[ra], rb, type4, flags8`|Uniform shift of all lanes by GPR `rb`, masked by `SEW - 1`.|
 |`0x59`|`vshift.vr`|`R3`|`vr[rd], vr[ra], vr[rb], type4, flags8`|Per-lane variable shift by `vr[rb]` (`32`/`64`-bit lanes), masked by `SEW - 1`.|
-|`0x5A`|`vcmp`|`R3`|`vr14, vr[ra], vr[rb], type4, flags8`|Lane-wise compare writing opaque canonical mask into **`vr14`** (`rd` must be `14`).|
+|`0x5A`|`vcmp`|`R3`|`vr14, vr[ra], vr[rb], type4, flags8`|Lane-wise compare (`flags8[3:0]`) writing or combining (`flags8[5:4]`: `set`/`and`/`or`/`xor`) opaque canonical mask in **`vr14`** (`rd` must be `14`).|
 |`0x5B`|`vtail.mask`|`R3`|`vr14, ra, type4`|Build active loop-tail mask in **`vr14`** for first `ra` remaining lanes (`rd` must be `14`).|
-|`0x5C`|`vmask.op`|`R3`|`vr14, flags8`|Logical operation on opaque `vr14` (`and`/`or`/`xor`/`not`).|
+|`0x5C`|`vmask.op`|`R3`|`vr14, [vr14,] [rb,] [type4,] flags8`|Logical operation on opaque `vr14`: `not` (`3`), or `and`/`or`/`xor`/`from_gpr` (`0`/`1`/`2`/`4`) against packed lane bitmask in GPR `rb` for `type4`.|
 |`0x5D`|`vmask.test`|`R3`|`rd, type4, flags8`|Test `vr14` → GPR `rd` (`0`=`any`, `1`=`all`, `2`=`to_gpr` with bit `0` = lane `0`).|
 |`0x5E`|`vselect`|`R3`|`vr[rd], vr[ra], vr[rb], type4`|Predicated select using implicit `vr14`: lane selected from `vr[ra]` if mask active, else `vr[rb]`.|
 |`0x5F`|`vbroadcast`|`R3`|`vr[rd], ra/vr[ra], type4, flags8`|Splats scalar GPR `ra` or lane `flags8[4:0]` of `vr[ra]` into all lanes.|
 |`0x60`|`vextract`|`R3`|`rd/vr[rd], vr[ra], type4, flags8`|Extracts lane `flags8[4:0]` into GPR `rd` or low lane of `vr[rd]`.|
 |`0x61`|`vinsert`|`R3`|`vr[rd], vr[ra], rb/vr[rb], type4, flags8`|Copies `vr[ra]` to `vr[rd]`, replacing lane `flags8[4:0]` from GPR `rb` or low lane of `vr[rb]`.|
-|`0x62`|`vzip`|`R3`|`vr[rd], vr[ra], vr[rb], type4, flags8`|Interleaves lanes (`flags8[0]`: `0`=`lo`, `1`=`hi`).|
-|`0x63`|`vunzip`|`R3`|`vr[rd], vr[ra], vr[rb], type4, flags8`|De-interleaves even/odd lanes (`flags8[0]`: `0`=`lo`, `1`=`hi`).|
+|`0x62`|`vzip`|`R3`|`vr[rd], vr[ra], vr[rb], type4, flags8`|Within each 128-bit half, interleaves the lower (`flags8[0]`=`0`) or upper (`1`) half of lanes from `vr[ra]` and `vr[rb]`.|
+|`0x63`|`vunzip`|`R3`|`vr[rd], vr[ra], vr[rb], type4, flags8`|Within each 128-bit half, places even (`flags8[0]`=`0`) or odd (`1`) lanes from `vr[ra]` in the lower half and corresponding lanes from `vr[rb]` in the upper half.|
 |`0x64`|`vreverse`|`R3`|`vr[rd], vr[ra], type4`|Reverses lane order across the 256-bit vector.|
-|`0x65`|`vpermute`|`R3`|`vr[rd], vr[ra], vr[rb], type4`|Full 256-bit index permute for **`32`-bit and `64`-bit lanes** using indices in `vr[rb]`.|
+|`0x65`|`vpermute`|`R3`|`vr[rd], vr[ra], vr[rb], type4`|Full 256-bit index permute for **`32`-bit and `64`-bit lanes** using indices in `vr[rb]`; out-of-range indices produce zero lanes.|
 |`0x66`|`vshuffle128.b`|`R3`|`vr[rd], vr[ra], vr[rb], type4, flags8`|128-bit in-lane byte shuffle. `type4` must be `0` (`i8/u8`). With `flags8[0] == 0`, indices `16..255` produce `0x00`; with `flags8[0] == 1`, relaxed mode allows implementation-defined results for `16..127` and requires `0x00` for `128..255`.|
 |`0x67`|`vreduce`|`R3`|`vr[rd], vr[ra], type4, flags8`|Horizontal reduction (`add`, `min`, `max`, `and`, `or`, `xor`) → scalar in low lane of `vr[rd]`.|
 |`0x68`|`vcvt.i2f`|`R3`|`vr[rd], vr[ra], type4, flags8`|Lane-wise int → FP conversion.|
 |`0x69`|`vcvt.f2i.sat`|`R3`|`vr[rd], vr[ra], type4, flags8`|Lane-wise FP → int conversion (saturating).|
-|`0x6A`|`vcvt.widen`|`R3`|`vr[rd], vr[ra], type4, flags8`|Widens low/high half (`i8→i16`, `i16→i32`, `i32→i64`, `f32→f64`).|
-|`0x6B`|`vcvt.narrow`|`R3`|`vr[rd], vr[ra], vr[rb], type4, flags8`|Narrows pair (`vr[ra]`, `vr[rb]`) into `vr[rd]`.|
+|`0x6A`|`vcvt.widen`|`R3`|`vr[rd], vr[ra], type4, flags8`|Widens low/high half (`i8→i16`, `i16→i32`, `i32→i64`, `f32→f64`; plus `f16→f32` (`0xA`) and `bf16→f32` (`0xB`) with `CAP_AI_TYPES`).|
+|`0x6B`|`vcvt.narrow`|`R3`|`vr[rd], vr[ra], vr[rb], type4, flags8`|Narrows pair (`vr[ra]`, `vr[rb]`) into `vr[rd]` (plus `f32→f16` (`flags8=0`) and `f32→bf16` (`flags8=1`) RNE with `CAP_AI_TYPES`).|
 |`0x6C`|`vavg`|`R3`|`vr[rd], vr[ra], vr[rb], type4`|Lane-wise rounding average. For each lane, returns `floor((a + b + 1) / 2)` using the mathematical sum, with signed or unsigned lane interpretation from `type4`; `flags8` must be `0`.|
-|`0x6D`–`0x6F`|_(reserved)_|—|—|Illegal in v1.0 verifier. Integer vector division is intentionally omitted; use scalar division or explicit lane-wise lowering.|
+|`0x6D`|`vgather`|`R3`|`vr[rd], [ra + vr[rb] « scale], type4, flags8`|Indexed vector load (`i32`/`u32`/`f32` or `i64`/`u64`/`f64`, matching index width). `flags8[1:0]`=scale (`1,2,4,8`), `flags8[2]`=masked by `vr14` (inactive lanes zeroed, fault-safe), `flags8[3]`=`0` signed / `1` unsigned index. Requires `CAP_VGATHER`.|
+|`0x6E`|`vdot4`|`R4`|`vr[rd], vr[ra], vr[rb], vr[rc], flags8`|Non-destructive 4-operand 8-bit 4-way dot-product accumulate into 8 × 32-bit lanes (`flags8[1:0]`: `0`=`i8×i8→i32`, `1`=`u8×u8→u32`, `2`=`u8×i8→i32`; `flags8[2]`: `0`=wrap / `1`=sat). Requires `CAP_AI_ML`.|
+|`0x6F`|_(reserved)_|—|—|Illegal in v1.0 verifier. Integer vector division is intentionally omitted; use scalar division or explicit lane-wise lowering.|
 
-### 4.6 `0x70`–`0xFF` · C/Rust Additions, Core Reserved & Extension/Escape Space (7 active in v1.0, 4 additional in v1.1)
+### 4.6 `0x70`–`0xFF` · C/Rust Additions, Core Reserved & Extension/Escape Space (11 active in v1.0)
 
 |**Op / Range**|**Mnemonic**|**Fmt**|**Operands**|**Semantics**|
 |---|---|---|---|---|
@@ -442,12 +455,12 @@ All **116 allocated v1.0 opcodes** plus reserved ranges. Every opcode uses one o
 |`0x71`|`st.idx`|`R3`|`rd, [ra + rb « scale], type4, flags8`|**Unaligned-safe** byte-indexed / scaled scalar store (`rd` = value).|
 |`0x72`|`lea.global`|`K20`|`rd, imm20`|Load address of mutable global at byte offset `imm20` within contiguous `.data` + `.bss` region.|
 |`0x73`|`lea.func`|`K20`|`rd, imm20`|Load address of function `.funcs[imm20]` (for callbacks, function pointers, and vtables).|
-|`0x74`|`tls.addr`|`K20`|`rd, imm20`|Loads the address of the thread's `.tdata`/`.tbss` instance at byte offset `imm20`. **v1.1 only:** requires `CAP_TLS`.|
+|`0x74`|`tls.addr`|`K20`|`rd, imm20`|Loads the address of the thread's `.tdata`/`.tbss` instance at byte offset `imm20`. Requires `CAP_TLS`.|
 |`0x75`|`alu.ovf`|`R4`|`rd, ra, rb, rc, flags8`|Wrapping integer arithmetic; writes `1` to GPR `rc` when the exact mathematical result overflows and `0` otherwise.|
 |`0x76`|`trap.cond`|`B12`|`ra, rb, imm12, cond4`|When `ra cond4 rb` is true, traps with unsigned 12-bit trap code `imm12`.|
-|`0x77`|`eh.throw`|`K20`|`imm20`|Creates and throws `.tags[imm20]` using fastcall payload registers. **v1.1 only:** requires `CAP_EH`; unconditional terminator.|
-|`0x78`|`eh.throw.ref`|`R3`|`ra`|Rethrows the opaque `exnref` in GPR `ra`. A null handle traps. **v1.1 only:** requires `CAP_EH`; unconditional terminator.|
-|`0x79`|`eh.drop`|`R3`|`ra`|Releases the opaque `exnref` in GPR `ra`; a null handle is a no-op. **v1.1 only:** requires `CAP_EH`.|
+|`0x77`|`eh.throw`|`K20`|`imm20`|Creates and throws `.tags[imm20]` using fastcall payload registers. Requires `CAP_EH`; unconditional terminator.|
+|`0x78`|`eh.throw.ref`|`R3`|`ra`|Rethrows the opaque `exnref` in GPR `ra`. A null handle traps. Requires `CAP_EH`; unconditional terminator.|
+|`0x79`|`eh.drop`|`R3`|`ra`|Releases the opaque `exnref` in GPR `ra`; a null handle is a no-op. Requires `CAP_EH`.|
 |`0x7A`|`pause`|`J24`|`off24=0`|Spin-loop pause/yield hint. It does not suspend or synchronize execution and must have no externally observable effect; `off24` must be `0`.|
 |`0x7B`–`0x7F`|_(reserved)_|—|—|Reserved core expansion slots (illegal unless explicitly allocated by a later approved specification).|
 |`0x80`–`0xFD`|_(extensions)_|—|—|Optional extension banks (e.g., `CAP_MATH_EXT`, `CAP_AI_TYPES`). Illegal unless host + `cap_required` match.|
@@ -460,9 +473,9 @@ All **116 allocated v1.0 opcodes** plus reserved ranges. Every opcode uses one o
 
 `call.tail` targets an internal `fastcall` function only. `call.ind.tail` is legal only when `ra != r15` (`sp`). Both forms require every argument to the caller and target to fit in registers `r0`–`r7` and `vr0`–`vr7`; stack-overflow arguments are prohibited. The direct form additionally requires the caller and target return signatures to match.
 
-Immediately before transferring control, the caller restores every register listed in its `.funcs.callee_saved_mask`, releases `frame_bytes` from `sp`, preserves 32-byte `sp` alignment, and jumps. The backend may therefore lower a tail call to a direct or indirect jump. `call.ind.tail` must stage a target in `r10`–`r13` or another volatile register before restoring callee-saved registers.
+Immediately before transferring control, the caller restores every register listed in its `.funcs.callee_saved_mask`, releases its active fixed frame, preserves 32-byte `sp` alignment, and jumps. The backend may therefore lower a tail call to a direct or indirect jump. `call.ind.tail` must stage a target in `r10`–`r13` or another volatile register before restoring callee-saved registers.
 
-Exceptions in a v1.1 tail-called function do not resume into the tail-calling function's exception regions. Unwinding continues at the earlier caller frame, because the tail-calling frame has been removed.
+Exceptions in a tail-called function do not resume into the tail-calling function's exception regions. Unwinding continues at the earlier caller frame, because the tail-calling frame has been removed.
 
 #### Checked Integer Overflow
 
@@ -479,7 +492,7 @@ Exceptions in a v1.1 tail-called function do not resume into the tail-calling fu
 
 `trap.cond` reuses `B12` and its integer compare conditions. If the condition is true, it invokes the deterministic host trap handler with the unsigned 12-bit `imm12`. Trap codes `0`–`255` are reserved for standard runtime faults and `256`–`4095` are available to applications.
 
-Traps from `trap`, `trap.cond`, division/remainder by zero, `INT64_MIN / -1`, misaligned aligned loads/stores or atomics, stack overflow, OOM, or a null `exnref` rethrow are not catchable by v1.1 exception regions. They terminate to the host trap handler.
+Traps from `trap`, `trap.cond`, division/remainder by zero, `INT64_MIN / -1`, misaligned aligned loads/stores or atomics, stack overflow, OOM, or a null `exnref` rethrow are not catchable by exception regions. They terminate to the host trap handler.
 
 ## 5. Memory Model, Alignment & Atomics
 
@@ -548,6 +561,8 @@ This guarantee applies only to inactive lanes. It does not validate the base poi
 - **No Shadow Space & No Red Zone:** Callers never allocate Windows-style 32-byte shadow space, and leaf functions do not rely on a red zone below `sp` (keeping them signal-safe).
     
 - **Uniform Stack Alignment:** `sp` must be **32-byte aligned** at every `call`, `call.ind`, and `call.ffi` boundary so spilled `vr` registers can use aligned 32-byte loads/stores immediately without dynamic realignment prologues.
+
+- **Fixed-Frame Stack Pointer Updates:** The only direct update to `sp` is `addi sp, sp, imm12`; `imm12` must be a multiple of 8. The stack grows toward lower addresses. `.funcs.frame_bytes` is the maximum downward displacement from the function's entry `sp`, rounded up to 32 bytes. A normal `ret` must restore the entry `sp`; a tail call releases the current frame as part of the transfer. Implementations must reject stack accesses outside the allocated guest stack and enforce 32-byte alignment at call boundaries.
     
 
 ### 6.2 Boundary Calling Convention (`extern c`)
@@ -642,7 +657,9 @@ Matches **C, Rust, and RISC-V**:
 
 - **v1.0 Core (Mandatory):** `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `f32`, `f64` (32, 16, 8, or 4 lanes per 256-bit `vr`).
     
-- **v2.0 Extension (`CAP_AI_TYPES` / `0xFF`):** `f16`, `bf16`, `f8` (E4M3/E5M2), `i4` / `u4`.
+- **v1.0 Optional (`CAP_AI_TYPES`):** `f16` (`0xA`) and `bf16` (`0xB`) conversions via `vcvt.widen` / `vcvt.narrow`.
+    
+- **v2.0 Extension (`0xFF`):** `f8` (E4M3/E5M2), `i4` / `u4`, and native arithmetic on half-precision types.
     
 
 ### 8.2 Portable Shuffle & Permute Policy
@@ -651,7 +668,7 @@ Matches **C, Rust, and RISC-V**:
     
 - **Core structural primitives:** `vbroadcast`, `vextract`, `vinsert`, `vzip`, `vunzip`, `vreverse`, `vpermute` (full 256-bit for 32-bit and 64-bit lanes only), and `vshuffle128.b` (128-bit in-lane byte shuffle).
     
-- **AVX2 128-bit lane trap on `vzip` / `vunzip`:** AVX2 `vpunpck*` operates independently on the low and high 128-bit halves rather than across all 256 bits. Backend implementers must treat `vzip`/`vunzip` either strictly per 128-bit lane (explicitly specified so lowering is 1:1 on AVX2 and NEON halves) or emit an additional `vperm2i128` / `vpermq` on AVX2 when full 256-bit interleaving is mandated.
+- **AVX2 128-bit lane rule on `vzip` / `vunzip`:** These instructions operate independently within each 128-bit half, matching AVX2 `vpunpck*` and the two NEON halves used to represent one 256-bit vector.
     
 
 ### 8.3 Asymmetric Integer Vector Ops & Reductions
@@ -681,7 +698,7 @@ Matches **C, Rust, and RISC-V**:
 |**Unaligned Atomic / `vload.a` / `vstore.a`**|`#GP` / `#AC`|Alignment fault|Alignment fault|**Trap / Illegal.**|
 |**Explicit `trap` (`0x01`)**|`ud2`|`brk #0`|`ebreak` / `unimp`|**Deterministic Trap** passing `imm20` code to host handler.|
 |**Conditional `trap.cond` (`0x76`)**|Compare + cold trap stub|Compare + cold trap stub|Compare + cold trap stub|**Deterministic Trap** passing unsigned 12-bit code; never caught by `.eh`.|
-|**Null `exnref` / uncaught v1.1 exception**|Host trap or registered unwind status|Host trap or registered unwind status|Host trap or registered unwind status|Null `exnref` traps. Uncaught exceptions use host policy; no trap matches `.eh`.|
+|**Null `exnref` / uncaught exception**|Host trap or registered unwind status|Host trap or registered unwind status|Host trap or registered unwind status|Null `exnref` traps. Uncaught exceptions use host policy; no trap matches `.eh`.|
 
 ### 9.2 Single-Pass O(N) Load-Time Static Verifier Rules
 
@@ -695,9 +712,9 @@ Because v1.0 instructions are fixed 32-bit, the verifier validates an entire mod
         
 2. **Opcode & Encoding Validity:**
     
-    - Every 32-bit word must decode to an allocated v1.0 opcode (`0x00`–`0x4B`, `0x4C`–`0x6C`, `0x70`–`0x76`, `0x7A`).
+    - Every 32-bit word must decode to an allocated v1.0 opcode (`0x00`–`0x4B`, `0x4C`–`0x6E`, `0x70`–`0x7A`).
         
-    - Reject unallocated opcodes (`0x6D`–`0x6F`, `0x7B`–`0x7F`, and `0x74`/`0x77`–`0x79` unless their corresponding v1.1 capability is present), extension banks (`0x80`–`0xFD`) unless explicitly supported, and v2.0 escapes (`0xFE`, `0xFF`).
+    - Reject unallocated opcodes (`0x6F`, `0x7B`–`0x7F`, and `0x6D`/`0x6E`/`0x74`/`0x77`–`0x79` unless their corresponding v1.0 capability is present), extension banks (`0x80`–`0xFD`) unless explicitly supported, and v2.0 escapes (`0xFE`, `0xFF`).
         
     - Reject unknown `type4`, `cond4`, `flags8` bits, or non-zero unused fields/operands.
         
@@ -705,7 +722,7 @@ Because v1.0 instructions are fixed 32-bit, the verifier validates an entire mod
     
     - Reject any direct read or write to `vr15` (backend scratch).
         
-    - Enforce opaque `vr14`: only `vcmp`, `vtail.mask`, and `vmask.op` may specify `vr14` as destination; `vselect`, `vload.masked`, `vstore.masked`, `vmask.op`, and `vmask.test` are the only instructions permitted to read `vr14`.
+    - Enforce opaque `vr14`: only `vcmp`, `vtail.mask`, and `vmask.op` may specify `vr14` as destination; `vselect`, `vload.masked`, `vstore.masked`, `vgather` (when masked), `vmask.op`, and `vmask.test` are the only instructions permitted to read `vr14`.
         
     - Reject `sp` (`r15`) as a general arithmetic/ALU destination except controlled frame prologue/epilogue adjustments (keeping `sp` 32-byte aligned at every `call`, `call.ind`, and `call.ffi` boundary).
         
@@ -739,13 +756,15 @@ Because v1.0 instructions are fixed 32-bit, the verifier validates an entire mod
         
     - Validate `.funcs.frame_bytes` is a multiple of 32.
 
-    - Validate all `.reloc` entries reference in-bounds, 8-byte-aligned locations inside `.data` or `.rodata` and valid target indices/offsets.
+    - Validate all `.reloc` entries reference in-bounds, 8-byte-aligned locations inside `.data`, `.rodata`, or `.tdata` and valid target indices/offsets. A relocation targeting `.tdata` is applied once to the initialized template before thread-local copies are made; `.tbss` is not a relocation target.
 
 7. **Tail Call, Overflow, and Conditional Trap Rules:**
 
     - For `call.tail`, the target index must be in bounds, the target signature must use `fastcall`, neither caller nor callee may have stack-overflow arguments, and caller/callee return signatures must match. Treat it as an unconditional terminator.
 
-    - For `call.ind.tail`, require `rd == 0`, `rb == 0`, `type4 == 0`, `flags8 == 0`, `ra != r15`, and zero stack-overflow arguments in the caller. Treat it as an unconditional terminator.
+    - For `call.ind`, require `ra != r15` and `rd` in `{0, 1}`. When `rd == 0` (untyped), bits `15:0` must be zero. When `rd == 1` (typed), `sig16 = bits[15:0]` must be a valid internal `fastcall` index in `.sigs`.
+
+    - For `call.ind.tail`, require `ra != r15`, `rd` in `{0, 1}`, and zero stack-overflow arguments in the caller. When `rd == 0`, bits `15:0` must be zero; when `rd == 1`, `sig16 = bits[15:0]` must be a valid internal `fastcall` signature in `.sigs` with zero stack-overflow arguments and return types matching the caller. Treat it as an unconditional terminator.
 
     - For `alu.ovf`, require `flags8[1:0]` in `{0, 1, 2}`, `flags8[7:4] == 0`, `rd != rc`, and neither destination equal to `r15`.
 
@@ -755,6 +774,12 @@ Because v1.0 instructions are fixed 32-bit, the verifier validates an entire mod
 
 8. **Optional Capability Rules:**
 
+    - Reject `vcvt.widen` with `type4` in `{0xA, 0xB}` and `vcvt.narrow` with `type4 == 8` unless `CAP_AI_TYPES` is present and supported.
+
+    - Reject `vgather` (`0x6D`) unless `CAP_VGATHER` is present and supported. Require `type4` in `0x4..0x9`, `flags8[7:4] == 0`, `rd`/`rb` in `vr0`–`vr13`.
+
+    - Reject `vdot4` (`0x6E`) unless `CAP_AI_ML` is present and supported. Require `flags8[1:0]` in `{0, 1, 2}`, `flags8[7:3] == 0`, and `rd`/`ra`/`rb`/`rc` in `vr0`–`vr13`.
+
     - Reject `tls.addr`, `.tdata`, or `.tbss` unless `CAP_TLS` is present and supported. `tls.addr.rd != r15`, and `imm20` must be less than `tdata_size + tbss_size`.
 
     - Reject `eh.throw`, `eh.throw.ref`, `eh.drop`, `.tags`, `.eh`, or `.sigs` type `0x13` unless `CAP_EH` is present and supported.
@@ -763,9 +788,9 @@ Because v1.0 instructions are fixed 32-bit, the verifier validates an entire mod
 
     - Validate every `.tags` record: `sig_idx` is in bounds, `cc == 0`, `ret_count == 0`, payload arguments fit in registers, no `exnref` payload exists, `attr` has no high bits set, and imported tags have a valid string name offset.
 
-    - Validate `.eh` byte size exactly, region nesting, function-relative bounds, parent indices, and sorted `(func_idx, start_word)` layout. Regions may be nested but may not partially overlap or overlap as siblings.
+    - Validate `.eh` byte size exactly. Every region must have a valid `func_idx`, `start_word < end_word <= func.insn_count`, and a valid parent in the same function or `0xFFFFFFFF`; its clause range must fit within the clause array. Regions must be sorted by `(func_idx, start_word)`, children must lie fully inside their parent, and regions may not partially overlap or overlap as siblings.
 
-    - Validate catch kinds in `0x00..0x03`, valid tag indices for `catch`/`catch.ref`, `0xFFFFFFFF` for `catch.all`/`catch.all.ref`, catch-all-last ordering, and handler targets outside their protected region.
+    - Validate catch kinds in `0x00..0x03`, valid tag indices for `catch`/`catch.ref`, `0xFFFFFFFF` for `catch.all`/`catch.all.ref`, catch-all-last ordering, and handler targets within the function and outside their protected region.
 
     - Validate `eh.throw.imm20 < tag_count` and `eh.throw.rd == 0`; validate `eh.throw.ref` and `eh.drop` use `ra != r15` and all unused fields equal to zero.
         
@@ -792,7 +817,7 @@ Because v1.0 instructions are fixed 32-bit, the verifier validates an entire mod
 |---|---|---|---|---|
 |`0x00`|4|`magic`|`u32`|`"KBC\0"` (`0x0043424B` little-endian)|
 |`0x04`|2|`version_major`|`u16`|`1` (breaking revisions)|
-|`0x06`|2|`version_minor`|`u16`|`0` for Part A/core-only modules; `1` when `CAP_TLS` or `CAP_EH` is required|
+|`0x06`|2|`version_minor`|`u16`|`0` for KBC v1.0 modules (including capability-gated `CAP_TLS`, `CAP_EH`, `CAP_VGATHER`, and `CAP_AI_ML`)|
 |`0x08`|8|`cap_required`|`u64`|Bitmask of features host **must** support|
 |`0x10`|8|`cap_optional`|`u64`|Bitmask of optimization hints host may ignore|
 |`0x18`|4|`section_count`|`u32`|Number of 16-byte section directory entries immediately following header at `0x40`|
@@ -819,16 +844,16 @@ Order hot runtime sections first and cold metadata last so release loaders can a
 |1|**`.rodata`**|**32-byte**|Constant pool (`i32`, `f32`, `i64`, `f64`, 256-bit vectors, lookup tables) and `br.table` descriptors. Each `br.table` descriptor: `entry_count: u32`, `default_target_word: u32`, followed by `entry_count` entries of `target_word: u32` (function-relative instruction indices). 32-byte alignment allows direct `vload.a` on `mmap`'d memory.|
 |2|**`.data`**|**32-byte**|Initialized mutable globals (`static` / `static mut`). Treated at runtime as the lower portion of the contiguous mutable global region (`[0 .. data_size)`).|
 |3|**`.bss`**|**32-byte** _(runtime)_|Zero-initialized mutable globals. Occupies `0` bytes on disk; runtime allocates zeroed memory immediately following `.data` (`[data_size .. data_size + bss_size)`).|
-|**12**|**`.tdata`**|**32-byte**|v1.1 `CAP_TLS`. Initialized TLS template bytes copied into each thread's private TLS block.|
-|**13**|**`.tbss`**|**32-byte** _(runtime)_|v1.1 `CAP_TLS`. Zero-initialized TLS byte count immediately following `.tdata`; 0 bytes are stored on disk.|
-|4|**`.reloc`**|4-byte|Load-time pointer fixups for `.data` and `.rodata` (vtables, function pointer arrays, global pointers). Canonical 16-byte record: `target_section: u32`, `target_offset: u32`, `kind: u32` (`0`=`addr_data`, `1`=`addr_bss`, `2`=`addr_rodata`, `3`=`addr_func`), `source_ref: u32` (byte offset or `.funcs` index).|
-|5|**`.sigs`**|4-byte|Deduplicated function signatures: `cc: u8` (`0`=`fastcall`, `1`=`extern c`), `flags: u8` (`0` in v1.x), `arg_count: u8`, `ret_count: u8`, followed by `arg_count` + `ret_count` 1-byte type descriptors (`0x0`–`0x9`, `0x10`=`ptr`, `0x11`=`v256`, `0x12`=`struct`, v1.1 `0x13`=`exnref`), padded to 4-byte alignment.|
+|**12**|**`.tdata`**|**32-byte**|`CAP_TLS` (v1.0). Initialized TLS template bytes copied into each thread's private TLS block.|
+|**13**|**`.tbss`**|**32-byte** _(runtime)_|`CAP_TLS` (v1.0). Zero-initialized TLS byte count immediately following `.tdata`; 0 bytes are stored on disk.|
+|4|**`.reloc`**|4-byte|Load-time pointer fixups for `.data`, `.rodata`, and `.tdata` (vtables, function pointer arrays, global pointers). Canonical 16-byte record: `target_section: u32`, `target_offset: u32`, `kind: u32` (`0`=`addr_data`, `1`=`addr_bss`, `2`=`addr_rodata`, `3`=`addr_func`), `source_ref: u32` (byte offset or `.funcs` index).|
+|5|**`.sigs`**|4-byte|Deduplicated function signatures: `cc: u8` (`0`=`fastcall`, `1`=`extern c`), `flags: u8` (`0` in v1.x), `arg_count: u8`, `ret_count: u8`, followed by `arg_count` + `ret_count` 1-byte type descriptors (`0x0`–`0x9`, `0x10`=`ptr`, `0x11`=`v256`, `0x12`=`struct`, `CAP_EH` `0x13`=`exnref`), padded to 4-byte alignment.|
 |6|**`.imports`**|4-byte|External `extern c` functions resolved by host at load time. 8-byte record: `name_offset: u32` (into `.strings`), `sig_idx: u32` (into `.sigs`).|
 |7|**`.exports`**|4-byte|Functions callable by host. 8-byte record: `name_offset: u32` (into `.strings`), `func_idx: u32` (into `.funcs`).|
 |8|**`.funcs`**|8-byte|One 24-byte record per internal function: `code_word_offset: u32`, `insn_count: u32`, `sig_idx: u32`, `frame_bytes: u32` (multiple of 32), `callee_saved_mask: u32` (bits `10`–`13` = `r10`–`r13`, bits `26`–`29` = `vr10`–`vr13`), `flags: u32` (bit `0` = `extern c` callback/export trampoline required).|
 |9|**`.code`**|4-byte|Flat array of fixed 32-bit little-endian v1.0 instructions.|
-|**14**|**`.tags`**|**4-byte**|v1.1 `CAP_EH`. Flat array of 12-byte exception-tag descriptors: `sig_idx: u32`, `attr: u32`, `name_offset: u32`.|
-|**15**|**`.eh`**|**4-byte**|v1.1 `CAP_EH`. Cold/until-throw side table containing 8-byte header, 24-byte region descriptors, and 12-byte catch clauses.|
+|**14**|**`.tags`**|**4-byte**|`CAP_EH` (v1.0). Flat array of 12-byte exception-tag descriptors: `sig_idx: u32`, `attr: u32`, `name_offset: u32`.|
+|**15**|**`.eh`**|**4-byte**|`CAP_EH` (v1.0). Cold/until-throw side table containing 8-byte header, 24-byte region descriptors, and 12-byte catch clauses.|
 |10|**`.strings`**|1-byte|Null-terminated UTF-8 strings for import/export names.|
 |11|**`.debug`** _(cold)_|4-byte|Optional line table, source filenames, and register/label names. Safe to strip or skip completely in release builds.|
 
@@ -844,11 +869,11 @@ _(Section IDs and wire layouts for `.reloc`, `.sigs`, `.imports`, `.exports`, `.
 |`3`|`CAP_EXT_V2_IMM`|Reserved for v2.0 `0xFE` inline 32-bit immediates|`cap_required` (v2.0)|
 |`4`|`CAP_EXT_V2_OPS`|Reserved for v2.0 `0xFF` extended instruction word|`cap_required` (v2.0)|
 |`5`|`CAP_MATH_EXT`|Optional transcendental math extension bank (`0x80`–`0xFD`)|`cap_required`|
-|`6`|`CAP_AI_TYPES`|Optional `f16` / `bf16` / `f8` / `i4` extension bank|`cap_required`|
-|`7`|`CAP_TLS`|Native thread-local storage in v1.1|`cap_required`|
-|`8`|`CAP_EH`|WebAssembly 3.0-style structured exception handling in v1.1|`cap_required`|
-|`9`|`CAP_VGATHER`|Vector gather loads in v1.2|`cap_required`|
-|`10`|`CAP_AI_ML`|AI/ML instructions and types in v2.0, including DOT4|`cap_required`|
+|`6`|`CAP_AI_TYPES`|Optional v1.0 `f16`/`bf16` ↔ `f32` conversions via `vcvt.widen`/`vcvt.narrow` (reserved for `f8`/`i4` in v2.0)|`cap_required`|
+|`7`|`CAP_TLS`|Optional v1.0 native thread-local storage|`cap_required`|
+|`8`|`CAP_EH`|Optional v1.0 WebAssembly 3.0-style structured exception handling|`cap_required`|
+|`9`|`CAP_VGATHER`|Optional v1.0 indexed vector gather loads (`vgather` `0x6D`)|`cap_required`|
+|`10`|`CAP_AI_ML`|Optional v1.0 quantized AI/ML dot-product (`vdot4` `0x6E`)|`cap_required`|
 |`11`–`63`|_(reserved)_|Must be `0`|—|
 
 ### 10.4.1 x86-64 Runtime Feature Dispatch
@@ -882,13 +907,15 @@ Runtime dispatch must key code caches by every feature and OS state used by the 
     
 - **Deterministic Trap Handoff:** On div-by-zero, `INT64_MIN / -1`, explicit `trap`, or alignment fault, execution transfers cleanly to a host-registered trap handler (or returns a documented error status via a safe call wrapper).
 
-## 10.6 Optional v1.1 TLS and Exception Handling
+## 10.6 Optional v1.0 Capabilities
 
 ### 10.6.1 `CAP_TLS`
 
 `tls.addr` (`0x74`) loads the address of the current thread's instance of `.tdata`/`.tbss` at an unsigned byte offset. `.tdata` stores the initialized TLS template and `.tbss` stores the runtime zero-initialized TLS size. Each thread receives a 32-byte-aligned TLS block, copied and zeroed from the module template. Load-time `.reloc` entries may patch `.tdata` once at module instantiation, before per-thread cloning. Relocations may not target `.tbss` as a thread-independent address.
 
 TLS is optional and capability-gated. Pure v1.0 modules do not require it and may continue to access thread state through host `extern c` imports.
+
+The verifier rejects `tls.addr`, `.tdata`, or `.tbss` unless `CAP_TLS` is required and supported by the host. `tls.addr` must not write to `r15`, and its `imm20` offset must be less than `tdata_size + tbss_size`. Each thread's TLS allocation is initialized by copying `.tdata` and zeroing `.tbss`, either lazily on first use or eagerly at thread creation, and is released when the thread exits or the module is unloaded. AOT backends may use native TLS models (ELF `fs:`, ARM64 `TPIDR_EL0` or RISC-V `tp`, Mach-O TLV, or PE `.tls`); JITs and interpreters may use an inline thread-local slot or host TLS getter. TLS accesses are compatible with `call.tail` and `call.ind.tail`.
 
 ### 10.6.2 `CAP_EH`: WebAssembly 3.0-Style Structured Exception Handling
 
@@ -903,6 +930,8 @@ The published proposal distinguishes a thrown exception (tag plus payload) from 
 5. `catch`, `catch.ref`, `catch.all`, and `catch.all.ref` select handlers, copy payloads, and optionally pass an exception reference.
 6. Traps are deliberately separate and are never catchable by exception regions.
 
+`exnref` is type descriptor `0x13`, an opaque 64-bit handle stored in a GPR; zero is null. Bytecode may move, store, pass internally, rethrow, or drop it, but must not dereference it or pass it across an `extern c` boundary. Exception storage is managed by the host's `CAP_EH` layer: `eh.throw` transfers a newly created exception to the unwinder; ordinary catches release it automatically; ref catches transfer ownership to `r8`, and the handler must rethrow it or release it with `eh.drop`. Well-formed code releases every owned reference, though a host may clean up leaked handles when an instance is torn down.
+
 Reference: WebAssembly exception-handling proposal, “Exception handling,” WebAssembly CG (October 2023), https://github.com/WebAssembly/exception-handling/blob/main/proposals/exception-handling/Exceptions.md
 
 ### 10.6.3 Exception Tags
@@ -915,7 +944,7 @@ Reference: WebAssembly exception-handling proposal, “Exception handling,” We
 |4|4|`attr`|Bit `0`: `0` = local module tag, `1` = imported tag. Bits `31:1` must be `0`.|
 |8|4|`name_offset`|Offset into `.strings` for an imported/named tag, or `0xFFFFFFFF` for an unnamed local tag.|
 
-Tags declared in a module are freshly created for each module instance. Imported tags alias the host/module tag identity used at import time. An `exnref` payload is illegal in v1.1.
+Tags declared in a module are freshly created for each module instance. Imported tags alias the host/module tag identity used at import time. An `exnref` payload is illegal in v1.0.
 
 ### 10.6.4 Protected Regions and Catch Clauses
 
@@ -965,7 +994,26 @@ This matches the proposal's `try_table` behavior: protected ranges are structura
 - A tail call removes the tail-calling frame; exceptions in the tail-called callee unwind to the earlier caller.
 - Inbound uncaught exceptions at an `extern c` entry trampoline must be delivered to the host exception-status channel or converted to an uncaught-exception trap.
 - Outbound host functions may signal a registered KBC tag exception on return from `call.ffi`; otherwise native C calls do not throw KBC exceptions.
-    
+
+Interpreter and baseline JIT implementations may maintain an explicit frame chain containing the function, call-site PC, saved registers, and stack pointer, then search the `.eh` side table and restore each unwound frame. Optimizing JITs and AOT compilers may use compact PC-to-region tables; backends without custom unwind support may instead check a per-thread pending-exception slot on return from calls inside protected regions, restoring frame state before propagating.
+
+### 10.6.7 `CAP_VGATHER`: Indexed Vector Loads
+
+`vgather` (`0x6D`) requires capability bit `9` (`CAP_VGATHER`). It loads one element per active lane from `base + index × scale_factor`, with the `type4` element and index widths matching: `i32`/`u32`/`f32` use eight 32-bit lanes, and `i64`/`u64`/`f64` use four 64-bit lanes. `flags8[1:0]` encodes scale factors `1`, `2`, `4`, or `8` as values `0`, `1`, `2`, or `3`; `flags8[2]` selects unmasked or `vr14`-masked operation; `flags8[3]` selects signed or unsigned index extension; `flags8[7:4]` must be zero.
+
+Masked-off lanes are zeroed and must not access memory or fault. Active loads follow the host's normal bounds and alignment policy, with page faults handled like scalar or contiguous vector loads. A masked gather reads but does not modify `vr14`; `rd` may alias `rb`, so implementations must capture indices before writing the destination. Hosts without native gather support lower the instruction to a scalar lane loop or equivalent sequence. Native or portable lowerings may use AVX2/AVX-512 on x86-64, scalar/table sequences or SVE/SVE2 indexed loads on ARM64, and RVV indexed loads on RISC-V.
+
+### 10.6.8 `CAP_AI_ML`: Quantized Dot-Product
+
+`vdot4` (`0x6E`) requires capability bit `10` (`CAP_AI_ML`). Each of its eight output lanes accumulates the exact sum of four 8-bit products into the corresponding 32-bit lane of `vr[rc]`. `flags8[1:0]` selects `i8×i8→i32`, `u8×u8→u32`, or `u8×i8→i32` (value `3` is illegal); `flags8[2]` selects wrapping or saturating overflow, and `flags8[7:3]` must be zero. Products are summed exactly without intermediate 16-bit saturation. Saturation clamps to the signed or unsigned 32-bit range selected by the mode. `rd` may alias any source, including `rc`.
+
+Backends may use AVX-VNNI or AVX-VNNI-INT8 on x86-64, NEON DOTPROD/I8MM on ARM64, or `Zvqdotq` on RISC-V. Other implementations must use exact widening multiply-add sequences; saturating mode must clamp explicitly when the native instruction does not provide the required semantics.
+
+### 10.6.9 `CAP_AI_TYPES`: `f16` and `bf16` Conversions
+
+`CAP_AI_TYPES` (bit `6`) enables optional `f16` (`type4 = 0xA`) and `bf16` (`type4 = 0xB`) conversion forms without adding opcodes. For `vcvt.widen` (`0x6A`), `flags8[0]` selects the low or high eight half-precision lanes, `rb` must be zero, and those lanes widen to eight `f32` lanes. For `vcvt.narrow` (`0x6B`), `type4` is `f32`; the eight lanes of `vr[ra]` form the low half and the eight lanes of `vr[rb]` form the high half of the packed result, while `flags8[0]` selects `f16` (`0`) or `bf16` (`1`) output. Narrowing uses IEEE round-to-nearest, ties-to-even (RNE).
+
+The capability is required whenever either conversion form is used, and hosts must reject modules requiring an unsupported capability. Lowering may use F16C on x86-64, NEON conversions on ARM64, `Zvfhmin` on RISC-V, or an exact IEEE-754 RNE software implementation.
 
 ## 11. Backend Lowering Reference Matrix (x86-64 / ARM64 / RISC-V)
 
@@ -1001,7 +1049,7 @@ When generating tooling from this specification, enforce these exact boundaries:
     
 2. **Static Verifier:** Execute the validation categories in Section 9.2 in a single linear pass over `.code` after validating header/capabilities/directory bounds. Do not allow execution of unverified `.kbc` buffers.
     
-3. **Reference Interpreter:** Allocate contiguous zero-initialized `.bss` directly after `.data`, apply all `.reloc` entries prior to execution, maintain strict quiet IEEE-754 comparisons, `minNum`/`maxNum`, `RNE` rounding, saturating `f2i`, wrapped integer overflow, masked shifts, deterministic traps on div/rem by zero and `INT64_MIN / -1`, and opaque `vr14` storage (e.g., canonical 32-byte boolean/bitmask struct inaccessible to direct arithmetic). Implement v1.1 `CAP_TLS` and `CAP_EH` only when those capabilities are declared by the module and host.
+3. **Reference Interpreter:** Allocate contiguous zero-initialized `.bss` directly after `.data`, apply all `.reloc` entries prior to execution, maintain strict quiet IEEE-754 comparisons, `minNum`/`maxNum`, `RNE` rounding, saturating `f2i`, wrapped integer overflow, masked shifts, deterministic traps on div/rem by zero and `INT64_MIN / -1`, and opaque `vr14` storage (e.g., canonical 32-byte boolean/bitmask struct inaccessible to direct arithmetic). Implement optional v1.0 `CAP_TLS`, `CAP_EH`, `CAP_VGATHER`, and `CAP_AI_ML` only when those capabilities are declared by the module and host.
 
    Implement `prefetch` and `pause` as performance hints that do not alter observable state, `bswap` as an exact width-preserving bit reversal, `rol`/`ror` with rotate counts masked to 63 bits, and `vavg` as the specified mathematical lane average.
     

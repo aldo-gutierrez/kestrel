@@ -1,0 +1,38 @@
+.cap CAP_TLS CAP_EH
+.sig entry_sig () -> (u64)
+.sig void_sig () -> ()
+.sig tag_sig (u64) -> ()
+.entry main
+
+.tdata
+tls_value:
+  .u64 37
+.end
+.tbss 8
+
+.tag err_tag tag_sig local
+
+.func thrower void_sig
+  addi r0, r0, 5
+  eh.throw err_tag
+.end
+
+.func main entry_sig
+  .eh_region outer_start outer_end { catch.ref err_tag -> outer_caught }
+  .eh_region inner_start inner_end parent=0 { catch.ref err_tag -> inner_caught }
+outer_start:
+  tls.addr r1, tls_value
+  ld.u64 r2, [r1]
+inner_start:
+  call thrower
+inner_end:
+  ret
+inner_caught:
+  eh.throw.ref r8
+outer_end:
+  ret
+outer_caught:
+  eh.drop r8
+  addi r0, r0, 37
+  ret
+.end

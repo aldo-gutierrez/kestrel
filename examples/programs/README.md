@@ -1,0 +1,156 @@
+# Program Implementations
+
+The workload specifications are in [`doc/programs`](../../doc/programs/README.md).
+For compiler-backed builds and parity checks across the C, Rust, KBC, and AOT
+implementations, run `.\tests\run-cross-language-parity.ps1` from the
+repository root. Pass `-GccPath` if MinGW GCC is not on `PATH` or in the
+documented CLion location.
+The RLE codec, PPM image pipeline, quantized MLP, particle simulation, host
+integration workload, and CPU instruction conformance workload have
+implementations:
+
+- `rle_codec.kbcasm` — KBC assembly, including deterministic input generation,
+  encoding, decoding, byte-for-byte roundtrip verification, and the result
+  fingerprint in `r0`.
+- `rle_codec.c` — standalone C reference.
+- `rle_codec.rs` — standalone Rust reference.
+- `ppm_image_pipeline.kbcasm` — KBC implementation of the 19-by-13 image
+  pipeline, returning a fingerprint over output bytes, histogram, and lit count.
+- `ppm_image_pipeline.c` — standalone C reference.
+- `ppm_image_pipeline.rs` — standalone Rust reference.
+- `quantized_mlp.kbcasm` — KBC implementation of the deterministic 70-16-10
+  quantized MLP; returns a fingerprint over accumulators, binary16 score bits,
+  and predicted class.
+- `quantized_mlp.c` — standalone C reference.
+- `quantized_mlp.rs` — standalone Rust reference.
+- `particle_simulation.kbcasm` — KBC implementation of the 9-particle,
+  10-step binary64 simulation; returns a tolerance-stable state fingerprint.
+- `particle_simulation.c` — standalone C reference.
+- `particle_simulation.rs` — standalone Rust reference.
+- `host_integration.kbcasm` — KBC module with a host `transform` import,
+  exported worker and summary functions, atomics, per-thread TLS, and tagged
+  exception handling.
+- `host_integration.c` — C11 atomics/thread reference (uses `CreateThread` on
+  Windows and C11 threads on other platforms).
+- `host_integration.rs` — Rust thread-local, atomic, and tagged-error reference.
+- `cpu_instruction_conformance.kbcasm` — a no-purpose instruction smoke
+  program spanning scalar integer/FP and vector opcode families, with a
+  reduction from VDOT4 and VGATHER as its observable result.
+- `cpu_instruction_conformance.c` — scalar C reference for the expected
+  VDOT4/GATHER reduction result.
+- `cpu_instruction_conformance.rs` — Rust reference for the same result.
+- `aot_tls_eh.kbcasm` — AOT regression fixture for TLS memory access, nested
+  exception catches, `exnref` rethrow, and drop; the parity script compiles and
+  runs its generated C.
+
+From the repository root, run the KBC and Rust versions with:
+
+```powershell
+cargo run -- asm examples\programs\rle_codec.kbcasm -o target\debug\rle_codec.kbc
+cargo run -- run target\debug\rle_codec.kbc
+rustc --edition=2024 examples\programs\rle_codec.rs -o target\debug\rle_codec_rs.exe
+target\debug\rle_codec_rs.exe
+cargo run -- asm examples\programs\ppm_image_pipeline.kbcasm -o target\debug\ppm.kbc
+cargo run -- run target\debug\ppm.kbc
+rustc --edition=2024 examples\programs\ppm_image_pipeline.rs -o target\debug\ppm_rs.exe
+target\debug\ppm_rs.exe
+cargo run -- asm examples\programs\quantized_mlp.kbcasm -o target\debug\quantized_mlp.kbc
+cargo run -- run target\debug\quantized_mlp.kbc
+rustc --edition=2024 examples\programs\quantized_mlp.rs -o target\debug\quantized_mlp_rs.exe
+target\debug\quantized_mlp_rs.exe
+cargo run -- asm examples\programs\particle_simulation.kbcasm -o target\debug\particle_simulation.kbc
+cargo run -- run target\debug\particle_simulation.kbc
+rustc --edition=2024 examples\programs\particle_simulation.rs -o target\debug\particle_simulation_rs.exe
+target\debug\particle_simulation_rs.exe
+cargo run -- asm examples\programs\cpu_instruction_conformance.kbcasm -o target\debug\cpu_instructions.kbc
+cargo run -- run target\debug\cpu_instructions.kbc
+rustc --edition=2024 examples\programs\cpu_instruction_conformance.rs -o target\debug\cpu_instructions_rs.exe
+target\debug\cpu_instructions_rs.exe
+cargo test --test programs host_integration_matches_reference_fingerprint
+rustc --edition=2024 examples\programs\host_integration.rs -o target\debug\host_integration_rs.exe
+target\debug\host_integration_rs.exe
+cargo test --test programs
+```
+
+With MSVC available, build and run the C reference with:
+
+```powershell
+cl /nologo /std:c11 /O2 /W4 examples\programs\rle_codec.c /Fe:target\debug\rle_codec_c.exe
+target\debug\rle_codec_c.exe
+cl /nologo /std:c11 /O2 /W4 examples\programs\ppm_image_pipeline.c /Fe:target\debug\ppm_c.exe
+target\debug\ppm_c.exe
+cl /nologo /std:c11 /O2 /W4 examples\programs\quantized_mlp.c /Fe:target\debug\quantized_mlp_c.exe
+target\debug\quantized_mlp_c.exe
+cl /nologo /std:c11 /O2 /W4 examples\programs\particle_simulation.c /Fe:target\debug\particle_simulation_c.exe
+target\debug\particle_simulation_c.exe
+cl /nologo /std:c11 /O2 /W4 examples\programs\cpu_instruction_conformance.c /Fe:target\debug\cpu_instructions_c.exe
+target\debug\cpu_instructions_c.exe
+```
+
+The host integration KBC module requires a Rust host harness; it cannot run via
+the standalone `kbc run` command or the current AOT backend. In the Cargo test
+harness, module calls are mutex-protected because `Module` requires mutable
+access, while each worker still runs on a distinct host thread and gets its own
+KBC TLS block. The C11 MinGW executable depends on `libwinpthread-1.dll`; keep
+CLion's MinGW `bin` directory on `PATH` when running it.
+
+Build the host C reference with MinGW (with CLion's MinGW `bin` directory on
+`PATH`):
+
+```powershell
+gcc -std=c11 -O2 examples\programs\host_integration.c -o target\debug\host_integration_c.exe
+target\debug\host_integration_c.exe
+```
+
+The CPU instruction corpus builds through the AVX2 AOT backend:
+
+```powershell
+cargo run -- aot examples\programs\cpu_instruction_conformance.kbcasm -o target\debug\cpu_instructions_aot.c
+gcc -std=c11 -O2 -mavx2 target\debug\cpu_instructions_aot.c -lm -o target\debug\cpu_instructions_aot.exe
+target\debug\cpu_instructions_aot.exe
+```
+
+The corpus is a no-purpose smoke test: every scalar/FP/vector instruction
+opcode appears in the KBC module, but only the VDOT4 and GATHER reductions
+contribute to `result=594`. It checks assembly, AOT generation, compilation,
+and execution; it is not exhaustive coverage of every instruction's lane
+types, flags, or edge cases.
+
+The references print their detailed byte output, summaries, and checksums. Each
+KBC entry returns the same 64-bit result fingerprint as `result=` in its
+references; the CLI displays it as a decimal `r0` value. The PPM AOT output
+uses AVX2 loads/stores for the 224-byte output prefix and scalar accesses for
+the 23-byte tail.
+
+Generate and compile the PPM AOT version with an AVX2-enabled C compiler:
+
+```powershell
+cargo run -- aot examples\programs\ppm_image_pipeline.kbcasm -o target\debug\ppm_aot.c
+gcc -std=c11 -O2 -mavx2 target\debug\ppm_aot.c -o target\debug\ppm_aot.exe
+target\debug\ppm_aot.exe
+```
+
+The quantized MLP also builds through `kbc aot` and the AVX2-enabled C compiler:
+
+```powershell
+cargo run -- aot examples\programs\quantized_mlp.kbcasm -o target\debug\quantized_mlp_aot.c
+gcc -std=c11 -O2 -mavx2 target\debug\quantized_mlp_aot.c -o target\debug\quantized_mlp_aot.exe
+target\debug\quantized_mlp_aot.exe
+```
+
+The particle simulation AOT executable uses scalar floating-point lowering and
+links the math library:
+
+```powershell
+cargo run -- aot examples\programs\particle_simulation.kbcasm -o target\debug\particle_simulation_aot.c
+gcc -std=c11 -O2 -mavx2 -ffp-contract=off target\debug\particle_simulation_aot.c -lm -o target\debug\particle_simulation_aot.exe
+target\debug\particle_simulation_aot.exe
+```
+
+Generate and compile the instruction corpus AOT version:
+
+```powershell
+cargo run -- aot examples\programs\cpu_instruction_conformance.kbcasm -o target\debug\cpu_instructions_aot.c
+gcc -std=c11 -O2 -mavx2 target\debug\cpu_instructions_aot.c -lm -o target\debug\cpu_instructions_aot.exe
+target\debug\cpu_instructions_aot.exe
+```

@@ -1,0 +1,12 @@
+[package]
+name = "kestrel"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "kestrel"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kbc"
+path = "src/main.rs"

@@ -1,0 +1,252 @@
+.checksum crc32c
+.sig main_sig () -> (u64)
+.sig hash_sig (u64, u64) -> (u64)
+.entry main
+
+.rodata
+fnv_offset:
+  .u64 14695981039346656037
+fnv_prime:
+  .u64 1099511628211
+input_size:
+  .u64 1834
+.end
+
+.data
+input:
+  .zero 1834
+encoded:
+  .zero 1866
+decoded:
+  .zero 1834
+.end
+
+.func main main_sig
+  .brtable packet_table, bad_packet, decode_literal, decode_run
+  ; Generate the 16 literal/run blocks and the final 130-byte run.
+  lea.global r3, input
+  addi r1, r0, 0
+  addi r4, r0, 0
+  addi r14, r0, 16
+  addi r13, r0, 96
+gen_block:
+  br.ge.u r1, r14, gen_final_run
+  addi r2, r0, 0
+gen_literal:
+  br.ge.u r2, r13, gen_run_start
+  shli r5, r1, 5
+  sub r5, r5, r1
+  shli r6, r2, 6
+  shli r7, r2, 3
+  add r6, r6, r7
+  add r6, r6, r2
+  add r5, r5, r6
+  addi r5, r5, 19
+  st.idx.u8 r5, [r3 + r4]
+  addi r4, r4, 1
+  addi r2, r2, 1
+  jmp gen_literal
+gen_run_start:
+  addi r7, r1, 3
+  shli r8, r1, 4
+  add r8, r8, r1
+  addi r9, r0, 0
+gen_run:
+  br.ge.u r9, r7, gen_next_block
+  st.idx.u8 r8, [r3 + r4]
+  addi r4, r4, 1
+  addi r9, r9, 1
+  jmp gen_run
+gen_next_block:
+  addi r1, r1, 1
+  jmp gen_block
+gen_final_run:
+  addi r7, r0, 130
+  addi r8, r0, 165
+  addi r9, r0, 0
+gen_final_run_loop:
+  br.ge.u r9, r7, encode_start
+  st.idx.u8 r8, [r3 + r4]
+  addi r4, r4, 1
+  addi r9, r9, 1
+  jmp gen_final_run_loop
+
+  ; Greedy PackBits-style encoding.
+encode_start:
+  lea.global r1, input
+  lea.global r2, encoded
+  addi r3, r0, 1834
+  addi r4, r0, 0
+  addi r5, r0, 0
+encode_next:
+  br.ge.u r4, r3, encode_done
+  ld.idx.u8 r7, [r1 + r4]
+  addi r6, r4, 1
+  br.ge.u r6, r3, encode_literal_start
+  ld.idx.u8 r8, [r1 + r6]
+  br.ne r7, r8, encode_literal_start
+  addi r9, r0, 2
+  addi r10, r4, 2
+encode_run_scan:
+  addi r6, r0, 130
+  br.ge.u r9, r6, encode_run_check
+  br.ge.u r10, r3, encode_run_check
+  ld.idx.u8 r11, [r1 + r10]
+  br.ne r11, r7, encode_run_check
+  addi r9, r9, 1
+  addi r10, r10, 1
+  jmp encode_run_scan
+encode_run_check:
+  addi r6, r0, 3
+  br.ge.u r9, r6, encode_run
+  jmp encode_literal_start
+encode_run:
+  addi r8, r9, -3
+  ori r8, r8, 128
+  st.idx.u8 r8, [r2 + r5]
+  addi r5, r5, 1
+  st.idx.u8 r7, [r2 + r5]
+  addi r5, r5, 1
+  mov r4, r10
+  jmp encode_next
+encode_literal_start:
+  mov r11, r4
+  addi r12, r0, 0
+encode_literal_scan:
+  br.ge.u r4, r3, encode_literal_emit
+  addi r6, r0, 128
+  br.ge.u r12, r6, encode_literal_emit
+  br.z r12, encode_literal_add
+  addi r6, r4, 2
+  br.ge.u r6, r3, encode_literal_add
+  add r7, r1, r4
+  ld.u8 r7, [r7]
+  addi r8, r4, 1
+  add r8, r1, r8
+  ld.u8 r8, [r8]
+  addi r9, r4, 2
+  add r9, r1, r9
+  ld.u8 r9, [r9]
+  br.ne r7, r8, encode_literal_add
+  br.ne r8, r9, encode_literal_add
+  jmp encode_literal_emit
+encode_literal_add:
+  addi r4, r4, 1
+  addi r12, r12, 1
+  jmp encode_literal_scan
+encode_literal_emit:
+  addi r6, r12, -1
+  st.idx.u8 r6, [r2 + r5]
+  addi r5, r5, 1
+  addi r13, r0, 0
+encode_literal_copy:
+  br.ge.u r13, r12, encode_literal_done
+  add r6, r11, r13
+  ld.idx.u8 r7, [r1 + r6]
+  mov r8, r5
+  add r8, r8, r13
+  add r14, r2, r8
+  st.u8 r7, [r14]
+  addi r13, r13, 1
+  jmp encode_literal_copy
+encode_literal_done:
+  add r5, r5, r12
+  jmp encode_next
+encode_done:
+  mov r11, r5
+
+  ; Decode the stream using a branch table and compare it byte-for-byte.
+  lea.global r1, encoded
+  lea.global r2, decoded
+  mov r3, r11
+  addi r4, r0, 0
+  addi r5, r0, 0
+decode_next:
+  br.ge.u r4, r3, decode_done
+  ld.idx.u8 r7, [r1 + r4]
+  addi r4, r4, 1
+  andi r8, r7, 128
+  shri.u r8, r8, 7
+  br.table r8, packet_table
+decode_literal:
+  addi r9, r7, 1
+decode_literal_copy:
+  br.z r9, decode_next
+  ld.idx.u8 r10, [r1 + r4]
+  st.idx.u8 r10, [r2 + r5]
+  addi r4, r4, 1
+  addi r5, r5, 1
+  addi r9, r9, -1
+  jmp decode_literal_copy
+decode_run:
+  andi r9, r7, 127
+  addi r9, r9, 3
+  add r6, r1, r4
+  ld.u8 r10, [r6]
+  addi r4, r4, 1
+decode_run_copy:
+  br.z r9, decode_next
+  st.idx.u8 r10, [r2 + r5]
+  addi r5, r5, 1
+  addi r9, r9, -1
+  jmp decode_run_copy
+decode_done:
+  addi r3, r0, 1834
+  br.ne r5, r3, bad_packet
+  lea.global r1, input
+  lea.global r2, decoded
+  addi r4, r0, 0
+compare_roundtrip:
+  br.ge.u r4, r3, hash_input
+  ld.idx.u8 r7, [r1 + r4]
+  ld.idx.u8 r8, [r2 + r4]
+  br.ne r7, r8, bad_packet
+  addi r4, r4, 1
+  jmp compare_roundtrip
+
+hash_input:
+  lea.global r0, input
+  ld.const r1, input_size
+  call hash_bytes
+  mov r10, r0
+hash_encoded:
+  lea.global r0, encoded
+  mov r1, r11
+  call hash_bytes
+  mov r12, r0
+hash_decoded:
+  lea.global r0, decoded
+  ld.const r1, input_size
+  call hash_bytes
+  mov r13, r0
+
+  mov r0, r10
+  xor r14, r14, r14
+  addi r14, r14, 17
+  rol r6, r12, r14
+  xor r0, r0, r6
+  xor r14, r14, r14
+  addi r14, r14, 37
+  rol r6, r13, r14
+  xor r0, r0, r6
+  xor r0, r0, r11
+  ret
+bad_packet:
+  trap 1
+.end
+
+.func hash_bytes hash_sig
+  ld.const r4, fnv_offset
+  ld.const r5, fnv_prime
+  xor r2, r2, r2
+hash_loop:
+  br.ge.u r2, r1, hash_done
+  ld.idx.u8 r7, [r0 + r2]
+  xor r4, r4, r7
+  mul r4, r4, r5
+  addi r2, r2, 1
+  jmp hash_loop
+hash_done:
+  mov r0, r4
+  ret
+.end

@@ -1,10 +1,10 @@
 # Kestrel Bytecode (KBC) — Optional and Future Capability Extensions
 
-This document specifies optional KBC v1.1 capabilities. The mandatory v1.0 instruction set, including its normative addendum changes, is defined in [SPEC.md](SPEC.md). These extensions are gated by `cap_required`; hosts that do not support a required capability must reject the module. Instructions remain fixed-width 32-bit little-endian.
+This document specifies optional KBC v1.0 capabilities (`CAP_AI_TYPES`, `CAP_TLS`, `CAP_EH`, `CAP_VGATHER`, `CAP_AI_ML`). The mandatory v1.0 instruction set, including its normative addendum changes, is defined in [SPEC.md](SPEC.md). These extensions are gated by `cap_required`; hosts that do not support a required capability must reject the module. Instructions remain fixed-width 32-bit little-endian.
 
 ## v1.0 Core Opcode Allocation
 
-The following instructions are core v1.0 opcodes, not capability-gated v1.1 additions. Their normative encodings and semantics are defined in [SPEC.md](SPEC.md):
+The following instructions are core v1.0 opcodes, not capability-gated additions. Their normative encodings and semantics are defined in [SPEC.md](SPEC.md):
 
 |**Opcode**|**Instruction**|**Purpose**|
 |---|---|---|
@@ -15,7 +15,7 @@ The following instructions are core v1.0 opcodes, not capability-gated v1.1 addi
 |`0x6C`|`vavg`|Integer vector rounding average.|
 |`0x7A`|`pause`|Spin-loop pause/yield hint.|
 
-These allocations leave **8 unallocated opcode slots** in `0x00`–`0x7F`: `0x6D`–`0x6F` and `0x7B`–`0x7F`. Integer vector division is intentionally not an opcode; use scalar `div.s`/`div.u` in a lane loop or explicit lane-wise lowering. The v1.1 capability opcodes remain `tls.addr` (`0x74`, `CAP_TLS`) and `eh.throw`/`eh.throw.ref`/`eh.drop` (`0x77`–`0x79`, `CAP_EH`). Scalar rotates `rol` and `ror` are core v1.0 opcodes `0x4A` and `0x4B`.
+These allocations plus the optional v1.0 capability opcodes (`vgather` `0x6D`, `CAP_VGATHER`; `vdot4` `0x6E`, `CAP_AI_ML`; `tls.addr` `0x74`, `CAP_TLS`; `eh.throw`/`eh.throw.ref`/`eh.drop` `0x77`–`0x79`, `CAP_EH`) leave **6 unallocated opcode slots** in `0x00`–`0x7F`: `0x6F` and `0x7B`–`0x7F`. Integer vector division is intentionally not an opcode; use scalar `div.s`/`div.u` in a lane loop or explicit lane-wise lowering. Scalar rotates `rol` and `ror` are core v1.0 opcodes `0x4A` and `0x4B`.
 
 # Optional Extensions
 
@@ -94,7 +94,7 @@ Provides portable, zero-cost-on-happy-path exception unwinding modeled on **WebA
 
 - **Capability Bit:** Bit **`8`** (`CAP_EH = 1 << 8`) in `cap_required`.
     
-- **New `.sigs` Type Descriptor:** **`0x13`** = `exnref` (valid in internal `fastcall` signatures and local variables; **illegal** in `extern c` signatures and `.tags` signatures in v1.1).
+- **New `.sigs` Type Descriptor:** **`0x13`** = `exnref` (valid in internal `fastcall` signatures and local variables; **illegal** in `extern c` signatures and `.tags` signatures in v1.0).
     
 - **Opcodes (3 slots: `0x77`–`0x79`):**
     
@@ -115,7 +115,7 @@ Flat array of **12-byte** exception tag descriptors:
 
 |**Offset**|**Size (B)**|**Field**|**Type**|**Description**|
 |---|---|---|---|---|
-|`0x00`|4|`sig_idx`|`u32`|Index into `.sigs`. Must satisfy `cc == 0` (`fastcall`), `ret_count == 0`, all payload args fit in registers (`r0`–`r7`, `vr0`–`vr7`), and no `exnref` payload in v1.1.|
+|`0x00`|4|`sig_idx`|`u32`|Index into `.sigs`. Must satisfy `cc == 0` (`fastcall`), `ret_count == 0`, all payload args fit in registers (`r0`–`r7`, `vr0`–`vr7`), and no `exnref` payload in v1.0.|
 |`0x04`|4|`attr`|`u32`|Bit `0`: `0` = local module tag (fresh identity per module instance), `1` = imported tag (resolved by host name lookup). Bits `31:1` must be `0`.|
 |`0x08`|4|`name_offset`|`u32`|Offset into `.strings` for imported/named tags, or `0xFFFFFFFF` for unnamed local tags.|
 
@@ -200,52 +200,71 @@ Consists of an **8-byte header**, followed by `region_count` × **24-byte `try_t
     
 - **Optimizing JIT / AOT:** Zero-cost side-table unwinding using internal compact PC-to-region tables (no DWARF/SEH bloat in `.kbc`). Alternatively, on targets lacking custom unwinders (or when compiling to C via `kbc2c`), lower each call inside a `.eh` region to check a per-thread pending-exception slot on return (returning early after restoring frame state) — exact behavioral equivalence without OS unwind libraries.
 
-# Future v1.2 Vector Gather Extension (`CAP_VGATHER`)
+## `CAP_VGATHER` (Bit `9`) — Optional v1.0 Vector Gather Extension
 
-`CAP_VGATHER` reserves a v1.2 capability for indexed vector loads. It is not part of core v1.0 or v1.1 and modules must set capability bit `9` in `cap_required`.
+`CAP_VGATHER` is an optional v1.0 capability for indexed vector loads. Modules using `vgather` must set capability bit `9` (`1 << 9`) in `cap_required`.
 
-## Purpose
+### Capability & Opcode
+
+- **Capability Bit:** Bit **`9`** (`CAP_VGATHER = 1 << 9`) in `cap_required`.
+- **Opcode:**
+
+|**Op**|**Mnemonic**|**Fmt**|**Operands**|**Encoding & Semantics**|
+|---|---|---|---|---|
+|**`0x6D`**|`vgather`|`R3`|`vr[rd], [ra + vr[rb] « scale], type4, flags8`|Indexed 256-bit vector load with matching index and element widths (`i32`/`u32`/`f32` = 8 lanes; `i64`/`u64`/`f64` = 4 lanes). `flags8[1:0]` = `scale` (`0`=×1, `1`=×2, `2`=×4, `3`=×8); `flags8[2]` = `0` unmasked / `1` masked by `vr14`; `flags8[3]` = `0` signed index / `1` unsigned index; `flags8[7:4]` must be `0`.|
+
+### Purpose
 
 Vector gather loads read one element for every active vector lane from addresses selected by a lane-index vector. Gather support is useful for sparse tables, graph traversal, lookup-heavy algorithms, and indirect array access.
 
-## Required Semantics
+### Required Semantics
 
 - Fixed KBC vector width remains 256 bits.
-- Index and element widths must be explicit for `i32`/`u32` and `i64`/`u64`.
-- Address calculation is `base + (index << scale)` for scale `1`, `2`, `4`, or `8`.
-- Masked gathers must use the existing opaque `vr14` mask.
+- Element and index widths match: `type4` must be `i32`/`u32`/`f32` (8 lanes of 32-bit indices and elements) or `i64`/`u64`/`f64` (4 lanes of 64-bit indices and elements).
+- Address calculation is `base + (index << scale)` for scale `1`, `2`, `4`, or `8`, where `index` is sign-extended when `flags8[3] == 0` and zero-extended when `flags8[3] == 1`.
+- Masked gathers (`flags8[2] == 1`) use the existing opaque `vr14` mask without modifying `vr14`.
 - Inactive masked lanes are zeroed and must not perform memory accesses or fault.
 - Active gather loads are subject to normal bounds and alignment policy defined by the host runtime; page faults follow the same trap model as scalar and contiguous vector loads.
-- Gather results and index values use the existing lane `type4` encoding.
+- `rd == rb` aliasing is permitted; implementations must read indices before overwriting `vr[rd]`.
 - Hosts without native gather must lower the operation to a scalar lane loop or equivalent sequence.
 
-## Lowering
+### Lowering
 
-- **x86-64:** AVX2 variable gathers for 32-/64-bit lanes; AVX-512 masked gathers where available.
-- **ARM64:** NEON lowering uses scalar or table-based lane sequences; SVE/SVE2 may lower through native indexed loads.
-- **RISC-V:** RVV indexed loads (`vluxei`/`vloxei`) or `vrgather` where the operation is a permutation rather than a memory load.
+- **x86-64:** AVX2 variable gathers (`vpgatherdd`/`qq`, `vgatherdps`/`qpd`, copying `vr14` to `vr15` when masked); AVX-512 masked gathers where available. SSE2/SSE4.1/AVX1 lower to scalar lane loops.
+- **ARM64:** NEON lowering uses scalar or table-based lane sequences; SVE/SVE2 may lower through native indexed loads (`ld1w`/`ld1d`).
+- **RISC-V:** RVV indexed loads (`vluxei32.v`/`vluxei64.v`) with scale shift via `vr15`.
 
-The exact v1.2 opcode allocation and encoding remain reserved for the v1.2 specification. No `0x80`–`0xFD` opcode or `0xFF` sub-opcode is allocated by this addendum.
+## `CAP_AI_ML` (Bit `10`) — Optional v1.0 AI/ML Dot-Product Extension (`vdot4`)
 
-# Future v2.0 AI/ML Extension (`CAP_AI_ML`)
+`CAP_AI_ML` is an optional v1.0 capability for quantized 8-bit neural-network dot products (`vdot4`), separate from `CAP_AI_TYPES`. Modules using `vdot4` must set capability bit `10` (`1 << 10`) in `cap_required`.
 
-`CAP_AI_ML` reserves v2.0 AI/ML instructions and types, separate from but compatible with `CAP_AI_TYPES`. It is not part of v1.0–v1.2 and modules must set capability bit `10` in `cap_required`.
+### Capability & Opcode
 
-## DOT4
+- **Capability Bit:** Bit **`10`** (`CAP_AI_ML = 1 << 10`) in `cap_required`.
+- **Opcode:**
 
-A DOT4 operation must perform one result per 4 source lanes. The initial portable form is:
+|**Op**|**Mnemonic**|**Fmt**|**Operands**|**Encoding & Semantics**|
+|---|---|---|---|---|
+|**`0x6E`**|`vdot4`|`R4`|`vr[rd], vr[ra], vr[rb], vr[rc], flags8`|Non-destructive 4-operand 4-way 8-bit dot-product accumulate: for each lane `k` in `0..8`, `vr[rd][k] = vr[rc][k] + sum_{j=0..3} (vr[ra][4k+j] * vr[rb][4k+j])`. `flags8[1:0]` = signedness (`0`=`i8×i8→i32`, `1`=`u8×u8→u32`, `2`=`u8×i8→i32`, `3` illegal); `flags8[2]` = overflow (`0`=wrapping, `1`=saturating); `flags8[7:3]` must be `0`.|
 
-- Input lanes: `i8` or `u8`.
-- Accumulation: `i32` or `u32`.
-- Output: one accumulated 32-bit lane per four input lanes.
-- Signedness and saturation behavior must be explicit in the extended encoding.
-- Overflow is defined by the selected accumulation type and must not rely on native mixed instruction behavior.
-- No implicit FP contraction is permitted unless a separate FP DOT4 variant is specified.
+### Required Semantics
 
-DOT4 is intended for quantized neural-network inference and similar ML kernels. Native lowering is:
+- Input lanes: 32 × 8-bit (`i8` or `u8` per `flags8[1:0]`).
+- Accumulation: 8 × 32-bit (`i32` for modes `0`/`2`, `u32` for mode `1`).
+- Exact 4-product mathematical sum is added to the 32-bit accumulator in `vr[rc]` without intermediate 16-bit saturation (avoiding the `-128 × -128` overflow hazard of naive `vpmaddubsw`).
+- Overflow is explicitly controlled by `flags8[2]` (`0` = two's-complement/modular wrap; `1` = clamp to `[i32::MIN, i32::MAX]` or `[0, u32::MAX]`).
+- `rd` may alias any of `ra`, `rb`, or `rc`; `rd == rc` lowers without register copies to destructive native instructions.
 
-- **x86-64:** AVX2 widening multiply/add sequences, or VNNI/DOT-product instructions when the selected type and host feature are available.
-- **ARM64:** NEON widening sequences, or `SDOT`/`UDOT` on DOTPROD-capable hosts.
-- **RISC-V:** RVV widening multiply/add sequences, or a future standardized vector dot-product extension.
+### Lowering
 
-The exact v2.0 opcode, sub-opcode, lane type, and overflow encoding remains reserved under `0xFF`/`CAP_EXT_V2_OPS`. No DOT4 instruction is allocated to core v1.0, v1.1, or v1.2.
+- **x86-64:** AVX-VNNI (`vpdpbusd`/`vpdpbusds` for `u8×i8`) and AVX-VNNI-INT8 (`vpdpbssd`/`vpdpbuud` + saturating variants); AVX2/SSE fallback via exact widening multiply-add sequences (no silent 16-bit saturation).
+- **ARM64:** Pair of 128-bit NEON DOTPROD `sdot`/`udot` (modes `0`/`1`) and I8MM `usdot` (mode `2`), with explicit saturating clamp when `flags8[2] == 1`; baseline NEON fallback via widening `smull`/`umull` + `sadalp`/`uadalp`.
+- **RISC-V:** `Zvqdotq` (`vqdot.vv`/`vqdotu.vv`/`vqdotsu.vv`), or RVV 1.0 widening multiply-add sequences.
+
+## `CAP_AI_TYPES` (Bit `6`) — Optional v1.0 `f16` / `bf16` Conversion Extension
+
+`CAP_AI_TYPES` enables zero-new-opcode IEEE `f16` (`type4 = 0xA`) and `bf16` (`type4 = 0xB`) ↔ `f32` conversions in `vcvt.widen` (`0x6A`) and `vcvt.narrow` (`0x6B`) for quantized block scales, `f16`/`bf16` KV caches, and mixed-precision ML kernels:
+
+- **`vcvt.widen` (`0x6A`):** `type4 = 0xA` (`f16`) or `0xB` (`bf16`), `flags8[0]` = `0` (low 8 lanes) / `1` (high 8 lanes), `rb = 0` → widens 8 half-precision lanes into 8 `f32` lanes.
+- **`vcvt.narrow` (`0x6B`):** `type4 = 8` (`f32`), `flags8[0]` = `0` (`f32 → f16` RNE) / `1` (`f32 → bf16` RNE) → packs 8 `f32` lanes from `vr[ra]` (low half) and 8 `f32` lanes from `vr[rb]` (high half) into 16 half-precision lanes.
+- **Lowering:** x86-64 F16C (`vcvtph2ps` / `vcvtps2ph`), ARM64 baseline NEON (`fcvtl`/`fcvtl2`, `fcvtn`/`fcvtn2`, and `bfcvtn` on BF16), RISC-V `Zvfhmin` (`vfwcvt.f.f.v` / `vfncvt.f.f.w`), or exact IEEE-754 RNE software fallback.

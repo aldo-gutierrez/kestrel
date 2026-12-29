@@ -100,9 +100,9 @@ FMA3 is not guaranteed by AVX1. Sandy Bridge and Ivy Bridge have AVX1 but not FM
 | `vfround` | `roundps/pd` | 1 | 1-3 | Native SSE4.1 vector rounding instructions remain available. |
 | `vshift.gpr` | Integer split XMM shifts or scalar emulation | 2-12 | 2-36 | Split i16/i32/i64 into low/high XMM and use `psllw/psrlw/psraw`, `pslld/psrld/psrad`, or `psllq/psrlq`; i64 arithmetic right and i8 shifts use lane emulation. The uniform GPR count is masked by `SEW-1`. |
 | `vshift.vr` | Scalar per-lane lowering or split XMM emulation | 8-32 | 8-96 | There is no AVX1 variable-shift primitive for YMM or XMM. Extract and shift i32/i64 lanes scalar-wise, or implement i32/i64 lane masks and split shifts explicitly. |
-| `vcmp` | FP `vcmpps/pd`; integer split SSE compares to XMM mask | 2-8 | 2-24 | Produce canonical MSB/sign YMM mask in `vr14` using low/high XMM masks. |
+| `vcmp` | FP `vcmpps/pd`; integer split SSE compares to XMM mask (+ combine via `vr15`) | 2-10 | 2-30 | Produce canonical MSB/sign YMM mask in `vr14` using low/high XMM masks; `flags8[5:4]` combines directly into `vr14`. |
 | `vtail.mask` | i32/i64 `vmaskmov` mask or scalar tail; i8/i16 scalar tail | 2-32 | 4-128 | For integer 8/16-bit lanes, generate lane mask/safe loop rather than relying on AVX2. |
-| `vmask.op` | Split XMM mask operations or YMM FP bitwise operations | 1-4 | 2-12 | Preserve the AVX1 canonical sign-MSB mask representation. |
+| `vmask.op` | `not`: invert YMM/XMM mask; GPR `and/or/xor/from_gpr`: expand `rb` + XMM/YMM bitwise ops | 2-10 | 2-30 | Preserve the AVX1 canonical sign-MSB mask representation when expanding GPR `rb`. |
 | `vmask.test` | Extract/pack XMM/YMM sign MSBs into GPR | 3-8 | 3-24 | `any/all` test both halves; `to_gpr` packs lane-zero-indexed bits. |
 | `vselect` | FP `vblendvps/pd` or `vpblendvb` in split halves; integer split XMM blend | 1-4 | 2-12 | AVX1 can use variable per-lane FP blend and SSE4.1 byte blend. |
 | `vbroadcast` | `vmovd/ss/sd` plus XMM `punpck`/`pshuf` sequences, then copy both halves | 2-8 | 2-24 | i32/i64 use `vmovd`/`vmovq` plus `pshufd`/`punpcklqdq`; i16/i8 widen and byte-shuffle in both XMM halves. |
@@ -116,8 +116,8 @@ FMA3 is not guaranteed by AVX1. Sandy Bridge and Ivy Bridge have AVX1 but not FM
 | `vreduce` | Extract XMM halves + split/min/max/log-tree | 3-12 | 3-36 | Scalar or XMM horizontal sequences are required for integer and FP. |
 | `vcvt.i2f` | i32 `vcvtdq2ps`; i64â†’f64 split or scalar sequence | 2-8 | 2-24 | Exact i64 signed/unsigned to f64 conversion may require software. |
 | `vcvt.f2i.sat` | `vcvtps2dq`/`vcvtpd2dq` split + clamp/NaN fixups | 2-8 | 2-24 | Native conversion behavior differs; add saturating and NaN-to-zero handling. |
-| `vcvt.widen` | i8â†’i16 split `pmovsxbw/pmovzxbw`; i16â†’i32; i32â†’i64; f32â†’f64 | 2-8 | 2-24 | SSE4.1 widening instructions can be used on XMM halves. |
-| `vcvt.narrow` | `packss*/packus*` split; `vcvtpd2ps` pair packing | 2-8 | 2-24 | Integer saturation is selected by signedness; FP uses RNE f64â†’f32. |
+| `vcvt.widen` | i8→i16 split `pmovsxbw/pmovzxbw`; i16→i32; i32→i64; f32→f64; `f16`/`bf16`→`f32` (`vcvtph2ps` F16C or software) | 2-12 | 2-36 | SSE4.1 widening on XMM halves; `f16`/`bf16` require `CAP_AI_TYPES`. |
+| `vcvt.narrow` | `packss*/packus*` split; `vcvtpd2ps` pair packing; `f32`→`f16`/`bf16` (`vcvtps2ph` F16C or RNE software) | 2-14 | 2-42 | Integer saturation by signedness; FP uses RNE (`f32→f16`/`bf16` require `CAP_AI_TYPES`). |
 | `vavg` | i8 `pavgb` split halves; i16 `pavgw` split halves; i32/i64 widening or scalar sequences | 2-16 | 2-48 | i8 and i16 use SSE2 XMM `pavgb/pavgw` in each 128-bit half. i32 uses widening/add-1/right-shift emulation; i64 uses scalar-lane add-1/widening/right-shift emulation. |
 | `ld.idx` | `lea r,[base+index*scale]` + `mov` | 2 | 2-6 | Scale is exactly 1/2/4/8; load is unaligned-safe. |
 | `st.idx` | `lea r,[base+index*scale]` + `mov [mem],source` | 2 | 2-6 | Scale is exactly 1/2/4/8; store is unaligned-safe. |
@@ -130,7 +130,9 @@ FMA3 is not guaranteed by AVX1. Sandy Bridge and Ivy Bridge have AVX1 but not FM
 | `eh.throw.ref` | Side-table unwind plus opaque `exnref` check | 2-8 | 5-30 | Null reference traps and is not catchable. |
 | `eh.drop` | Host/runtime reference release | 1-4 | 2-12 | Null handle is a no-op. |
 | `pause` | `pause` | 1 | 1-3 | Spin-loop hint only; no observable synchronization. |
-| `0x6D-0x6F`, `0x7B-0x7F` | Illegal | 0 | 0 | These opcode slots are reserved and must be rejected by the verifier. |
+| `vgather` (`0x6D`, `CAP_VGATHER`) | Extract indices + scalar `mov` + pack low/high XMM | 12-28 | 12-84 | AVX1 has no hardware gather; lower via scalar lane loop while keeping inactive lanes fault-safe. |
+| `vdot4` (`0x6E`, `CAP_AI_ML`) | Split XMM widening `vpmov*xbw` + `vpmaddwd` + `vpaddd` | 12-24 | 12-72 | Exact 32-bit accumulation across both 128-bit halves. |
+| `0x6F`, `0x7B-0x7F` | Illegal | 0 | 0 | These opcode slots are reserved and must be rejected by the verifier. |
 | 0x80-0xFD | Dispatch only when the matching capability is supported | 1-16 | 1-48 | Use host feature checks and the later extension specification. |
 | `0xFE` / `0xFF` | Illegal in v1.0 | 0 | 0 | Reserved escape encodings; do not emit in v1.0. |
 | **Optional FMA3: `fma` / `vfma`** | `vfmadd213/132/231ss/sd/ps/pd` | 1-8 | 1-24 | Dispatch only if FMA3 is advertised; otherwise use separately rounded multiply/add/sub lowering. |

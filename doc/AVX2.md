@@ -2,6 +2,28 @@
 
 The mappings below assume the x86-64-v3 baseline: AVX2, FMA3, BMI1 (including TZCNT), BMI2, LZCNT, MOVBE, POPCNT, and SSE4.1/SSE4.2, with 256-bit YMM state enabled by the OS. These instruction-set features are independent CPUID flags, so runtime dispatch should still verify the exact flags used by a generated code path. AVX-512 is the only feature not guaranteed by AVX2/x86-64-v3. It may be detected and used for optional accelerations, but all mappings in this table must remain valid without AVX-512.
 
+The table is a lowering specification, not a claim that every row is implemented.
+The initial `kbc aot` C backend lowers scalar integer control flow, arithmetic,
+division/remainder, bit counts, extensions, loads/stores, bitcasts, rotates,
+byte swaps, overflow operations, and address calculations. Its scalar
+floating-point lowering covers `f32`/`f64` arithmetic, explicit FMA, square
+root, sign operations, min/max, comparisons, rounding, and integer/float
+conversions. It also emits direct C for direct calls, branch tables, traps,
+prefetch hints, and pause; indirect and tail calls are not yet lowered. The
+vector backend lowers all allocated vector opcodes, using AVX2 intrinsics for
+native operations and scalar C fallbacks where the mapping requires more
+complex lane handling. The `cpu_instruction_conformance` program compiles and
+runs a representative encoding of each scalar/FP/vector opcode; it does not
+exhaust all types, flags, or edge cases. Other unsupported opcodes are rejected
+during generation rather than interpreted or silently approximated.
+It currently requires an entry function with no arguments and one integer
+result. It lowers TLS and local-tag exception handling, but rejects imports,
+relocations, and imported exception tags.
+The generated program must be compiled for AVX2 (for example, with GCC's
+`-mavx2`) and run on an AVX2-capable x86-64 machine. AVX-512 dispatch is not
+implemented yet. Floating-point AOT output uses C math-library functions and
+must be linked accordingly (for GCC, add `-lm`).
+
 | KBC instruction | AVX2 mapping | Count | Cycles (est.) | Notes |
 |---|---|---|---|---|
 | `nop` | Remove or emit `nop` | 0 | 0 | No architectural effect. |
@@ -98,9 +120,9 @@ The mappings below assume the x86-64-v3 baseline: AVX2, FMA3, BMI1 (including TZ
 | `vfround` | `roundps/pd` | 1 | 1-3 | SSE4.1 provides the native vector rounding instructions. |
 | `vshift.gpr` | i8 mask+shift/sequence; i16 native; i32/i64 native | 2-12 | 2-36 | Mask uniform count by `SEW-1`; i64 arithmetic right uses sign emulation. |
 | `vshift.vr` | i32 `vpsllvd/vpsrlvd/vpsravd`; i64 `vpsllvq/vpsrlvq` | 8-32 | 8-96 | Per-lane i32 variants require AVX2; i64 arithmetic right is emulated. |
-| `vcmp` | Integer signed/unsigned compare -> mask YMM; FP `vcmpps/pd` | 2-8 | 2-24 | AVX2 mask representation has lane sign MSBs set/clear. i64 signed compare can use sign-flip plus i64 compare sequences. |
+| `vcmp` | Integer signed/unsigned compare -> mask YMM; FP `vcmpps/pd` (+ `vpand/vpor/vpxor` via `vr15` if combining) | 2-9 | 2-27 | AVX2 mask representation has lane sign MSBs set/clear; `flags8[5:4]` combines into `vr14` without GPR spills. |
 | `vtail.mask` | Bit-mask YMM construction or LUT | 2-32 | 2-96 | Construct lane-width sign MSBs for 32/64-bit lanes; i8/i16 use a scalar tail loop or a 128-bit mask sequence. |
-| `vmask.op` | `vpand/vpor/vpxor/vpandn` on YMM mask | 1-4 | 2-12 | Operands are opaque masks; preserve `vr14`'s canonical AVX2 representation. |
+| `vmask.op` | `not`: `vpcmpeqd`+`vpxor`; GPR `and/or/xor/from_gpr`: expand `rb` via LUT/shift+`vpand/vpor/vpxor` | 2-8 | 2-24 | Expands packed GPR bitmask `rb` to canonical YMM MSB mask before combining with `vr14`. |
 | `vmask.test` | Extract/pack YMM sign MSBs into GPR | 3-8 | 3-24 | `any/all` use YMM test instructions; `to_gpr` requires canonical lane-index bit assembly. |
 | `vselect` | `vblendvps/pd` or `vpblendvb`/integer blend | 1-4 | 2-12 | Use MSBs of `vr14` as lane masks. |
 | `vbroadcast` | GPR: `vpbroadcastb/w/d/q`, `vbroadcastss/sd`; VR lane: `vpbroadcast*` plus permutation | 2-8 | 2-24 | GPR broadcast variants require AVX2 scalar-broadcast instructions. Lane extraction may use `vpshuf*`/`vperm*`. |
@@ -114,8 +136,8 @@ The mappings below assume the x86-64-v3 baseline: AVX2, FMA3, BMI1 (including TZ
 | `vreduce` | i/f add: `vextracti/f128` + log-tree; min/max/and/or/xor: same then scalar | 3-12 | 3-36 | Use `vhaddps/pd` only for FP reductions where the exact rounding order is not externally visible. |
 | `vcvt.i2f` | i32: `vcvtdq2ps`; i64Ã¢â€ â€™f64: split/sequence | 2-8 | 2-24 | i64 signed/unsigned to f64 requires software or scalar sequence with exact rounding. |
 | `vcvt.f2i.sat` | `vcvtps2dq`/`vcvtpd2dq` + clamp/NaN fixups | 2-8 | 2-24 | Native conversion behavior differs; add saturating and NaN-to-zero handling. |
-| `vcvt.widen` | i8Ã¢â€ â€™i16: `vpmovsxbw/vpmovzxbw`; i16Ã¢â€ â€™i32; i32Ã¢â€ â€™i64; f32Ã¢â€ â€™f64 | 2-8 | 2-24 | Low/high half with signed/unsigned-specific AVX2/SSE4.1 instructions or widened scalar sequences. |
-| `vcvt.narrow` | `vpackss*/vpackus*` for integers; `vcvtpd2ps`/pair packing for FP | 2-8 | 2-24 | Integer saturation is selected by signedness; FP uses RNE f64Ã¢â€ â€™f32. |
+| `vcvt.widen` | i8→i16: `vpmovsxbw/vpmovzxbw`; i16→i32; i32→i64; f32→f64; `f16→f32` (`vcvtph2ps` F16C); `bf16→f32` (`vpmovzxwd`+`vpslld 16`) | 1-8 | 2-24 | Low/high half; `f16`/`bf16` require `CAP_AI_TYPES`. |
+| `vcvt.narrow` | `vpackss*/vpackus*` for integers; `vcvtpd2ps`/pair packing for FP; `f32→f16` (`vcvtps2ph` F16C); `f32→bf16` (RNE) | 2-10 | 2-30 | Integer saturation is selected by signedness; FP uses RNE (`f32→f16`/`bf16` require `CAP_AI_TYPES`). |
 | `vavg` | i8 `vpavgb`; i16 `vpavgw`; i32/i64 widening or scalar sequences | 2-16 | 2-48 | AVX2 native forms cover 8/16-bit averages; i32/i64 require widening, add-1, and shift. |
 | `ld.idx` | `lea r, [base+index*scale]` + `mov` | 2 | 2-6 | Scale is exactly 1/2/4/8; load is unaligned-safe. |
 | `st.idx` | `lea r, [base+index*scale]` + `mov [mem],source` | 2 | 2-6 | Scale is exactly 1/2/4/8; store is unaligned-safe. |
@@ -128,7 +150,9 @@ The mappings below assume the x86-64-v3 baseline: AVX2, FMA3, BMI1 (including TZ
 | `eh.throw.ref` | Side-table unwind plus opaque `exnref` check | 2-8 | 5-30 | Null reference traps and is not catchable. |
 | `eh.drop` | Host/runtime reference release | 1-4 | 2-12 | Null handle is a no-op. |
 | `pause` | `pause` | 1 | 1-3 | Spin-loop hint only; no observable synchronization. |
-| `0x6D-0x6F`, `0x7B-0x7F` | Illegal | 0 | 0 | These opcode slots are reserved and must be rejected by the verifier. |
+| `vgather` (`0x6D`, `CAP_VGATHER`) | `vpgatherdd/qq`, `vgatherdps/qpd` (copy `vr14`→`vr15` if masked) | 2-8 | 6-32 | Signed indices lower natively; unsigned 32-bit indices may widen or use scalar fallback. |
+| `vdot4` (`0x6E`, `CAP_AI_ML`) | AVX-VNNI/INT8 `vpdpb{ss,uu,us}d[s]`; AVX2 fallback: widening `vpmovsxbw`/`vpmovzxbw` + `vpmaddwd` + `vpaddd` | 1-14 | 3-42 | Exact 32-bit sum; do not use raw `vpmaddubsw` when `-128 × -128` saturation can occur. |
+| `0x6F`, `0x7B-0x7F` | Illegal | 0 | 0 | These opcode slots are reserved and must be rejected by the verifier. |
 | `0x80-0xFD` | Dispatch only when the matching capability is supported | 1-16 | 1-48 | Use host feature checks and the later extension specification. |
 | `0xFE` / `0xFF` | Illegal in v1.0 | 0 | 0 | Reserved escape encodings; do not emit in v1.0. |
 | **AVX-512 optional: `vload.masked` / `vstore.masked`** | AVX-512BW/F/D/Q masked loads and stores | 1-8 | 1-24 | Accelerates 8/16/32/64-bit masked memory operations; not required for the AVX2 lowering. |

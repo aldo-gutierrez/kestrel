@@ -1,0 +1,275 @@
+.checksum crc32c
+.sig main_sig () -> (u64)
+.sig half_sig (u64) -> (u64)
+.sig hash_sig (u64, u64, u64) -> (u64)
+.entry main
+
+.rodata
+fnv_offset:
+  .u64 14695981039346656037
+fnv_prime:
+  .u64 1099511628211
+.end
+
+.data
+input:
+  .zero 70
+hidden:
+  .zero 16
+results:
+accumulators:
+  .zero 40
+scores:
+  .zero 20
+predicted:
+  .zero 4
+current_j:
+  .zero 8
+.end
+
+.func main main_sig
+  ; Generate the 70 signed input features.
+  lea.global r1, input
+  addi r2, r0, 0
+  addi r3, r0, 70
+  addi r4, r0, 37
+  addi r5, r0, 11
+  addi r6, r0, 255
+  addi r7, r0, 127
+input_loop:
+  br.ge.u r2, r3, hidden_start
+  mul r8, r2, r4
+  add r8, r8, r5
+  rem.u r8, r8, r6
+  sub r8, r8, r7
+  st.idx.i8 r8, [r1 + r2]
+  addi r2, r2, 1
+  jmp input_loop
+
+  ; Scalar reference implementation of the 70-by-16 first layer.
+hidden_start:
+  lea.global r1, input
+  lea.global r10, hidden
+  addi r2, r0, 0
+  addi r3, r0, 16
+  addi r4, r0, 19
+  addi r5, r0, 5
+  addi r6, r0, 31
+  addi r8, r0, 70
+  addi r9, r0, 255
+  addi r11, r0, 127
+hidden_outer:
+  br.ge.u r2, r3, output_start
+  mul r12, r2, r4
+  add r12, r12, r5
+  rem.u r12, r12, r6
+  addi r12, r12, -15
+  mov r7, r12
+  addi r12, r0, 0
+hidden_inner:
+  br.ge.u r12, r8, hidden_finish
+  ld.idx.i8 r13, [r1 + r12]
+  shli r14, r12, 4
+  add r14, r14, r12
+  shli r6, r2, 4
+  shli r5, r2, 3
+  add r6, r6, r5
+  shli r5, r2, 2
+  add r6, r6, r5
+  add r6, r6, r2
+  add r14, r14, r6
+  addi r14, r14, 3
+  addi r6, r0, 255
+  rem.u r14, r14, r6
+  addi r14, r14, -127
+  mul r14, r13, r14
+  add r7, r7, r14
+  addi r12, r12, 1
+  jmp hidden_inner
+hidden_finish:
+  shri.s r7, r7, 7
+  xor r0, r0, r0
+  br.lt.s r7, r0, hidden_clamp_low
+  addi r5, r0, 127
+  br.gt.s r7, r5, hidden_clamp_high
+  jmp hidden_store
+hidden_clamp_low:
+  xor r7, r7, r7
+  jmp hidden_store
+hidden_clamp_high:
+  addi r7, r0, 127
+hidden_store:
+  st.idx.i8 r7, [r10 + r2]
+  addi r2, r2, 1
+  addi r4, r0, 19
+  addi r5, r0, 5
+  addi r6, r0, 31
+  addi r8, r0, 70
+  addi r9, r0, 255
+  addi r11, r0, 127
+  jmp hidden_outer
+
+  ; Scalar reference implementation of the 16-by-10 output layer.
+output_start:
+  lea.global r1, hidden
+  addi r2, r0, 0
+  addi r3, r0, 10
+  addi r4, r0, 19
+  addi r5, r0, 5
+  addi r6, r0, 31
+  addi r8, r0, 16
+  addi r9, r0, 255
+  addi r10, r0, 127
+output_outer:
+  br.ge.u r2, r3, prediction_start
+  mul r11, r2, r4
+  add r11, r11, r5
+  rem.u r11, r11, r6
+  addi r11, r11, -15
+  mov r12, r11
+  addi r7, r0, 0
+output_inner:
+  br.ge.u r7, r8, output_finish
+  ld.idx.i8 r13, [r1 + r7]
+  shli r14, r7, 3
+  shli r5, r7, 2
+  add r14, r14, r5
+  add r14, r14, r7
+  shli r5, r2, 5
+  sub r5, r5, r2
+  add r14, r14, r5
+  addi r14, r14, 7
+  addi r5, r0, 255
+  rem.u r14, r14, r5
+  addi r14, r14, -127
+  mul r14, r13, r14
+  add r12, r12, r14
+  addi r7, r7, 1
+  jmp output_inner
+output_finish:
+  lea.global r14, accumulators
+  st.idx.i32 r12, [r14 + r2 * 4]
+  lea.global r14, current_j
+  st.u64 r2, [r14]
+  mov r0, r12
+  call to_half
+  lea.global r14, scores
+  lea.global r5, current_j
+  ld.u64 r6, [r5]
+  st.idx.u16 r0, [r14 + r6 * 2]
+  xor r0, r0, r0
+  lea.global r1, hidden
+  mov r2, r6
+  addi r2, r2, 1
+  addi r3, r0, 10
+  addi r4, r0, 19
+  addi r5, r0, 5
+  addi r6, r0, 31
+  addi r8, r0, 16
+  addi r9, r0, 255
+  addi r10, r0, 127
+  jmp output_outer
+
+  ; Select the greatest unrounded score; strict greater preserves the first tie.
+prediction_start:
+  lea.global r1, accumulators
+  addi r2, r0, 0
+  ld.idx.i32 r4, [r1 + r2 * 4]
+  addi r5, r0, 1
+  addi r6, r0, 10
+prediction_loop:
+  br.ge.u r5, r6, prediction_done
+  ld.idx.i32 r7, [r1 + r5 * 4]
+  br.gt.s r7, r4, prediction_update
+  addi r5, r5, 1
+  jmp prediction_loop
+prediction_update:
+  mov r4, r7
+  mov r2, r5
+  addi r5, r5, 1
+  jmp prediction_loop
+prediction_done:
+  lea.global r1, predicted
+  st.u32 r2, [r1]
+
+  ; Return a fingerprint over accumulators, binary16 scores, and predicted class.
+  lea.global r0, results
+  xor r1, r1, r1
+  addi r1, r1, 64
+  ld.const r2, fnv_offset
+  call hash_bytes
+  ret
+.end
+
+.func to_half half_sig
+  ; Convert acc/8 exactly to binary16 with round-to-nearest, ties-to-even.
+  xor r1, r1, r1
+  addi r12, r1, 1
+  br.lt.s r0, r1, half_negative
+  mov r2, r0
+  xor r10, r10, r10
+  jmp half_magnitude_ready
+half_negative:
+  sub r2, r1, r0
+  shli r10, r12, 15
+half_magnitude_ready:
+  br.z r2, half_zero
+  mov r4, r2
+  xor r3, r3, r3
+half_msb_loop:
+  br.le.u r4, r12, half_msb_done
+  shri.u r4, r4, 1
+  addi r3, r3, 1
+  jmp half_msb_loop
+half_msb_done:
+  addi r13, r1, 10
+  br.le.u r3, r13, half_left_normalize
+  sub r5, r3, r13
+  shr.u r6, r2, r5
+  addi r7, r5, -1
+  shl r7, r12, r7
+  shl r8, r6, r5
+  sub r9, r2, r8
+  br.gt.u r9, r7, half_round_up
+  br.ne r9, r7, half_pack
+  andi r8, r6, 1
+  br.z r8, half_pack
+half_round_up:
+  addi r6, r6, 1
+  shli r8, r12, 11
+  br.ne r6, r8, half_pack
+  shri.u r6, r6, 1
+  addi r3, r3, 1
+  jmp half_pack
+half_left_normalize:
+  sub r5, r13, r3
+  shl r6, r2, r5
+half_pack:
+  addi r8, r3, 12
+  shli r8, r8, 10
+  andi r6, r6, 1023
+  or r0, r10, r8
+  or r0, r0, r6
+  ret
+half_zero:
+  xor r0, r0, r0
+  ret
+.end
+
+.func hash_bytes hash_sig
+  mov r4, r0
+  mov r5, r1
+  mov r6, r2
+  ld.const r8, fnv_prime
+  xor r7, r7, r7
+hash_loop:
+  br.ge.u r7, r5, hash_done
+  ld.idx.u8 r9, [r4 + r7]
+  xor r6, r6, r9
+  mul r6, r6, r8
+  addi r7, r7, 1
+  jmp hash_loop
+hash_done:
+  mov r0, r6
+  ret
+.end

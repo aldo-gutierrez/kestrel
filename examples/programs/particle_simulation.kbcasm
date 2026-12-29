@@ -1,0 +1,273 @@
+.checksum crc32c
+.sig main_sig () -> (u64)
+.sig hash_sig (u64, u64, u64) -> (u64)
+.entry main
+
+.rodata
+dt:
+  .f64 0.015625
+epsilon:
+  .f64 0.0625
+velocity_min:
+  .f64 -2.0
+velocity_max:
+  .f64 2.0
+half:
+  .f64 0.5
+quantize_scale:
+  .f64 10000000000.0
+fnv_offset:
+  .u64 14695981039346656037
+fnv_prime:
+  .u64 1099511628211
+.end
+
+.data
+results:
+positions:
+  .f64 -1.00000000, 0.37500000, -0.37500000
+  .f64 -0.12500000, -0.87500000, 0.50000000
+  .f64 0.75000000, 0.00000000, -0.75000000
+  .f64 -0.50000000, 0.87500000, 0.12500000
+  .f64 0.37500000, -0.37500000, 1.00000000
+  .f64 -0.87500000, 0.50000000, -0.25000000
+  .f64 0.00000000, -0.75000000, 0.62500000
+  .f64 0.87500000, 0.12500000, -0.62500000
+  .f64 -0.37500000, 1.00000000, 0.25000000
+velocities:
+  .f64 -0.09375000, -0.04687500, 0.00000000
+  .f64 -0.01562500, 0.03125000, 0.07812500
+  .f64 0.06250000, -0.09375000, -0.04687500
+  .f64 -0.06250000, -0.01562500, 0.03125000
+  .f64 0.01562500, 0.06250000, -0.09375000
+  .f64 0.09375000, -0.06250000, -0.01562500
+  .f64 -0.03125000, 0.01562500, 0.06250000
+  .f64 0.04687500, 0.09375000, -0.06250000
+  .f64 -0.07812500, -0.03125000, 0.01562500
+energy:
+  .f64 0.0
+masses:
+  .f64 1.00000000, 1.12500000, 1.25000000
+  .f64 1.37500000, 1.50000000, 1.62500000
+  .f64 1.75000000, 1.87500000, 2.00000000
+acceleration:
+  .zero 216
+delta_tmp:
+  .zero 24
+quantized_state:
+  .zero 440
+.end
+
+.func main main_sig
+  xor r0, r0, r0
+  ld.const r5, dt
+  bitcast.g2v.f64 vr12, r5
+  ld.const r5, epsilon
+  bitcast.g2v.f64 vr13, r5
+  ld.const r5, velocity_min
+  bitcast.g2v.f64 vr10, r5
+  ld.const r5, velocity_max
+  bitcast.g2v.f64 vr11, r5
+  ld.const r5, half
+  bitcast.g2v.f64 vr9, r5
+  addi r1, r0, 0
+  addi r2, r0, 10
+
+step_loop:
+  br.ge.u r1, r2, energy_start
+  lea.global r3, acceleration
+  addi r4, r0, 0
+  addi r5, r0, 27
+zero_acceleration:
+  br.ge.u r4, r5, force_start
+  st.idx.u64 r0, [r3 + r4 * 8]
+  addi r4, r4, 1
+  jmp zero_acceleration
+
+  ; Compute every acceleration from the current position snapshot.
+force_start:
+  lea.global r5, positions
+  lea.global r6, masses
+  lea.global r7, acceleration
+  lea.global r8, delta_tmp
+  addi r3, r0, 0
+  addi r4, r0, 9
+force_i_loop:
+  br.ge.u r3, r4, update_start
+  shli r9, r3, 1
+  add r9, r9, r3
+  addi r10, r0, 0
+  addi r11, r0, 9
+force_j_loop:
+  br.ge.u r10, r11, force_next_i
+  br.eq r3, r10, force_next_j
+  shli r12, r10, 1
+  add r12, r12, r10
+  bitcast.g2v.f64 vr4, r0
+  addi r13, r0, 0
+force_distance_loop:
+  xor r14, r14, r14
+  addi r14, r14, 3
+  br.ge.u r13, r14, force_distance_done
+  add r14, r9, r13
+  ld.idx.u64 r14, [r5 + r14 * 8]
+  bitcast.g2v.f64 vr1, r14
+  add r14, r12, r13
+  ld.idx.u64 r14, [r5 + r14 * 8]
+  bitcast.g2v.f64 vr0, r14
+  fsub.f64 vr2, vr0, vr1
+  bitcast.v2g.f64 r14, vr2
+  st.idx.u64 r14, [r8 + r13 * 8]
+  fmul.f64 vr3, vr2, vr2
+  fadd.f64 vr4, vr4, vr3
+  addi r13, r13, 1
+  jmp force_distance_loop
+force_distance_done:
+  fadd.f64 vr4, vr4, vr13
+  fsqrt.f64 vr5, vr4
+  fmul.f64 vr5, vr4, vr5
+  ld.idx.u64 r14, [r6 + r10 * 8]
+  bitcast.g2v.f64 vr6, r14
+  fdiv.f64 vr6, vr6, vr5
+  addi r13, r0, 0
+force_accumulate_loop:
+  xor r14, r14, r14
+  addi r14, r14, 3
+  br.ge.u r13, r14, force_next_j
+  ld.idx.u64 r14, [r8 + r13 * 8]
+  bitcast.g2v.f64 vr2, r14
+  add r12, r9, r13
+  ld.idx.u64 r14, [r7 + r12 * 8]
+  bitcast.g2v.f64 vr3, r14
+  fmadd.f64 vr3, vr2, vr6, vr3
+  bitcast.v2g.f64 r14, vr3
+  st.idx.u64 r14, [r7 + r12 * 8]
+  addi r13, r13, 1
+  jmp force_accumulate_loop
+force_next_j:
+  addi r10, r10, 1
+  jmp force_j_loop
+force_next_i:
+  addi r3, r3, 1
+  jmp force_i_loop
+
+  ; Semi-implicit Euler update after all accelerations have been computed.
+update_start:
+  lea.global r5, positions
+  lea.global r6, velocities
+  lea.global r7, acceleration
+  addi r3, r0, 0
+  addi r4, r0, 9
+update_i_loop:
+  br.ge.u r3, r4, next_step
+  shli r9, r3, 1
+  add r9, r9, r3
+  addi r13, r0, 0
+update_dimension_loop:
+  xor r14, r14, r14
+  addi r14, r14, 3
+  br.ge.u r13, r14, update_next_i
+  add r12, r9, r13
+  ld.idx.u64 r14, [r7 + r12 * 8]
+  bitcast.g2v.f64 vr1, r14
+  ld.idx.u64 r14, [r6 + r12 * 8]
+  bitcast.g2v.f64 vr2, r14
+  fmadd.f64 vr2, vr12, vr1, vr2
+  fmax.f64 vr2, vr10, vr2
+  fmin.f64 vr2, vr2, vr11
+  bitcast.v2g.f64 r14, vr2
+  st.idx.u64 r14, [r6 + r12 * 8]
+  ld.idx.u64 r14, [r5 + r12 * 8]
+  bitcast.g2v.f64 vr3, r14
+  fmadd.f64 vr3, vr12, vr2, vr3
+  bitcast.v2g.f64 r14, vr3
+  st.idx.u64 r14, [r5 + r12 * 8]
+  addi r13, r13, 1
+  jmp update_dimension_loop
+update_next_i:
+  addi r3, r3, 1
+  jmp update_i_loop
+next_step:
+  addi r1, r1, 1
+  jmp step_loop
+
+  ; Compute total kinetic energy in the documented operation order.
+energy_start:
+  lea.global r5, velocities
+  lea.global r6, masses
+  addi r3, r0, 0
+  addi r4, r0, 9
+  bitcast.g2v.f64 vr8, r0
+energy_particle_loop:
+  br.ge.u r3, r4, energy_done
+  shli r9, r3, 1
+  add r9, r9, r3
+  ld.idx.u64 r14, [r5 + r9 * 8]
+  bitcast.g2v.f64 vr0, r14
+  addi r12, r9, 1
+  ld.idx.u64 r14, [r5 + r12 * 8]
+  bitcast.g2v.f64 vr1, r14
+  addi r12, r9, 2
+  ld.idx.u64 r14, [r5 + r12 * 8]
+  bitcast.g2v.f64 vr2, r14
+  fmul.f64 vr3, vr0, vr0
+  fmul.f64 vr4, vr1, vr1
+  fadd.f64 vr3, vr3, vr4
+  fmul.f64 vr4, vr2, vr2
+  fadd.f64 vr3, vr3, vr4
+  ld.idx.u64 r14, [r6 + r3 * 8]
+  bitcast.g2v.f64 vr5, r14
+  fmul.f64 vr6, vr9, vr5
+  fmul.f64 vr6, vr6, vr3
+  fadd.f64 vr8, vr8, vr6
+  addi r3, r3, 1
+  jmp energy_particle_loop
+energy_done:
+  lea.global r5, energy
+  bitcast.v2g.f64 r14, vr8
+  st.u64 r14, [r5]
+
+  ; Hash each state value after rounding to a 1e-10 grid. This keeps the
+  ; cross-compiler fingerprint stable within the workload's absolute tolerance.
+  lea.global r3, results
+  lea.global r4, quantized_state
+  addi r5, r0, 55
+  addi r6, r0, 0
+  ld.const r14, quantize_scale
+  bitcast.g2v.f64 vr7, r14
+quantize_loop:
+  br.ge.u r6, r5, hash_start
+  ld.idx.u64 r14, [r3 + r6 * 8]
+  bitcast.g2v.f64 vr0, r14
+  fmul.f64 vr0, vr0, vr7
+  fround.roundeven.f64 vr0, vr0
+  cvt.f2i.sat.f64.i64 r14, vr0
+  st.idx.u64 r14, [r4 + r6 * 8]
+  addi r6, r6, 1
+  jmp quantize_loop
+hash_start:
+  lea.global r0, quantized_state
+  xor r1, r1, r1
+  addi r1, r1, 440
+  ld.const r2, fnv_offset
+  call hash_bytes
+  ret
+.end
+
+.func hash_bytes hash_sig
+  mov r4, r0
+  mov r5, r1
+  mov r6, r2
+  ld.const r8, fnv_prime
+  xor r7, r7, r7
+hash_loop:
+  br.ge.u r7, r5, hash_done
+  ld.idx.u8 r9, [r4 + r7]
+  xor r6, r6, r9
+  mul r6, r6, r8
+  addi r7, r7, 1
+  jmp hash_loop
+hash_done:
+  mov r0, r6
+  ret
+.end
