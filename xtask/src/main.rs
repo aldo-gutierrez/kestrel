@@ -407,9 +407,12 @@ fn run_capture(
 ) -> Result<String, String> {
     let mut command = Command::new(program);
     command.args(args);
-    if let Some(directory) = compiler.parent().filter(|path| !path.as_os_str().is_empty()) {
-        let mut paths = env::split_paths(&env::var_os("PATH").unwrap_or_default())
-            .collect::<Vec<_>>();
+    if let Some(directory) = compiler
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+    {
+        let mut paths =
+            env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect::<Vec<_>>();
         paths.insert(0, directory.to_path_buf());
         let path = env::join_paths(paths)
             .map_err(|error| format!("could not prepare C compiler runtime PATH: {error}"))?;
