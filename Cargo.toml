@@ -11,3 +11,7 @@ path = "src/lib.rs"
 [[bin]]
 name = "kbc"
 path = "src/main.rs"
+
+[workspace]
+members = ["xtask"]
+resolver = "3"

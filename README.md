@@ -83,6 +83,30 @@ cargo run -- run path\to\module.kbc
 and the assembler/disassembler conformance checks. See
 [CONFORMANCE.md](doc/CONFORMANCE.md) for what those checks cover.
 
+## Linux and macOS development
+
+The Rust CLI, assembler, verifier, and interpreter run on Linux x86-64 and
+Apple Silicon macOS. Install stable Rust with [rustup](https://rustup.rs/), then
+from the repository root run:
+
+```sh
+cargo fmt --check
+cargo test
+cargo run -- asm examples/programs/rle_codec.kasm -o target/debug/rle_codec.kbc
+cargo run -- run target/debug/rle_codec.kbc
+```
+
+These Rust commands do not require a system C compiler. A native C compiler
+(such as GCC or Clang) is only needed to compile standalone C examples or
+generated AOT C. The current AOT backend emits x86-64 AVX2 code and cannot
+produce native Apple Silicon binaries; the bytecode interpreter remains
+available on Apple Silicon.
+
+The pull-request workflow runs formatting, the full Rust test suite, and
+cross-language parity checks on Linux x86-64 and macOS ARM64. The parity command
+uses GCC or Clang from `PATH`, `CC`, or `--cc`; it still checks AOT C generation
+on ARM64 but skips compiling/running the x86-64 AVX2 output.
+
 The CLI includes a full KBC v1.0 assembler (`kbc asm`), disassembler
 (`kbc disasm`), verifier (`kbc verify`), inspector (`kbc info`), interpreter
 runner (`kbc run`), and an AVX2 AOT-to-C backend (`kbc aot`). The executable is
@@ -129,12 +153,12 @@ examples, but the AOT output does not yet print their detailed lengths, hashes,
 and encoded hex dump.
 
 Run the compiler-backed cross-language parity checks (C, Rust, KBC interpreter,
-and generated AOT C) with:
+and generated AOT C) from any supported platform with:
 
-```powershell
-.\tests\run-cross-language-parity.ps1
+```sh
+cargo run -p xtask -- parity
 ```
 
-The script auto-detects CLion MinGW GCC or `gcc.exe` on `PATH`; select a
-different compiler with `-GccPath`. It builds the standalone examples and the
-TLS/EH AOT regression under `target\cross-language-parity`.
+The runner selects `CC` or searches for `cc`, `clang`, and `gcc` on `PATH`.
+Pass `--cc <compiler-path>` to choose one explicitly. It builds the standalone
+examples and the TLS/EH AOT regression under `target/cross-language-parity`.

@@ -2,9 +2,10 @@
 
 The workload specifications are in [`doc/programs`](../../doc/programs/README.md).
 For compiler-backed builds and parity checks across the C, Rust, KBC, and AOT
-implementations, run `.\tests\run-cross-language-parity.ps1` from the
-repository root. Pass `-GccPath` if MinGW GCC is not on `PATH` or in the
-documented CLion location.
+implementations, run `cargo run -p xtask -- parity` from the repository root.
+The runner uses GCC or Clang from `CC` or `PATH`; pass `--cc <compiler-path>`
+to select one explicitly. AOT C is compiled and run only on x86-64 machines
+with AVX2, FMA, and F16C support.
 The RLE codec, PPM image pipeline, quantized MLP, particle simulation, host
 integration workload, and CPU instruction conformance workload have
 implementations:

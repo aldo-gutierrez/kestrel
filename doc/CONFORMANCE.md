@@ -29,12 +29,14 @@ The suite currently checks:
   internal signatures/calls, exception payloads, and tail-call
   validation.
 
-For compiler-backed cross-language checks, run
-`.\tests\run-cross-language-parity.ps1` from PowerShell. It requires a C11
-compiler and builds the C/Rust references, KBC interpreter workloads, and
-generated AVX2 AOT C before comparing their result fingerprints. It also
-compiles the TLS/EH AOT regression; the host-import KBC workload is exercised
-through the Rust test harness.
+For compiler-backed cross-language checks, run `cargo run -p xtask -- parity`
+from the repository root. It requires a C11 compiler and builds the C/Rust
+references, KBC interpreter workloads, and generated AVX2 AOT C before
+comparing their result fingerprints. AOT C is compiled and run only on
+AVX2-capable x86-64 machines; elsewhere the runner still checks AOT generation
+and reports the native compile/run portion as skipped. The TLS/EH AOT regression
+is included, and the host-import KBC workload is exercised through the Rust
+test harness.
 
 These are regression checks, not a proof of every selector-field combination
 or host ABI behavior. When changing the specification or adding an encoding,
