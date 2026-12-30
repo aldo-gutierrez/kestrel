@@ -144,20 +144,7 @@ fn main() -> ExitCode {
         }
         "info" => {
             let (major, minor) = module.version();
-            let caps = module.required_capabilities();
             println!("version: {major}.{minor}");
-            let cap_names: Vec<&str> = [
-                (kestrel::CAP_AI_TYPES, "CAP_AI_TYPES"),
-                (kestrel::CAP_AI_ML, "CAP_AI_ML"),
-            ]
-            .into_iter()
-            .filter_map(|(bit, name)| (caps & bit != 0).then_some(name))
-            .collect();
-            if cap_names.is_empty() {
-                println!("required_caps: 0x{caps:016X}");
-            } else {
-                println!("required_caps: 0x{caps:016X} ({})", cap_names.join(", "));
-            }
             match module.entry_func() {
                 Some(index) => println!("entry_func: {index}"),
                 None => println!("entry_func: none (library)"),

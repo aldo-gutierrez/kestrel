@@ -17,6 +17,110 @@ fn rle_kasm_matches_reference_fingerprint() {
 }
 
 #[test]
+fn extended_multiply_conformance_covers_all_avx2_forms() {
+    let source = include_str!("../examples/programs/extmul_conformance.kasm");
+    let bytes = kestrel::assemble(source).unwrap();
+    let mut module = Module::parse(&bytes).unwrap();
+    assert_eq!(module.run().unwrap().r0, 1);
+
+    let generated = kestrel::aot::generate_c(&Module::parse(&bytes).unwrap()).unwrap();
+    for intrinsic in [
+        "_mm256_cvtepi8_epi16",
+        "_mm256_cvtepu8_epi16",
+        "_mm256_cvtepi16_epi32",
+        "_mm256_cvtepu16_epi32",
+        "_mm256_cvtepi32_epi64",
+        "_mm256_cvtepu32_epi64",
+        "_mm256_mul_epi32",
+        "_mm256_mul_epu32",
+    ] {
+        assert!(generated.contains(intrinsic), "missing {intrinsic}");
+    }
+}
+
+#[test]
+fn pairwise_extended_add_example_matches_expected_lanes() {
+    let source = include_str!("../examples/programs/pairwise_extadd.kasm");
+    let bytes = kestrel::assemble(source).unwrap();
+    let mut module = Module::parse(&bytes).unwrap();
+    assert_eq!(module.version(), (1, 0));
+    assert_eq!(module.run().unwrap().r0, 1);
+    let text = kestrel::disassemble(&bytes).unwrap();
+    assert!(text.contains("vextadd.pair.s.i8.v128"));
+    assert!(text.contains("vextadd.pair.u.i8 vr7, vr1"));
+    assert!(text.contains("vextadd.pair.s.i16 vr7, vr1"));
+    assert!(text.contains("vextadd.pair.u.i16.v128"));
+    assert_eq!(kestrel::assemble(&text).unwrap(), bytes);
+    let generated = kestrel::aot::generate_c(&Module::parse(&bytes).unwrap()).unwrap();
+    assert!(generated.contains("_mm_maddubs_epi16"));
+    assert!(generated.contains("_mm_madd_epi16"));
+    assert!(generated.contains("_mm256_maddubs_epi16"));
+    assert!(generated.contains("_mm256_madd_epi16"));
+
+    let v256_source = "\
+.sig main_sig () -> (u64)
+.entry main
+.func main main_sig
+  vextadd.pair.s.i8 vr3, vr1
+  vextadd.pair.u.i8 vr4, vr1
+  vextadd.pair.s.i16 vr5, vr1
+  vextadd.pair.u.i16 vr6, vr1
+  ret
+.end
+";
+    let v256_bytes = kestrel::assemble(v256_source).unwrap();
+    let v256_c = kestrel::aot::generate_c(&Module::parse(&v256_bytes).unwrap()).unwrap();
+    assert!(v256_c.contains("_mm256_maddubs_epi16"));
+    assert!(v256_c.contains("_mm256_madd_epi16"));
+}
+
+#[test]
+fn qmath_examples_generate_avx2_hardware_intrinsics() {
+    let q15_bytes =
+        kestrel::assemble(include_str!("../examples/programs/q15mulr_sat.kasm")).unwrap();
+    let q15_c = kestrel::aot::generate_c(&Module::parse(&q15_bytes).unwrap()).unwrap();
+    assert!(q15_c.contains("_mm_mulhrs_epi16"));
+
+    let dot_bytes = kestrel::assemble(include_str!("../examples/programs/i16_dot.kasm")).unwrap();
+    let dot_c = kestrel::aot::generate_c(&Module::parse(&dot_bytes).unwrap()).unwrap();
+    assert!(dot_c.contains("_mm_madd_epi16"));
+
+    let v256_bytes =
+        kestrel::assemble(include_str!("../examples/programs/qmath_conformance.kasm")).unwrap();
+    let mut v256_module = Module::parse(&v256_bytes).unwrap();
+    assert_eq!(v256_module.run().unwrap().r0, 1);
+    let v256_c = kestrel::aot::generate_c(&Module::parse(&v256_bytes).unwrap()).unwrap();
+    assert!(v256_c.contains("_mm256_mulhrs_epi16"));
+    assert!(v256_c.contains("_mm256_madd_epi16"));
+}
+
+#[test]
+fn qmath_examples_generate_avx2_intrinsics() {
+    let q15_bytes =
+        kestrel::assemble(include_str!("../examples/programs/q15mulr_sat.kasm")).unwrap();
+    let q15_c = kestrel::aot::generate_c(&Module::parse(&q15_bytes).unwrap()).unwrap();
+    assert!(q15_c.contains("_mm_mulhrs_epi16"));
+
+    let dot_bytes = kestrel::assemble(include_str!("../examples/programs/i16_dot.kasm")).unwrap();
+    let dot_c = kestrel::aot::generate_c(&Module::parse(&dot_bytes).unwrap()).unwrap();
+    assert!(dot_c.contains("_mm_madd_epi16"));
+
+    let v256_source = "\
+.sig main_sig () -> (u64)
+.entry main
+.func main main_sig
+  vq15mulr.sat.i16 vr3, vr1, vr2
+  vdot2.i16.s vr4, vr1, vr2
+  ret
+.end
+";
+    let v256_bytes = kestrel::assemble(v256_source).unwrap();
+    let v256_c = kestrel::aot::generate_c(&Module::parse(&v256_bytes).unwrap()).unwrap();
+    assert!(v256_c.contains("_mm256_mulhrs_epi16"));
+    assert!(v256_c.contains("_mm256_madd_epi16"));
+}
+
+#[test]
 fn host_integration_matches_reference_fingerprint() {
     let source = include_str!("../examples/programs/host_integration.kasm");
     let bytes = kestrel::assemble(source).unwrap();
@@ -358,7 +462,6 @@ fn cpu_instruction_conformance_runs_in_interpreter_and_generates_aot() {
 #[test]
 fn aot_lowers_vdot4_modes_with_avx2() {
     let source = "\
-.cap CAP_AI_ML
 .sig main_sig () -> (u64)
 .entry main
 .rodata
@@ -614,7 +717,6 @@ zero_vector:
 #[test]
 fn aot_lowers_f16_and_bf16_conversion_paths_with_avx2() {
     let source = "\
-.cap CAP_AI_TYPES
 .sig main_sig () -> (u64)
 .entry main
 .rodata

@@ -1,7 +1,7 @@
 # kestrel
 Kestrel VM
 
-Kestrel is an experimental project for a portable, low-level CPU bytecode format called Kestrel Bytecode (KBC). KBC is designed as a deterministic, fixed-width binary target. This repository currently provides the KBC v1.0 specification, a Rust reference interpreter, an assembler and disassembler, a verifier, and an x86-64 AVX2 AOT-to-C backend.
+Kestrel is an experimental project for a portable, low-level CPU bytecode format called Kestrel Bytecode (KBC). KBC is designed as a deterministic, fixed-width binary target. This repository currently provides KBC v1.0 and its complete implemented instruction set, a Rust reference interpreter, an assembler and disassembler, a verifier, and an x86-64 AVX2 AOT-to-C backend.
 
 The fixed-width instructions and linear-pass verification are intended to make KBC straightforward to implement. This repository does not yet include a JIT or C, C++, or Rust source-to-KBC compiler frontend. The C and Rust programs in `examples/programs` are standalone reference workloads, not compiler frontends. Native AOT generation currently targets AVX2 through generated C; ARM64 and RISC-V native backends are not implemented.
 
@@ -9,6 +9,9 @@ The project roadmap includes exploring support for running .NET CLR, Java Virtua
 
 See [WASM3_PLAN.md](WASM3_PLAN.md) for the proposed WebAssembly Core 3.0
 comparison and bytecode translation roadmap.
+
+See [WASM3_PATH.md](WASM3_PATH.md) for the KBC support categories, host-runtime
+boundary, and planned Wasm-to-KBC execution path.
 
 See
 
@@ -25,11 +28,10 @@ workloads and benchmark contract.
 ## Rust reference interpreter
 
 The Rust reference interpreter parses and verifies KBC v1.0 modules before
-execution and implements all 126 allocated v1.0 base opcodes. TLS, exception
-handling, atomics, strict single-rounded FMA, gather loads, V128 operations,
-and typed GPR selectors are always enabled. The only optional capabilities are
-`CAP_AI_TYPES` (`f16`/`bf16` ↔ `f32` via `vcvt.widen`/`vcvt.narrow`) and
-`CAP_AI_ML` (`vdot4`). The interpreter implements scalar integer and
+execution and implements the complete currently allocated instruction set.
+TLS, exception handling, atomics, strict single-rounded FMA, gather, V128
+operations, typed GPR selectors, and all SIMD operations are core v1.0
+features. The interpreter implements scalar integer and
 control-flow instructions, scalar floating-point arithmetic/FMA/rounding/conversions, direct/indirect and tail
 calls (including typed `call.ind` / `call.ind.tail`), global, fixed-frame
 stack, and per-thread TLS memory (`.tdata`/`.tbss`, `tls.addr`), structured
@@ -37,10 +39,11 @@ exception handling (`.tags`/`.eh`, `exnref`, `eh.throw`/`eh.throw.ref`/
 `eh.drop`, and host-signaled imported tag exceptions), indexed scalar access,
 constants, load-time relocations, library modules (`entry_func = 0xFFFFFFFF`),
 C11 atomics backed by synchronized Rust atomic operations, strict single-rounded
-FMA, and the full v1.0 vector instruction set (arithmetic, memory, masked
-loads/stores, indexed `vgather`, quantized 8-bit `vdot4`, lane-wise `vpopcnt`,
+FMA, and the full vector instruction set (arithmetic, memory, masked
+loads/stores, indexed `vgather`, quantized `vdot4`, lane-wise `vpopcnt`,
 masks, conversions, shuffles, permutes, widening/narrowing including
-`f16`/`bf16`, rounding averages, and horizontal reductions). V128 aliases use
+`f16`/`bf16`, rounding averages, horizontal reductions, signed/unsigned
+`vextmul`, Q15 multiply, i16 dot, and pairwise extended add). V128 aliases use
 the existing `vr` bank and zero the upper half of vector results. Scalar integer
 instructions include `pext`, `pdep`, and width-selected
 CRC-32C updates. Typed i32 scalar selectors and GPR-held f32 scalar instructions
@@ -56,9 +59,8 @@ internal calls and `extern c` signatures support stack-overflow arguments,
 while tail calls strictly enforce register-only arguments per the
 specification.
 
-`CAP_AI_TYPES` and `CAP_AI_ML` are the only capability bits. Their `.cap`
-directives are optional unless a module uses the corresponding feature; all
-other v1.0 features are enabled without capability flags.
+All implemented instructions are part of KBC v1.0, whose module header has a
+single supported version.
 
 Known scope boundaries: `f32.gpr` is internal fastcall-only and is rejected
 for `extern c` signatures; vector-by-value `extern c` signatures (`v128` and
@@ -163,3 +165,13 @@ cargo run -p xtask -- parity
 The runner selects `CC` or searches for `cc`, `clang`, and `gcc` on `PATH`.
 Pass `--cc <compiler-path>` to choose one explicitly. It builds the standalone
 examples and the TLS/EH AOT regression under `target/cross-language-parity`.
+
+On Windows, after setting `$gcc` as shown in the CLion MinGW section above, run
+these commands in PowerShell from the repository root:
+
+```powershell
+# Add MinGW to PATH for this PowerShell session only.
+$env:Path = (Split-Path $gcc) + ';' + $env:Path
+# Run from the repository root; GitHub Actions has GCC/Clang available on Linux and macOS.
+cargo run -p xtask -- parity
+```

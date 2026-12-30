@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
-use crate::{CAP_AI_ML, CAP_AI_TYPES, KbcError, Module};
+use crate::{KbcError, Module};
 
 const HEADER_SIZE: usize = 64;
 const DIRECTORY_ENTRY_SIZE: usize = 16;
@@ -11,7 +11,6 @@ pub fn disassemble(bytes: &[u8]) -> Result<String, KbcError> {
     // Verify the module before disassembling.
     let _module = Module::parse(bytes)?;
 
-    let required_caps = read_u64(bytes, 8);
     let section_count = read_u32(bytes, 24) as usize;
     let entry_func = read_u32(bytes, 28);
     let checksum = read_u32(bytes, 36);
@@ -49,13 +48,6 @@ pub fn disassemble(bytes: &[u8]) -> Result<String, KbcError> {
 
     let mut out = String::new();
     writeln!(out, "; KBC v1.0 disassembly").unwrap();
-
-    // Capabilities
-    for (bit, name) in [(CAP_AI_TYPES, "CAP_AI_TYPES"), (CAP_AI_ML, "CAP_AI_ML")] {
-        if required_caps & bit != 0 {
-            writeln!(out, ".cap {name}").unwrap();
-        }
-    }
     if checksum != 0 {
         writeln!(out, ".checksum crc32c").unwrap();
     }
@@ -975,6 +967,24 @@ fn disassemble_instruction_base(word: u32, pc: usize, import_names: &[String]) -
             let half = if flags == 0 { "lo" } else { "hi" };
             format!("vcvt.widen.{half}.{} vr{rd}, vr{ra}", type4_name(type4))
         }
+        0x80 => {
+            let half = if flags == 0 { "lo" } else { "hi" };
+            format!(
+                "vextmul.{half}.{} vr{rd}, vr{ra}, vr{rb}",
+                type4_name(type4)
+            )
+        }
+        0x82 => format!("vq15mulr.sat.i16 vr{rd}, vr{ra}, vr{rb}"),
+        0x84 => format!("vdot2.i16.s vr{rd}, vr{ra}, vr{rb}"),
+        0x86 => {
+            let (sign, source_type) = match type4 {
+                0 => ("s", "i8"),
+                1 => ("u", "i8"),
+                2 => ("s", "i16"),
+                _ => ("u", "i16"),
+            };
+            format!("vextadd.pair.{sign}.{source_type} vr{rd}, vr{ra}")
+        }
         0x6B => match type4 {
             9 => format!("vcvt.narrow.f64 vr{rd}, vr{ra}, vr{rb}"),
             8 if flags == 0 => format!("vcvt.narrow.f16 vr{rd}, vr{ra}, vr{rb}"),
@@ -1058,10 +1068,6 @@ fn disassemble_instruction_base(word: u32, pc: usize, import_names: &[String]) -
 
 fn read_u32(bytes: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
-}
-
-fn read_u64(bytes: &[u8], offset: usize) -> u64 {
-    u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
 }
 
 fn read_cstr(strings: &[u8], offset: usize) -> String {

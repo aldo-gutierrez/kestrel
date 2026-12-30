@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::{CAP_AI_ML, CAP_AI_TYPES, KbcError, Module};
+use crate::{KbcError, Module};
 
 const HEADER_SIZE: usize = 64;
 const DIRECTORY_ENTRY_SIZE: usize = 16;
@@ -94,7 +94,6 @@ fn err(line: usize, msg: impl Into<String>) -> KbcError {
 }
 
 pub fn assemble(source: &str) -> Result<Vec<u8>, KbcError> {
-    let mut required_caps = 0u64;
     let mut entry_ref: Option<String> = None;
     let mut checksum_enabled = false;
 
@@ -256,15 +255,7 @@ pub fn assemble(source: &str) -> Result<Vec<u8>, KbcError> {
         }
         current_data = None;
 
-        if let Some(rest) = line.strip_prefix(".cap") {
-            for token in rest.split(|c: char| c.is_whitespace() || c == ',') {
-                let token = token.trim();
-                if token.is_empty() {
-                    continue;
-                }
-                required_caps |= parse_capability(token, line_no)?;
-            }
-        } else if let Some(rest) = line.strip_prefix(".checksum") {
+        if let Some(rest) = line.strip_prefix(".checksum") {
             let val = rest.trim();
             checksum_enabled = val.is_empty() || val == "crc32c" || val == "true";
         } else if let Some(rest) = line.strip_prefix(".entry") {
@@ -562,7 +553,6 @@ pub fn assemble(source: &str) -> Result<Vec<u8>, KbcError> {
     out[0..4].copy_from_slice(b"KBC\0");
     out[4..6].copy_from_slice(&1u16.to_le_bytes());
     out[6..8].copy_from_slice(&0u16.to_le_bytes());
-    out[8..16].copy_from_slice(&required_caps.to_le_bytes());
     out[24..28].copy_from_slice(&(section_list.len() as u32).to_le_bytes());
     out[28..32].copy_from_slice(&entry_func.to_le_bytes());
     out[32..36].copy_from_slice(&(file_size as u32).to_le_bytes());
@@ -747,14 +737,6 @@ fn parse_data_item(
         _ => return Err(err(line_no, format!("unknown data directive {dir}"))),
     }
     Ok(())
-}
-
-fn parse_capability(token: &str, line_no: usize) -> Result<u64, KbcError> {
-    match token {
-        "CAP_AI_TYPES" => Ok(CAP_AI_TYPES),
-        "CAP_AI_ML" => Ok(CAP_AI_ML),
-        _ => parse_u64(token, line_no),
-    }
 }
 
 fn parse_sig_type(token: &str, line_no: usize) -> Result<u8, KbcError> {
@@ -1386,7 +1368,14 @@ fn assemble_instruction(
             format!("{base_mnemonic}.v128 is not a vector instruction"),
         ));
     };
-    Ok((word & 0x00FF_FFFF) | (u32::from(base_opcode | 0x80) << 24))
+    let v128_opcode = match base_opcode {
+        0x80 => 0x81,
+        0x82 => 0x83,
+        0x84 => 0x85,
+        0x86 => 0x87,
+        _ => base_opcode | 0x80,
+    };
+    Ok((word & 0x00FF_FFFF) | (u32::from(v128_opcode) << 24))
 }
 
 fn assemble_instruction_base(
@@ -2745,6 +2734,81 @@ fn assemble_suffixed_instruction(
             parse_vr(ops[1], line_no)?,
             0,
             parse_type4(ty_s, line_no)?,
+            half,
+        ));
+    }
+    if mnemonic == "vq15mulr.sat.i16" {
+        require_ops(ops, 3, line_no)?;
+        return Ok(encode_r3(
+            0x82,
+            parse_vr(ops[0], line_no)?,
+            parse_vr(ops[1], line_no)?,
+            parse_vr(ops[2], line_no)?,
+            0,
+            0,
+        ));
+    }
+    if mnemonic == "vdot2.i16.s" {
+        require_ops(ops, 3, line_no)?;
+        return Ok(encode_r3(
+            0x84,
+            parse_vr(ops[0], line_no)?,
+            parse_vr(ops[1], line_no)?,
+            parse_vr(ops[2], line_no)?,
+            0,
+            0,
+        ));
+    }
+    if let Some(rest) = mnemonic.strip_prefix("vextadd.pair.") {
+        require_ops(ops, 2, line_no)?;
+        let (sign, ty) = rest
+            .split_once('.')
+            .ok_or_else(|| err(line_no, format!("invalid vextadd mnemonic {mnemonic}")))?;
+        let type4 = match (sign, ty) {
+            ("s", "i8") => 0,
+            ("u", "i8") => 1,
+            ("s", "i16") => 2,
+            ("u", "i16") => 3,
+            _ => {
+                return Err(err(
+                    line_no,
+                    "vextadd.pair supports signed/unsigned i8 and i16 inputs",
+                ));
+            }
+        };
+        return Ok(encode_r3(
+            0x86,
+            parse_vr(ops[0], line_no)?,
+            parse_vr(ops[1], line_no)?,
+            0,
+            type4,
+            0,
+        ));
+    }
+    // vextmul.<lo|hi>.<signed|unsigned source type>
+    if let Some(rest) = mnemonic.strip_prefix("vextmul.") {
+        require_ops(ops, 3, line_no)?;
+        let (half_s, ty_s) = rest
+            .split_once('.')
+            .ok_or_else(|| err(line_no, format!("invalid vextmul mnemonic {mnemonic}")))?;
+        let half = match half_s {
+            "lo" => 0,
+            "hi" => 1,
+            _ => return Err(err(line_no, format!("expected lo or hi, got {half_s}"))),
+        };
+        let type4 = parse_type4(ty_s, line_no)?;
+        if type4 > 5 {
+            return Err(err(
+                line_no,
+                "vextmul supports only i8/u8, i16/u16, and i32/u32",
+            ));
+        }
+        return Ok(encode_r3(
+            0x80,
+            parse_vr(ops[0], line_no)?,
+            parse_vr(ops[1], line_no)?,
+            parse_vr(ops[2], line_no)?,
+            type4,
             half,
         ));
     }

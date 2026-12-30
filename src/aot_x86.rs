@@ -623,6 +623,51 @@ pub(crate) fn emit_vector_instruction(
                 vector_bytes,
             )?;
         }
+        0x80 => {
+            emit_vector_extmul(
+                output,
+                function_index,
+                pc,
+                rd,
+                ra,
+                rb,
+                ((word >> 8) & 0xF) as u8,
+                (word & 0xFF) as u8,
+                vector_bytes,
+            )?;
+        }
+        0x82 => {
+            emit_vector_q15(output, pc, rd, ra, rb, vector_bytes);
+        }
+        0x84 => {
+            let lhs = emit_vector_load(ra);
+            let rhs = emit_vector_load(rb);
+            let expression = if vector_bytes == 32 {
+                format!("_mm256_madd_epi16({lhs}, {rhs})")
+            } else {
+                let dot = format!("kbc_dot2_product_{pc}");
+                writeln!(
+                    output,
+                    "    const __m128i {dot} = _mm_madd_epi16(\
+                         _mm_loadu_si128((const __m128i *)(const void *)vr[{ra}]),\
+                         _mm_loadu_si128((const __m128i *)(const void *)vr[{rb}]));"
+                )
+                .unwrap();
+                format!("_mm256_inserti128_si256(_mm256_setzero_si256(), {dot}, 0)")
+            };
+            emit_vector_store(output, rd, expression);
+        }
+        0x86 => {
+            emit_vector_extadd_pair(
+                output,
+                function_index,
+                pc,
+                rd,
+                ra,
+                ((word >> 8) & 0xF) as u8,
+                vector_bytes,
+            )?;
+        }
         0x6C => {
             let type4 = ((word >> 8) & 0xF) as u8;
             let width = vector_width(type4).ok_or_else(|| {
@@ -2523,6 +2568,275 @@ fn emit_vector_widen_narrow(
         } else {
             emit_vector_narrow_scalar(output, pc, rd, ra, rb, type4, flags, width, vector_bytes);
         }
+    }
+    Ok(())
+}
+
+fn emit_vector_extmul(
+    output: &mut String,
+    function_index: usize,
+    pc: usize,
+    rd: usize,
+    ra: usize,
+    rb: usize,
+    type4: u8,
+    flags: u8,
+    vector_bytes: usize,
+) -> Result<(), KbcError> {
+    let (widen_256, widen_128, multiply_256, multiply_128) = match type4 {
+        0 => (
+            "_mm256_cvtepi8_epi16",
+            "_mm_cvtepi8_epi16",
+            "_mm256_mullo_epi16",
+            "_mm_mullo_epi16",
+        ),
+        1 => (
+            "_mm256_cvtepu8_epi16",
+            "_mm_cvtepu8_epi16",
+            "_mm256_mullo_epi16",
+            "_mm_mullo_epi16",
+        ),
+        2 => (
+            "_mm256_cvtepi16_epi32",
+            "_mm_cvtepi16_epi32",
+            "_mm256_mullo_epi32",
+            "_mm_mullo_epi32",
+        ),
+        3 => (
+            "_mm256_cvtepu16_epi32",
+            "_mm_cvtepu16_epi32",
+            "_mm256_mullo_epi32",
+            "_mm_mullo_epi32",
+        ),
+        4 => (
+            "_mm256_cvtepi32_epi64",
+            "_mm_cvtepi32_epi64",
+            "_mm256_mul_epi32",
+            "_mm_mul_epi32",
+        ),
+        5 => (
+            "_mm256_cvtepu32_epi64",
+            "_mm_cvtepu32_epi64",
+            "_mm256_mul_epu32",
+            "_mm_mul_epu32",
+        ),
+        _ => {
+            return Err(unsupported(
+                function_index,
+                pc,
+                0x80,
+                "invalid vector extended-multiply type",
+            ));
+        }
+    };
+    if flags > 1 {
+        return Err(unsupported(
+            function_index,
+            pc,
+            0x80,
+            "invalid vector extended-multiply half",
+        ));
+    }
+
+    let source_offset = flags as usize * (vector_bytes / 2);
+    let load_source = if vector_bytes == 16 {
+        "_mm_loadl_epi64"
+    } else {
+        "_mm_loadu_si128"
+    };
+    let source_a =
+        format!("{load_source}((const __m128i *)(const void *)(vr[{ra}] + {source_offset}u))");
+    let source_b =
+        format!("{load_source}((const __m128i *)(const void *)(vr[{rb}] + {source_offset}u))");
+
+    if vector_bytes == 32 {
+        let wide_a = format!("kbc_extmul_a_{pc}");
+        let wide_b = format!("kbc_extmul_b_{pc}");
+        writeln!(
+            output,
+            "    const __m256i {wide_a} = {widen_256}({source_a});\n\
+             \x20   const __m256i {wide_b} = {widen_256}({source_b});"
+        )
+        .unwrap();
+        emit_vector_store(output, rd, format!("{multiply_256}({wide_a}, {wide_b})"));
+    } else {
+        let wide_a = format!("kbc_extmul_a_{pc}");
+        let wide_b = format!("kbc_extmul_b_{pc}");
+        let product = format!("kbc_extmul_product_{pc}");
+        writeln!(
+            output,
+            "    const __m128i {wide_a} = {widen_128}({source_a});\n\
+             \x20   const __m128i {wide_b} = {widen_128}({source_b});\n\
+             \x20   const __m128i {product} = {multiply_128}({wide_a}, {wide_b});"
+        )
+        .unwrap();
+        emit_vector_store(
+            output,
+            rd,
+            format!("_mm256_inserti128_si256(_mm256_setzero_si256(), {product}, 0)"),
+        );
+    }
+    Ok(())
+}
+
+fn emit_vector_q15(
+    output: &mut String,
+    pc: usize,
+    rd: usize,
+    ra: usize,
+    rb: usize,
+    vector_bytes: usize,
+) {
+    if vector_bytes == 32 {
+        let lhs = format!("kbc_q15_a_{pc}");
+        let rhs = format!("kbc_q15_b_{pc}");
+        let product = format!("kbc_q15_product_{pc}");
+        let overflow = format!("kbc_q15_overflow_{pc}");
+        writeln!(
+            output,
+            "    const __m256i {lhs} = _mm256_loadu_si256((const __m256i *)(const void *)vr[{ra}]);\n\
+             \x20   const __m256i {rhs} = _mm256_loadu_si256((const __m256i *)(const void *)vr[{rb}]);\n\
+             \x20   const __m256i {product} = _mm256_mulhrs_epi16({lhs}, {rhs});\n\
+             \x20   const __m256i {overflow} = _mm256_and_si256(\
+                 _mm256_cmpeq_epi16({lhs}, _mm256_set1_epi16((short)-32768)),\
+                 _mm256_cmpeq_epi16({rhs}, _mm256_set1_epi16((short)-32768)));"
+        )
+        .unwrap();
+        emit_vector_store(
+            output,
+            rd,
+            format!("_mm256_blendv_epi8({product}, _mm256_set1_epi16((short)32767), {overflow})"),
+        );
+    } else {
+        let lhs = format!("kbc_q15_a_{pc}");
+        let rhs = format!("kbc_q15_b_{pc}");
+        let product = format!("kbc_q15_product_{pc}");
+        let overflow = format!("kbc_q15_overflow_{pc}");
+        writeln!(
+            output,
+            "    const __m128i {lhs} = _mm_loadu_si128((const __m128i *)(const void *)vr[{ra}]);\n\
+             \x20   const __m128i {rhs} = _mm_loadu_si128((const __m128i *)(const void *)vr[{rb}]);\n\
+             \x20   const __m128i {product} = _mm_mulhrs_epi16({lhs}, {rhs});\n\
+             \x20   const __m128i {overflow} = _mm_and_si128(\
+                 _mm_cmpeq_epi16({lhs}, _mm_set1_epi16((short)-32768)),\
+                 _mm_cmpeq_epi16({rhs}, _mm_set1_epi16((short)-32768)));"
+        )
+        .unwrap();
+        emit_vector_store(
+            output,
+            rd,
+            format!(
+                "_mm256_inserti128_si256(_mm256_setzero_si256(), _mm_blendv_epi8({product}, _mm_set1_epi16((short)32767), {overflow}), 0)"
+            ),
+        );
+    }
+}
+
+fn emit_vector_extadd_pair(
+    output: &mut String,
+    function_index: usize,
+    pc: usize,
+    rd: usize,
+    ra: usize,
+    type4: u8,
+    vector_bytes: usize,
+) -> Result<(), KbcError> {
+    if type4 > 3 {
+        return Err(unsupported(
+            function_index,
+            pc,
+            0x86,
+            "invalid pairwise extended-add type",
+        ));
+    }
+
+    let signed = type4 & 1 == 0;
+    if type4 < 2 {
+        if vector_bytes == 32 {
+            let input = format!("kbc_extadd_input_{pc}");
+            let widened = if signed {
+                format!("_mm256_xor_si256({input}, _mm256_set1_epi8((char)0x80))")
+            } else {
+                input.clone()
+            };
+            let sum = format!("_mm256_maddubs_epi16({widened}, _mm256_set1_epi8(1))");
+            let result = if signed {
+                format!("_mm256_sub_epi16({sum}, _mm256_set1_epi16(256))")
+            } else {
+                sum
+            };
+            writeln!(
+                output,
+                "    const __m256i {input} = _mm256_loadu_si256((const __m256i *)(const void *)vr[{ra}]);"
+            )
+            .unwrap();
+            emit_vector_store(output, rd, result);
+        } else {
+            let input = format!("kbc_extadd_input_{pc}");
+            let widened = if signed {
+                format!("_mm_xor_si128({input}, _mm_set1_epi8((char)0x80))")
+            } else {
+                input.clone()
+            };
+            let sum = format!("_mm_maddubs_epi16({widened}, _mm_set1_epi8(1))");
+            let result = if signed {
+                format!("_mm_sub_epi16({sum}, _mm_set1_epi16(256))")
+            } else {
+                sum
+            };
+            writeln!(
+                output,
+                "    const __m128i {input} = _mm_loadu_si128((const __m128i *)(const void *)vr[{ra}]);"
+            )
+            .unwrap();
+            emit_vector_store(
+                output,
+                rd,
+                format!("_mm256_inserti128_si256(_mm256_setzero_si256(), {result}, 0)"),
+            );
+        }
+    } else if vector_bytes == 32 {
+        let input = format!("kbc_extadd_input_{pc}");
+        let widened = if signed {
+            input.clone()
+        } else {
+            format!("_mm256_xor_si256({input}, _mm256_set1_epi16((short)0x8000))")
+        };
+        let sum = format!("_mm256_madd_epi16({widened}, _mm256_set1_epi16(1))");
+        let result = if signed {
+            sum
+        } else {
+            format!("_mm256_add_epi32({sum}, _mm256_set1_epi32(65536))")
+        };
+        writeln!(
+            output,
+            "    const __m256i {input} = _mm256_loadu_si256((const __m256i *)(const void *)vr[{ra}]);"
+        )
+        .unwrap();
+        emit_vector_store(output, rd, result);
+    } else {
+        let input = format!("kbc_extadd_input_{pc}");
+        let widened = if signed {
+            input.clone()
+        } else {
+            format!("_mm_xor_si128({input}, _mm_set1_epi16((short)0x8000))")
+        };
+        let sum = format!("_mm_madd_epi16({widened}, _mm_set1_epi16(1))");
+        let result = if signed {
+            sum
+        } else {
+            format!("_mm_add_epi32({sum}, _mm_set1_epi32(65536))")
+        };
+        writeln!(
+            output,
+            "    const __m128i {input} = _mm_loadu_si128((const __m128i *)(const void *)vr[{ra}]);"
+        )
+        .unwrap();
+        emit_vector_store(
+            output,
+            rd,
+            format!("_mm256_inserti128_si256(_mm256_setzero_si256(), {result}, 0)"),
+        );
     }
     Ok(())
 }

@@ -8,8 +8,9 @@ cargo test
 
 The suite currently checks:
 
-- The opcode table in `SPEC.md` lists each allocated v1.0 opcode exactly once
-  (`0x00`–`0x7D`).
+- The opcode table in `SPEC.md` lists each allocated v1.0 opcode exactly once:
+  the 126 base opcodes (`0x00`–`0x7D`) and 8 additional SIMD opcodes
+  (`0x80`–`0x87`).
 - Combined assembly corpora exercise every allocated opcode at least once and
   pass assembly-time verification, disassembly and byte-for-byte reassembly.
 - The scalar/vector corpus also executes in the reference interpreter before
@@ -21,8 +22,8 @@ The suite currently checks:
 - The `gpr_type_conformance.kasm` fixture exercises always-enabled i32 and
   GPR-held f32 selector families and is compared between the interpreter and
   generated AOT C by the cross-language parity script.
-- Interpreter unit tests cover operation semantics, optional capabilities,
-  malformed encodings and modules; CLI integration tests cover user-facing
+- Interpreter unit tests cover operation semantics, malformed encodings and
+  modules; CLI integration tests cover user-facing
   assembly, verification, disassembly and execution.
 - V128 tests cover alias encoding and byte-for-byte round trips, 128-bit
   memory widths, active-lane/reduction/permute behavior, upper-half zeroing,

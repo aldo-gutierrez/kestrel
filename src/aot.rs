@@ -1787,7 +1787,7 @@ fn emit_instruction(
                 .unwrap();
             }
         }
-        0x4C..=0x6F => {
+        0x4C..=0x6F | 0x80 | 0x82 | 0x84 | 0x86 => {
             crate::aot_x86::emit_vector_instruction(
                 output,
                 function_index,

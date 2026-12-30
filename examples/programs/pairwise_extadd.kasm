@@ -1,0 +1,97 @@
+.sig main_sig () -> (u64)
+.entry main
+
+.rodata
+.align 16
+input_i8:
+  .u8 0x80, 0xFF, 0x7F, 1, 0xFE, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
+expected_i8_s:
+  .i16 -129, 128, 0, 7, 11, 15, 19, 23
+expected_i8_u:
+  .u16 383, 128, 256, 7, 11, 15, 19, 23
+input_i16:
+  .i16 -32768, -1, 32767, 1, -2, 2, 3, 4
+expected_i16_s:
+  .i32 -32769, 32768, 0, 7
+expected_i16_u:
+  .u32 98303, 32768, 65536, 7
+.align 32
+input_i8_v256:
+  .u8 0x80, 0xFF, 0x7F, 1, 0xFE, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
+  .u8 0x80, 0xFF, 0x7F, 1, 0xFE, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
+expected_i8_s_v256:
+  .i16 -129, 128, 0, 7, 11, 15, 19, 23
+  .i16 -129, 128, 0, 7, 11, 15, 19, 23
+expected_i8_u_v256:
+  .u16 383, 128, 256, 7, 11, 15, 19, 23
+  .u16 383, 128, 256, 7, 11, 15, 19, 23
+input_i16_v256:
+  .i16 -32768, -1, 32767, 1, -2, 2, 3, 4
+  .i16 -32768, -1, 32767, 1, -2, 2, 3, 4
+expected_i16_s_v256:
+  .i32 -32769, 32768, 0, 7
+  .i32 -32769, 32768, 0, 7
+expected_i16_u_v256:
+  .u32 98303, 32768, 65536, 7
+  .u32 98303, 32768, 65536, 7
+.end
+
+.func main main_sig
+  vload.const.v128 vr1, input_i8
+
+  vextadd.pair.s.i8.v128 vr7, vr1
+  vload.const.v128 vr8, expected_i8_s
+  vcmp.eq.i16.v128 vr14, vr7, vr8
+  vmask.all.i16.v128 r5
+  br.z r5, bad
+
+  vextadd.pair.u.i8.v128 vr7, vr1
+  vload.const.v128 vr8, expected_i8_u
+  vcmp.eq.u16.v128 vr14, vr7, vr8
+  vmask.all.u16.v128 r5
+  br.z r5, bad
+
+  vload.const.v128 vr1, input_i16
+
+  vextadd.pair.s.i16.v128 vr7, vr1
+  vload.const.v128 vr8, expected_i16_s
+  vcmp.eq.i32.v128 vr14, vr7, vr8
+  vmask.all.i32.v128 r5
+  br.z r5, bad
+
+  vextadd.pair.u.i16.v128 vr7, vr1
+  vload.const.v128 vr8, expected_i16_u
+  vcmp.eq.u32.v128 vr14, vr7, vr8
+  vmask.all.u32.v128 r5
+  br.z r5, bad
+
+  ; The V256 opcode produces twice as many pair sums from 32 source bytes.
+  vload.const vr1, input_i8_v256
+  vextadd.pair.s.i8 vr7, vr1
+  vload.const vr8, expected_i8_s_v256
+  vcmp.eq.i16 vr14, vr7, vr8
+  vmask.all.i16 r5
+  br.z r5, bad
+  vextadd.pair.u.i8 vr7, vr1
+  vload.const vr8, expected_i8_u_v256
+  vcmp.eq.u16 vr14, vr7, vr8
+  vmask.all.u16 r5
+  br.z r5, bad
+
+  vload.const vr1, input_i16_v256
+  vextadd.pair.s.i16 vr7, vr1
+  vload.const vr8, expected_i16_s_v256
+  vcmp.eq.i32 vr14, vr7, vr8
+  vmask.all.i32 r5
+  br.z r5, bad
+  vextadd.pair.u.i16 vr7, vr1
+  vload.const vr8, expected_i16_u_v256
+  vcmp.eq.u32 vr14, vr7, vr8
+  vmask.all.u32 r5
+  br.z r5, bad
+
+  addi r0, r0, 1
+  ret
+bad:
+  trap 1
+.end

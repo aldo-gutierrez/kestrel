@@ -59,9 +59,8 @@ must match their binary16 bit patterns exactly.
 
 Use `vdot4` with signed-byte inputs and weights, including groups that do not
 fill the final vector; vector loads and stores; vector max/reduction for class
-selection; and `vcvt.widen` / `vcvt.narrow` with `CAP_AI_TYPES` to widen the
-scale and round the final scores to binary16. Require `CAP_AI_ML` and
-`CAP_AI_TYPES`. Keep a scalar reference path for checking the dot-product
+selection; and `vcvt.widen` / `vcvt.narrow` to widen the scale and round the
+final scores to binary16. Keep a scalar reference path for checking the dot-product
 results.
 
 ## Current implementation status

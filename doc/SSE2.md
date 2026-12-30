@@ -121,8 +121,8 @@ load/store instruction.
 | `vreduce` | Split XMM halves + horizontal/min/max/log-tree | 8-32 | 8-96 | Scalar or XMM horizontal sequences; no native add/sub horizontal cross-half family for integers. |
 | `vcvt.i2f` | i32 `cvtdq2ps` twice; i64â†’f64 split or scalar | 8-32 | 8-96 | i64 conversion may require software or scalar lanes. |
 | `vcvt.f2i.sat` | `cvtps2dq/cvtpd2dq` split + clamp/NaN fixups | 8-32 | 8-96 | Native conversion behavior differs. |
-| `vcvt.widen` | Split XMM widening emulation or scalar/software (`f16`/`bf16`→`f32`) | 8-32 | 8-96 | i8→i16, i16→i32, i32→i64, f32→f64; `f16`/`bf16` require `CAP_AI_TYPES`. |
-| `vcvt.narrow` | Split `packss*/packus*` or FP pair conversion (`f32`→`f16`/`bf16` RNE) | 8-32 | 8-96 | Integer saturation by signedness; `f32→f16`/`bf16` require `CAP_AI_TYPES`. |
+| `vcvt.widen` | Split XMM widening emulation or scalar/software (`f16`/`bf16`→`f32`) | 8-32 | 8-96 | i8→i16, i16→i32, i32→i64, f32→f64. |
+| `vcvt.narrow` | Split `packss*/packus*` or FP pair conversion (`f32`→`f16`/`bf16` RNE) | 8-32 | 8-96 | Integer saturation by signedness; FP uses RNE. |
 | `vavg` | i8/i16 widened emulation; i32/i64 scalar lanes | 8-32 | 8-96 | SSE2 has no native packing for all integer widths. |
 | `ld.idx` | `lea r,[base+index*scale]` + `mov` | 2 | 2-6 | Scale 1/2/4/8. |
 | `st.idx` | `lea r,[base+index*scale]` + `mov [mem],source` | 2 | 2-6 | Scale 1/2/4/8. |
@@ -136,10 +136,10 @@ load/store instruction.
 | `eh.drop` | Host/runtime reference release | 1-4 | 2-12 | Null handle is a no-op. |
 | `pause` | `pause` | 1 | 1-3 | Spin-loop hint only. |
 | `vgather` (`0x6D`) | Extract indices + scalar `mov` + repack 2×XMM | 16-36 | 16-108 | SSE2 has no hardware gather; lower via scalar lane loop while keeping inactive lanes fault-safe. |
-| `vdot4` (`0x6E`, `CAP_AI_ML`) | Split XMM unpack/sign-extend + `pmaddwd` + `paddd` | 18-36 | 18-108 | Exact 32-bit accumulation across both 128-bit halves. |
+| `vdot4` (`0x6E`) | Split XMM unpack/sign-extend + `pmaddwd` + `paddd` | 18-36 | 18-108 | Exact 32-bit accumulation across both 128-bit halves. |
 | `vpopcnt` / `pext` / `pdep` / `crc32c` | Portable scalar or split-XMM software lowering | — | — | Allocated core opcodes; a backend without specialized lowerings must retain exact portable semantics. |
 | `0x7E-0x7F` | Illegal | 0 | 0 | Remaining reserved core opcode slots must be rejected. |
-| `0x80-0xFD` | Dispatch only when the matching capability is supported | 1-16 | 1-48 | Host feature and extension checks are required. |
+| Unallocated opcode ranges | Illegal | 0 | 0 | Reject unassigned encodings; host CPU feature detection only selects lowerings for allocated instructions. |
 | `0xFE` / `0xFF` | Illegal in v1.0 | 0 | 0 | Reserved escape encodings. |
 | **Optional SSE3: horizontal FP/DAZ operations** | `haddps/haddpd`, `movddup`, `lddqu` | 1-8 | 1-24 | Use only if SSE3 CPUID is present. |
 | **Optional SSSE3: packed shuffle and average support** | `pshufb`, `palignr`, `pabs*`, `pmaddubsw` | 1-12 | 1-36 | Not present in the SSE2 baseline. |

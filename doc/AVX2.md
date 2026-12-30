@@ -119,6 +119,10 @@ math-library functions and must be linked accordingly (for GCC, add `-lm`).
 | `vadd` | Integer: `vpaddb/w/d/q`; FP: `vaddps/pd` | 1-4 | 2-12 | Select lane width and signedness-independent integer instruction. |
 | `vsub` | Integer: `vpsubb/w/d/q`; FP: `vsubps/pd` | 1-4 | 2-12 | Select lane width. |
 | `vmul` | i16 `vpmullw`; i32 `vpmulld`; f32 `vmulps`; f64 `vmulpd`; i8/i64 sequences | 2-16 | 2-48 | i8 widens to i16 and repacks; i64 uses unsigned 32x32 products plus shifts/adds through `vr15`. |
+| `vextmul` | `vpmovsxbw`/`vpmovzxbw`, `vpmovsxwd`/`vpmovzxwd`, or `vpmovsxdq`/`vpmovzxdq`, followed by `vpmullw`, `vpmulld`, or `vpmuldq`/`vpmuludq` | 3 | 3-9 | Signed/unsigned low/high input half. AVX2 widens both operands then multiplies; V128 uses XMM operations and clears the KBC upper half. |
+| `vq15mulr.sat.i16` | `vpmulhrsw` (`pmulhrsw` for V128) plus compare/blend fixup | 5 | 5-15 | The multiply rounds correctly; explicitly replace `-32768 * -32768` with `32767` for Q15 saturation. |
+| `vdot2.i16.s` | `vpmaddwd` (`pmaddwd` for V128) | 1 | 1-3 | Pairwise signed i16 products sum into wrapping i32 lanes, including the `INT32_MIN` overflow case. |
+| `vextadd.pair` | i8: `vpmaddubsw` (+ signed bias fixup); i16: `vpmaddwd` (+ unsigned bias fixup) | 1-4 | 1-12 | Signed/unsigned pairwise widening add. Adjust biases after the packed dot to recover exact unsigned sums. |
 | `vfdiv` | `vdivps`/`vdivpd` | 1 | 1-3 | Four or eight lanes according to type. |
 | `vfma` | `vfmadd213/132/231ps/pd` | 1-6 | 1-18 | FMA3 is required; alias-aware 213/132/231 avoids copies. |
 | `vfsqrt` | `vsqrtps`/`vsqrtpd` | 1 | 4-12 | Native lane-wise square root. |
@@ -145,8 +149,8 @@ math-library functions and must be linked accordingly (for GCC, add `-lm`).
 | `vreduce` | Integer: AVX2 permute/shuffle tree + packed op; FP: scalar fold | 2-10 | 3-30 | Integer reductions preserve lane-width wrapping and signedness; FP keeps the scalar fold for exact rounding order and `minNum`/`maxNum` semantics. |
 | `vcvt.i2f` | i32: `vcvtdq2ps`; u32: split16 + convert/scale/add; i64/u64→f64: split32 + convert/scale/add | 2-14 | 2-42 | Split conversions preserve single-rounding behavior; exact unsigned conversions need sign corrections. |
 | `vcvt.f2i.sat` | f32→i32/u32: `vcvttps2dq` + clamps; f64→i64/u64: split32 + convert/reassemble | 2-24 | 2-72 | Clamp signed/unsigned boundaries and map NaNs to zero after conversion. |
-| `vcvt.widen` | i8→i16: `vpmovsxbw/vpmovzxbw`; i16→i32; i32→i64; f32→f64; `f16→f32` (`vcvtph2ps` F16C); `bf16→f32` (`vpmovzxwd`+`vpslld 16`) | 1-8 | 2-24 | Low/high half; `f16`/`bf16` require `CAP_AI_TYPES`. |
-| `vcvt.narrow` | `vpackss*/vpackus*` for integers; `vcvtpd2ps`/pair packing for FP; `f32→f16` (`vcvtps2ph` F16C); `f32→bf16` (AVX2 RNE) | 2-10 | 2-30 | Integer saturation is selected by signedness; FP uses RNE (`f32→f16`/`bf16` require `CAP_AI_TYPES`). |
+| `vcvt.widen` | i8→i16: `vpmovsxbw/vpmovzxbw`; i16→i32; i32→i64; f32→f64; `f16→f32` (`vcvtph2ps` F16C); `bf16→f32` (`vpmovzxwd`+`vpslld 16`) | 1-8 | 2-24 | Low/high half. |
+| `vcvt.narrow` | `vpackss*/vpackus*` for integers; `vcvtpd2ps`/pair packing for FP; `f32→f16` (`vcvtps2ph` F16C); `f32→bf16` (AVX2 RNE) | 2-10 | 2-30 | Integer saturation is selected by signedness; FP uses RNE. |
 | `vavg` | u8 `vpavgb`; u16 `vpavgw`; i32/i64 bitwise average sequences | 2-16 | 2-48 | Signed i8/i16 retain scalar handling; wide integer averages avoid overflow using xor/and, shifts, and a rounding correction. |
 | `vpopcnt` (`0x6F`) | `vpshufb` nibble lookup, byte counts, then pairwise widening sums | 4-10 | 4-30 | AVX2 has no packed population-count instruction; implementation preserves per-lane counts for 8/16/32/64-bit integer lanes. |
 | `ld.idx` | `lea r, [base+index*scale]` + `mov` | 2 | 2-6 | Scale is exactly 1/2/4/8; load is unaligned-safe. |
@@ -161,10 +165,10 @@ math-library functions and must be linked accordingly (for GCC, add `-lm`).
 | `eh.drop` | Host/runtime reference release | 1-4 | 2-12 | Null handle is a no-op. |
 | `pause` | `pause` | 1 | 1-3 | Spin-loop hint only; no observable synchronization. |
 | `vgather` (`0x6D`) | `vpgatherdd/qq`, `vgatherdps/qpd` (copy `vr14`→`vr15` if masked) | 2-8 | 6-32 | Always-enabled KBC operation; AOT retains a checked scalar loop because signed-i32 AVX2 gather was 29/30 paired wins and was reverted. |
-| `vdot4` (`0x6E`, `CAP_AI_ML`) | AVX-VNNI/INT8 `vpdpb{ss,uu,us}d[s]`; AVX2 fallback: widening `vpmovsxbw`/`vpmovzxbw` + `vpmaddwd` + `vpaddd` | 1-14 | 3-42 | Exact 32-bit sum; do not use raw `vpmaddubsw` when `-128 × -128` saturation can occur. |
+| `vdot4` (`0x6E`) | AVX-VNNI/INT8 `vpdpb{ss,uu,us}d[s]`; AVX2 fallback: widening `vpmovsxbw`/`vpmovzxbw` + `vpmaddwd` + `vpaddd` | 1-14 | 3-42 | Exact 32-bit sum; do not use raw `vpmaddubsw` when `-128 × -128` saturation can occur. |
 | `0x7E-0x7F` | Illegal | 0 | 0 | These are the remaining reserved core opcode slots and must be rejected by the verifier. |
 | `0xAC-0xB2`, `0xCC-0xEF` | V128 aliases | 1-16 | 1-48 | These reserved-bank aliases select 16 logical bytes without changing base opcode meanings. |
-| Other `0x80-0xFD` | Dispatch only when the matching capability is supported | 1-16 | 1-48 | Use host feature checks and an allocated extension specification. |
+| Unallocated opcode ranges | Illegal | 0 | 0 | Reject unassigned encodings; host CPU feature detection only selects lowerings for allocated instructions. |
 | `0xFE` / `0xFF` | Illegal in v1.0 | 0 | 0 | Reserved escape encodings; do not emit in v1.0. |
 | **AVX-512 optional: `vload.masked` / `vstore.masked`** | AVX-512BW/F/D/Q masked loads and stores | 1-8 | 1-24 | Accelerates 8/16/32/64-bit masked memory operations; not required for the AVX2 lowering. |
 | **AVX-512 optional: `vload` / `vstore`** | 256-bit EVEX `vmovdqa32/64`/`vmovdqu*` | 1-8 | 3-32 | Retains KBC 256-bit width; wider ZMM registers are not used unless a separate optimization pass elects to combine KBC vectors. |

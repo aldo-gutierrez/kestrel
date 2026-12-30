@@ -1,0 +1,35 @@
+.sig main_sig () -> (u64)
+.entry main
+.rodata
+.align 32
+input_a:
+  .i16 -32768, -32768, 32767, 32767, 1234, -2345, 7, 9
+  .i16 -32768, -32768, 32767, 32767, 1234, -2345, 7, 9
+input_b:
+  .i16 -32768, -32768, 32767, 32767, -2, 3, -8, 11
+  .i16 -32768, -32768, 32767, 32767, -2, 3, -8, 11
+expected_q15:
+  .i16 32767, 32767, 32766, 32766, 0, 0, 0, 0
+  .i16 32767, 32767, 32766, 32766, 0, 0, 0, 0
+expected_dot:
+  .i32 -2147483648, 2147352578, -9503, 43
+  .i32 -2147483648, 2147352578, -9503, 43
+.end
+.func main main_sig
+  vload.const vr1, input_a
+  vload.const vr2, input_b
+  vq15mulr.sat.i16 vr3, vr1, vr2
+  vload.const vr4, expected_q15
+  vcmp.eq.i16 vr14, vr3, vr4
+  vmask.all.i16 r5
+  br.z r5, bad
+  vdot2.i16.s vr3, vr1, vr2
+  vload.const vr4, expected_dot
+  vcmp.eq.i32 vr14, vr3, vr4
+  vmask.all.i32 r5
+  br.z r5, bad
+  addi r0, r0, 1
+  ret
+bad:
+  trap 1
+.end

@@ -1,10 +1,10 @@
-# Kestrel Bytecode (KBC) — Capability Extensions and Always-Implemented Facilities
+# Kestrel Bytecode (KBC) v1.0 — Additional Core Instructions and Facilities
 
-This document summarizes the only optional KBC v1.0 capabilities, `CAP_AI_TYPES` and `CAP_AI_ML`, plus always-enabled TLS, exception handling, gather, typed GPR, and V128 facilities. The mandatory v1.0 instruction set, including its normative addendum changes, is defined in [SPEC.md](SPEC.md). Optional conversions and dot-product operations are gated by `cap_required`; all other listed features need no capability bits. Instructions remain fixed-width 32-bit little-endian.
+This document summarizes additional KBC v1.0 instructions and facilities, including TLS, exception handling, gather, typed GPR, V128, quantized dot product, and half-precision conversions. The complete normative instruction set is defined in [SPEC.md](SPEC.md). All listed operations are core and require no module feature metadata. Instructions remain fixed-width 32-bit little-endian.
 
 ## v1.0 Core Opcode Allocation
 
-The following instructions are core v1.0 opcodes, not capability-gated additions. Their normative encodings and semantics are defined in [SPEC.md](SPEC.md):
+The following instructions are core v1.0 opcodes. Their normative encodings and semantics are defined in [SPEC.md](SPEC.md):
 
 |**Opcode**|**Instruction**|**Purpose**|
 |---|---|---|
@@ -15,19 +15,17 @@ The following instructions are core v1.0 opcodes, not capability-gated additions
 |`0x6C`|`vavg`|Integer vector rounding average.|
 |`0x7A`|`pause`|Spin-loop pause/yield hint.|
 
-`vgather` (`0x6D`), `tls.addr` (`0x74`), and `eh.throw`/`eh.throw.ref`/`eh.drop` (`0x77`–`0x79`) are always implemented. `vdot4` (`0x6E`) is optional and uses `CAP_AI_ML`. The remaining reserved slots in `0x00`–`0x7F` are `0x7E` and `0x7F`; `0x6F` is `vpopcnt`, `0x7B` is `pext`, `0x7C` is `pdep`, and `0x7D` is `crc32c`. Integer vector division is intentionally not an opcode; use scalar `div.s`/`div.u` in a lane loop or explicit lane-wise lowering. Scalar rotates `rol` and `ror` are core v1.0 opcodes `0x4A` and `0x4B`.
+`vgather` (`0x6D`), `vdot4` (`0x6E`), `tls.addr` (`0x74`), and `eh.throw`/`eh.throw.ref`/`eh.drop` (`0x77`–`0x79`) are core instructions. The remaining reserved slots in `0x00`–`0x7F` are `0x7E` and `0x7F`; `0x6F` is `vpopcnt`, `0x7B` is `pext`, `0x7C` is `pdep`, and `0x7D` is `crc32c`. Integer vector division is intentionally not an opcode; use scalar `div.s`/`div.u` in a lane loop or explicit lane-wise lowering. Scalar rotates `rol` and `ror` are core v1.0 opcodes `0x4A` and `0x4B`.
 
-# Optional Extensions and Always-Implemented Facilities
+# Additional Core Instructions and Facilities
 
-Only `CAP_AI_TYPES` and `CAP_AI_ML` are optional. TLS, exception handling, gather, typed GPR selectors, and V128 aliases are always implemented and are not gated by `cap_required`. Every instruction remains strictly **32-bit little-endian**.
+TLS, exception handling, gather, typed GPR selectors, V128 aliases, quantized dot product, and half-precision conversions are core v1.0 features. Every instruction remains strictly **32-bit little-endian**.
 
 ## Native Thread-Local Storage (Always Implemented)
 
 Supports CoreCLR (`GetThread()`), JVM thread-state pointers, C `_Thread_local` / `errno`, CPython thread states, and multi-threaded WebAssembly.
 
-### Capability & Opcode
-
-- TLS has no capability bit; all v1.0 modules may use it.
+### Opcode
     
 - **Opcode:**
     
@@ -92,7 +90,7 @@ Provides portable, zero-cost-on-happy-path exception unwinding modeled on **WebA
 
 ### Capability, `.sigs` Type & Opcodes
 
-- Exception handling has no capability bit; all v1.0 modules may use it.
+- Exception handling is available to every v1.0 module.
     
 - **New `.sigs` Type Descriptor:** **`0x13`** = `exnref` (valid in internal `fastcall` signatures and local variables; **illegal** in `extern c` signatures and `.tags` signatures in v1.0).
     
@@ -233,14 +231,11 @@ Vector gather loads read one element for every active vector lane from addresses
 - **ARM64:** NEON lowering uses scalar or table-based lane sequences; SVE/SVE2 may lower through native indexed loads (`ld1w`/`ld1d`).
 - **RISC-V:** RVV indexed loads (`vluxei32.v`/`vluxei64.v`) with scale shift via `vr15`.
 
-## `CAP_AI_ML` (Bit `10`) — Optional v1.0 AI/ML Dot-Product Extension (`vdot4`)
+## Quantized AI/ML Dot Product (`vdot4`)
 
-`CAP_AI_ML` is an optional v1.0 capability for quantized 8-bit neural-network dot products (`vdot4`), separate from `CAP_AI_TYPES`. Modules using `vdot4` must set capability bit `10` (`1 << 10`) in `cap_required`.
+The core v1.0 `vdot4` instruction performs quantized 8-bit neural-network dot products.
 
-### Capability & Opcode
-
-- **Capability Bit:** Bit **`10`** (`CAP_AI_ML = 1 << 10`) in `cap_required`.
-- **Opcode:**
+### Opcode
 
 |**Op**|**Mnemonic**|**Fmt**|**Operands**|**Encoding & Semantics**|
 |---|---|---|---|---|
@@ -260,9 +255,9 @@ Vector gather loads read one element for every active vector lane from addresses
 - **ARM64:** Pair of 128-bit NEON DOTPROD `sdot`/`udot` (modes `0`/`1`) and I8MM `usdot` (mode `2`), with explicit saturating clamp when `flags8[2] == 1`; baseline NEON fallback via widening `smull`/`umull` + `sadalp`/`uadalp`.
 - **RISC-V:** `Zvqdotq` (`vqdot.vv`/`vqdotu.vv`/`vqdotsu.vv`), or RVV 1.0 widening multiply-add sequences.
 
-## `CAP_AI_TYPES` (Bit `6`) — Optional v1.0 `f16` / `bf16` Conversion Extension
+## `f16` / `bf16` Conversions
 
-`CAP_AI_TYPES` enables zero-new-opcode IEEE `f16` (`type4 = 0xA`) and `bf16` (`type4 = 0xB`) ↔ `f32` conversions in `vcvt.widen` (`0x6A`) and `vcvt.narrow` (`0x6B`) for quantized block scales, `f16`/`bf16` KV caches, and mixed-precision ML kernels:
+Core v1.0 includes IEEE `f16` (`type4 = 0xA`) and `bf16` (`type4 = 0xB`) ↔ `f32` conversions in `vcvt.widen` (`0x6A`) and `vcvt.narrow` (`0x6B`) for quantized block scales, `f16`/`bf16` KV caches, and mixed-precision ML kernels:
 
 - **`vcvt.widen` (`0x6A`):** `type4 = 0xA` (`f16`) or `0xB` (`bf16`), `flags8[0]` = `0` (low 8 lanes) / `1` (high 8 lanes), `rb = 0` → widens 8 half-precision lanes into 8 `f32` lanes.
 - **`vcvt.narrow` (`0x6B`):** `type4 = 8` (`f32`), `flags8[0]` = `0` (`f32 → f16` RNE) / `1` (`f32 → bf16` RNE) → packs 8 `f32` lanes from `vr[ra]` (low half) and 8 `f32` lanes from `vr[rb]` (high half) into 16 half-precision lanes.

@@ -21,14 +21,29 @@ const MAX_INSTRUCTIONS: u64 = 10_000_000;
 const MAX_CALL_DEPTH: usize = 1024;
 const MAX_INSTANCE_MEMORY: usize = 256 * 1024 * 1024;
 const STACK_SIZE: usize = 1024 * 1024;
-pub const CAP_AI_TYPES: u64 = 1 << 6;
-pub const CAP_AI_ML: u64 = 1 << 10;
-pub const SUPPORTED_CAPABILITIES: u64 = CAP_AI_TYPES | CAP_AI_ML;
 
 const I32_SELECTOR: u8 = 4;
 const GPR_F32_SELECTOR: u8 = 12;
 
 pub(crate) fn decode_vector_opcode(opcode: u8) -> Option<(u8, usize)> {
+    if opcode == 0x80 {
+        return Some((0x80, 32));
+    }
+    if opcode == 0x81 {
+        return Some((0x80, 16));
+    }
+    if matches!(opcode, 0x82 | 0x84 | 0x86) {
+        return Some((opcode, 32));
+    }
+    if opcode == 0x83 {
+        return Some((0x82, 16));
+    }
+    if opcode == 0x85 {
+        return Some((0x84, 16));
+    }
+    if opcode == 0x87 {
+        return Some((0x86, 16));
+    }
     let base_opcode = if matches!(opcode, 0xAC..=0xB2 | 0xCC..=0xEF) {
         opcode & 0x7F
     } else {
@@ -578,8 +593,6 @@ impl DerefMut for AlignedBuffer {
 
 #[derive(Debug)]
 pub struct Module {
-    version_minor: u16,
-    required_capabilities: u64,
     has_relocations: bool,
     entry_func: Option<usize>,
     functions: Vec<Function>,
@@ -607,7 +620,7 @@ pub struct ExecutionResult {
 
 impl Module {
     pub fn version(&self) -> (u16, u16) {
-        (1, self.version_minor)
+        (1, 0)
     }
 
     pub fn entry_func(&self) -> Option<usize> {
@@ -617,10 +630,6 @@ impl Module {
     pub fn entry_signature(&self) -> Option<&Signature> {
         self.entry_func
             .map(|index| &self.signatures[self.functions[index].signature_index])
-    }
-
-    pub fn required_capabilities(&self) -> u64 {
-        self.required_capabilities
     }
 
     pub fn function_count(&self) -> usize {
@@ -682,13 +691,6 @@ impl Module {
             return Err(error("only KBC version 1.0 is supported"));
         }
 
-        let required_caps = read_u64(bytes, 8)?;
-        if required_caps & !SUPPORTED_CAPABILITIES != 0 {
-            return Err(error(format!(
-                "module requires unsupported capabilities 0x{required_caps:016X}"
-            )));
-        }
-
         let section_count = read_u32(bytes, 24)? as usize;
         let raw_entry_func = read_u32(bytes, 28)?;
         let entry_func = if raw_entry_func == u32::MAX {
@@ -701,7 +703,8 @@ impl Module {
         if file_size != bytes.len() {
             return Err(error("header file_size does not match the input length"));
         }
-        if bytes[40..64].iter().any(|byte| *byte != 0) {
+        if bytes[8..24].iter().any(|byte| *byte != 0) || bytes[40..64].iter().any(|byte| *byte != 0)
+        {
             return Err(error("reserved header bytes must be zero"));
         }
         if checksum != 0 && crc32c(&bytes[40..]) != checksum {
@@ -875,7 +878,6 @@ impl Module {
             tls_size,
             imports.len(),
             tags.len(),
-            required_caps,
         )?;
 
         let mut owned_rodata = AlignedBuffer::from_slice(rodata, 32)?;
@@ -895,8 +897,6 @@ impl Module {
         )?;
 
         Ok(Self {
-            version_minor,
-            required_capabilities: required_caps,
             has_relocations: sections[4].is_some_and(|(_, size)| size != 0),
             entry_func,
             functions,
@@ -2220,6 +2220,47 @@ impl Module {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     execute_vector_popcnt(
+                        &mut vr,
+                        rd,
+                        ra,
+                        ((word >> 8) & 0xF) as u8,
+                        vector_bytes,
+                    )?;
+                    pc = next_pc;
+                }
+                0x80 => {
+                    let rd = ((word >> 20) & 0xF) as usize;
+                    let ra = ((word >> 16) & 0xF) as usize;
+                    let rb = ((word >> 12) & 0xF) as usize;
+                    execute_vector_extmul(
+                        &mut vr,
+                        rd,
+                        ra,
+                        rb,
+                        ((word >> 8) & 0xF) as u8,
+                        word as u8,
+                        vector_bytes,
+                    )?;
+                    pc = next_pc;
+                }
+                0x82 => {
+                    let rd = ((word >> 20) & 0xF) as usize;
+                    let ra = ((word >> 16) & 0xF) as usize;
+                    let rb = ((word >> 12) & 0xF) as usize;
+                    execute_vector_q15(&mut vr, rd, ra, rb, vector_bytes)?;
+                    pc = next_pc;
+                }
+                0x84 => {
+                    let rd = ((word >> 20) & 0xF) as usize;
+                    let ra = ((word >> 16) & 0xF) as usize;
+                    let rb = ((word >> 12) & 0xF) as usize;
+                    execute_vector_dot2_i16(&mut vr, rd, ra, rb, vector_bytes)?;
+                    pc = next_pc;
+                }
+                0x86 => {
+                    let rd = ((word >> 20) & 0xF) as usize;
+                    let ra = ((word >> 16) & 0xF) as usize;
+                    execute_vector_extadd_pair(
                         &mut vr,
                         rd,
                         ra,
@@ -3940,6 +3981,147 @@ fn execute_vector_widen_narrow(
     Ok(())
 }
 
+fn execute_vector_extmul(
+    vr: &mut [[u8; 32]; 16],
+    rd: usize,
+    ra: usize,
+    rb: usize,
+    type4: u8,
+    flags: u8,
+    vector_bytes: usize,
+) -> Result<(), KbcError> {
+    if type4 > 5 || flags > 1 {
+        return Err(error("invalid vector extended-multiply type or flags"));
+    }
+
+    let source_width = match type4 {
+        0 | 1 => 1,
+        2 | 3 => 2,
+        4 | 5 => 4,
+        _ => unreachable!(),
+    };
+    let source_lanes = vector_bytes / source_width;
+    let half_lanes = source_lanes / 2;
+    let source_start = usize::from(flags) * half_lanes;
+    let signed = type4.is_multiple_of(2);
+    let source_a = vr[ra];
+    let source_b = vr[rb];
+    let mut result = [0u8; 32];
+
+    for lane in 0..half_lanes {
+        let source_offset = (source_start + lane) * source_width;
+        let mut a_bytes = [0; 8];
+        let mut b_bytes = [0; 8];
+        a_bytes[..source_width]
+            .copy_from_slice(&source_a[source_offset..source_offset + source_width]);
+        b_bytes[..source_width]
+            .copy_from_slice(&source_b[source_offset..source_offset + source_width]);
+        let a = u64::from_le_bytes(a_bytes);
+        let b = u64::from_le_bytes(b_bytes);
+        let product = if signed {
+            let a = sign_extend_width(a, (source_width * 8) as u32);
+            let b = sign_extend_width(b, (source_width * 8) as u32);
+            (a * b) as u64
+        } else {
+            a * b
+        };
+        let start = lane * source_width * 2;
+        result[start..start + source_width * 2]
+            .copy_from_slice(&product.to_le_bytes()[..source_width * 2]);
+    }
+
+    vr[rd] = result;
+    clear_vector_upper(vr, rd, vector_bytes);
+    Ok(())
+}
+
+fn execute_vector_q15(
+    vr: &mut [[u8; 32]; 16],
+    rd: usize,
+    ra: usize,
+    rb: usize,
+    vector_bytes: usize,
+) -> Result<(), KbcError> {
+    let mut result = [0u8; 32];
+    for lane in 0..vector_bytes / 2 {
+        let a = vector_read_lane(vr, ra, lane, 2) as u16 as i16;
+        let b = vector_read_lane(vr, rb, lane, 2) as u16 as i16;
+        let rounded = (i32::from(a) * i32::from(b) + 0x4000) >> 15;
+        let saturated = rounded.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+        let start = lane * 2;
+        result[start..start + 2].copy_from_slice(&saturated.to_le_bytes());
+    }
+    vr[rd] = result;
+    clear_vector_upper(vr, rd, vector_bytes);
+    Ok(())
+}
+
+fn execute_vector_dot2_i16(
+    vr: &mut [[u8; 32]; 16],
+    rd: usize,
+    ra: usize,
+    rb: usize,
+    vector_bytes: usize,
+) -> Result<(), KbcError> {
+    let mut result = [0u8; 32];
+    for lane in 0..vector_bytes / 4 {
+        let source_lane = lane * 2;
+        let a0 = vector_read_lane(vr, ra, source_lane, 2) as u16 as i16;
+        let a1 = vector_read_lane(vr, ra, source_lane + 1, 2) as u16 as i16;
+        let b0 = vector_read_lane(vr, rb, source_lane, 2) as u16 as i16;
+        let b1 = vector_read_lane(vr, rb, source_lane + 1, 2) as u16 as i16;
+        let sum = (i32::from(a0) * i32::from(b0)).wrapping_add(i32::from(a1) * i32::from(b1));
+        let start = lane * 4;
+        result[start..start + 4].copy_from_slice(&sum.to_le_bytes());
+    }
+    vr[rd] = result;
+    clear_vector_upper(vr, rd, vector_bytes);
+    Ok(())
+}
+
+fn execute_vector_extadd_pair(
+    vr: &mut [[u8; 32]; 16],
+    rd: usize,
+    ra: usize,
+    type4: u8,
+    vector_bytes: usize,
+) -> Result<(), KbcError> {
+    if type4 > 3 {
+        return Err(error("invalid pairwise extended-add type"));
+    }
+
+    let source_width = if type4 < 2 { 1 } else { 2 };
+    let result_width = source_width * 2;
+    let signed = type4 & 1 == 0;
+    let source = vr[ra];
+    let mut result = [0u8; 32];
+
+    for output_lane in 0..vector_bytes / result_width {
+        let source_lane = output_lane * 2;
+        let a_start = source_lane * source_width;
+        let b_start = a_start + source_width;
+        let mut a_bytes = [0; 8];
+        let mut b_bytes = [0; 8];
+        a_bytes[..source_width].copy_from_slice(&source[a_start..a_start + source_width]);
+        b_bytes[..source_width].copy_from_slice(&source[b_start..b_start + source_width]);
+        let a = u64::from_le_bytes(a_bytes);
+        let b = u64::from_le_bytes(b_bytes);
+        let sum = if signed {
+            sign_extend_width(a, (source_width * 8) as u32)
+                + sign_extend_width(b, (source_width * 8) as u32)
+        } else {
+            (a + b) as i64
+        };
+        let start = output_lane * result_width;
+        result[start..start + result_width]
+            .copy_from_slice(&(sum as u64).to_le_bytes()[..result_width]);
+    }
+
+    vr[rd] = result;
+    clear_vector_upper(vr, rd, vector_bytes);
+    Ok(())
+}
+
 fn narrow_integer_lane(
     value: u64,
     source_width: usize,
@@ -4282,7 +4464,6 @@ fn verify_code(
     tls_size: usize,
     imports_count: usize,
     tags_count: usize,
-    required_caps: u64,
 ) -> Result<(), KbcError> {
     for (function_index, function) in functions.iter().enumerate() {
         let start = function.code_word_offset;
@@ -5158,11 +5339,6 @@ fn verify_code(
                     check_vr_register(ra, pc)?;
                 }
                 0x6A => {
-                    if matches!(type4, 0xA | 0xB) && required_caps & CAP_AI_TYPES == 0 {
-                        return Err(error(format!(
-                            "function {function_index}, instruction {pc}: f16/bf16 widening requires CAP_AI_TYPES"
-                        )));
-                    }
                     if !matches!(type4, 0..=5 | 8 | 0xA | 0xB) || flags > 1 || rb != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid vector widening encoding"
@@ -5172,11 +5348,6 @@ fn verify_code(
                     check_vr_register(ra, pc)?;
                 }
                 0x6B => {
-                    if type4 == 8 && required_caps & CAP_AI_TYPES == 0 {
-                        return Err(error(format!(
-                            "function {function_index}, instruction {pc}: f32->f16/bf16 narrowing requires CAP_AI_TYPES"
-                        )));
-                    }
                     if !matches!(type4, 2..=9) || flags > 1 || (type4 == 9 && flags != 0) {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid vector narrowing encoding"
@@ -5207,11 +5378,6 @@ fn verify_code(
                     check_vr_register(rb, pc)?;
                 }
                 0x6E => {
-                    if required_caps & CAP_AI_ML == 0 {
-                        return Err(error(format!(
-                            "function {function_index}, instruction {pc}: vdot4 requires CAP_AI_ML"
-                        )));
-                    }
                     if (flags & 0x3) > 2 || flags & !0x7 != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid vdot4 encoding"
@@ -5226,6 +5392,45 @@ fn verify_code(
                     if type4 > 7 || rb != 0 || flags != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid vector population-count encoding"
+                        )));
+                    }
+                    check_vr_register(rd, pc)?;
+                    check_vr_register(ra, pc)?;
+                }
+                0x80 => {
+                    if type4 > 5 || flags > 1 {
+                        return Err(error(format!(
+                            "function {function_index}, instruction {pc}: invalid vextmul encoding"
+                        )));
+                    }
+                    check_vr_register(rd, pc)?;
+                    check_vr_register(ra, pc)?;
+                    check_vr_register(rb, pc)?;
+                }
+                0x82 => {
+                    if type4 != 0 || flags != 0 {
+                        return Err(error(format!(
+                            "function {function_index}, instruction {pc}: invalid vq15mulr encoding"
+                        )));
+                    }
+                    check_vr_register(rd, pc)?;
+                    check_vr_register(ra, pc)?;
+                    check_vr_register(rb, pc)?;
+                }
+                0x84 => {
+                    if type4 != 0 || flags != 0 {
+                        return Err(error(format!(
+                            "function {function_index}, instruction {pc}: invalid vdot2 encoding"
+                        )));
+                    }
+                    check_vr_register(rd, pc)?;
+                    check_vr_register(ra, pc)?;
+                    check_vr_register(rb, pc)?;
+                }
+                0x86 => {
+                    if type4 > 3 || rb != 0 || flags != 0 {
+                        return Err(error(format!(
+                            "function {function_index}, instruction {pc}: invalid pairwise extended-add encoding"
                         )));
                     }
                     check_vr_register(rd, pc)?;
@@ -6108,15 +6313,6 @@ fn read_u32(bytes: &[u8], offset: usize) -> Result<u32, KbcError> {
         .get(offset..offset + 4)
         .ok_or_else(|| error("unexpected end of file"))?;
     Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
-}
-
-fn read_u64(bytes: &[u8], offset: usize) -> Result<u64, KbcError> {
-    let slice = bytes
-        .get(offset..offset + 8)
-        .ok_or_else(|| error("unexpected end of file"))?;
-    Ok(u64::from_le_bytes([
-        slice[0], slice[1], slice[2], slice[3], slice[4], slice[5], slice[6], slice[7],
-    ]))
 }
 
 fn sign_extend(value: u32, bits: u32) -> i64 {

@@ -47,6 +47,19 @@ implementations:
 - `gpr_type_conformance.kasm` — representative portable i32 and GPR-held f32
   arithmetic, comparison, and conversion workload used for interpreter/AOT
   parity.
+- `q15mulr_sat.kasm` — V128 proof of concept for Wasm's signed Q15 rounded,
+  saturating multiply using the core `vq15mulr.sat.i16` opcode; returns `1`
+  when all eight result lanes match.
+- `i16_dot.kasm` — V128 proof of concept for Wasm's signed i16 pairwise dot
+  product using the core `vdot2.i16.s` opcode; returns `1` when all four i32
+  result lanes match, including i32 wraparound.
+- `qmath_conformance.kasm` — V256 conformance fixture for Q15 saturation and
+  signed i16 dot wraparound; exercises both core opcodes.
+- `extmul_conformance.kasm` — V256 conformance fixture for all signed/unsigned
+  widths and low/high halves of `vextmul`; returns `1` when all result lanes
+  match.
+- `pairwise_extadd.kasm` — V128 conformance example for the core
+  `vextadd.pair` opcode, covering signed/unsigned i8→i16 and i16→i32 forms.
 - `aot_tls_eh.kasm` — AOT regression fixture for TLS memory access, nested
   exception catches, `exnref` rethrow, and drop; the parity script compiles and
   runs its generated C.
@@ -74,6 +87,16 @@ cargo run -- asm examples\programs\cpu_instruction_conformance.kasm -o target\de
 cargo run -- run target\debug\cpu_instructions.kbc
 cargo run -- asm examples\programs\gpr_type_conformance.kasm -o target\debug\gpr_types.kbc
 cargo run -- run target\debug\gpr_types.kbc
+cargo run -- asm examples\programs\q15mulr_sat.kasm -o target\debug\q15mulr_sat.kbc
+cargo run -- run target\debug\q15mulr_sat.kbc
+cargo run -- asm examples\programs\i16_dot.kasm -o target\debug\i16_dot.kbc
+cargo run -- run target\debug\i16_dot.kbc
+cargo run -- asm examples\programs\qmath_conformance.kasm -o target\debug\qmath_conformance.kbc
+cargo run -- run target\debug\qmath_conformance.kbc
+cargo run -- asm examples\programs\extmul_conformance.kasm -o target\debug\extmul_conformance.kbc
+cargo run -- run target\debug\extmul_conformance.kbc
+cargo run -- asm examples\programs\pairwise_extadd.kasm -o target\debug\pairwise_extadd.kbc
+cargo run -- run target\debug\pairwise_extadd.kbc
 rustc --edition=2024 examples\programs\cpu_instruction_conformance.rs -o target\debug\cpu_instructions_rs.exe
 target\debug\cpu_instructions_rs.exe
 cargo test --test programs host_integration_matches_reference_fingerprint
@@ -139,6 +162,33 @@ cargo run -- run target\debug\v128_width.kbc
 cargo run -- aot examples\programs\v128_width.kasm -o target\debug\v128_width_aot.c
 gcc -std=c11 -O2 -mavx2 -mfma -mf16c target\debug\v128_width_aot.c -lm -o target\debug\v128_width_aot.exe
 target\debug\v128_width_aot.exe
+```
+
+Measure the reference interpreter's `vextmul` versus widen-plus-multiply
+sequence, and emit the corresponding AOT C for native comparison:
+
+```powershell
+cargo run --release --example extmul_benchmark
+gcc -std=c11 -O2 -mavx2 -mfma -mf16c target\extmul-benchmark\sequence.c -o target\extmul-benchmark\sequence.exe
+gcc -std=c11 -O2 -mavx2 -mfma -mf16c target\extmul-benchmark\extended.c -o target\extmul-benchmark\extended.exe
+Measure-Command { target\extmul-benchmark\sequence.exe | Out-Null }
+Measure-Command { target\extmul-benchmark\extended.exe | Out-Null }
+```
+
+Compare the Q15 and i16-dot opcodes against their KBC software sequences.
+The benchmark checks matching results, measures the interpreter, and emits AOT
+C files for the AVX2 timing comparison:
+
+```powershell
+cargo run --release --example qmath_benchmark
+gcc -std=c11 -O2 -mavx2 -mfma -mf16c target\qmath-benchmark\q15_sequence.c -o target\qmath-benchmark\q15_sequence.exe
+gcc -std=c11 -O2 -mavx2 -mfma -mf16c target\qmath-benchmark\q15_opcode.c -o target\qmath-benchmark\q15_opcode.exe
+gcc -std=c11 -O2 -mavx2 -mfma -mf16c target\qmath-benchmark\dot_i16_sequence.c -o target\qmath-benchmark\dot_i16_sequence.exe
+gcc -std=c11 -O2 -mavx2 -mfma -mf16c target\qmath-benchmark\dot_i16_opcode.c -o target\qmath-benchmark\dot_i16_opcode.exe
+Measure-Command { target\qmath-benchmark\q15_sequence.exe | Out-Null }
+Measure-Command { target\qmath-benchmark\q15_opcode.exe | Out-Null }
+Measure-Command { target\qmath-benchmark\dot_i16_sequence.exe | Out-Null }
+Measure-Command { target\qmath-benchmark\dot_i16_opcode.exe | Out-Null }
 ```
 
 The references print their detailed byte output, summaries, and checksums. Each

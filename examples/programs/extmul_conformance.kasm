@@ -1,0 +1,97 @@
+.sig main_sig () -> (u64)
+.entry main
+
+.rodata
+.align 32
+input_a:
+  .u8 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2
+  .u8 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4
+input_b:
+  .u8 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3
+  .u8 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5
+expected_i16_lo:
+  .u16 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6
+expected_i16_hi:
+  .u16 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20
+expected_i32_lo:
+  .u32 396294, 396294, 396294, 396294, 396294, 396294, 396294, 396294
+expected_i32_hi:
+  .u32 1320980, 1320980, 1320980, 1320980, 1320980, 1320980, 1320980, 1320980
+expected_i64_lo:
+  .u64 0x00060C1218120C06, 0x00060C1218120C06, 0x00060C1218120C06, 0x00060C1218120C06
+expected_i64_hi:
+  .u64 0x0014283C503C2814, 0x0014283C503C2814, 0x0014283C503C2814, 0x0014283C503C2814
+.end
+
+.func main main_sig
+  vload.const vr1, input_a
+  vload.const vr2, input_b
+
+  vextmul.lo.i8 vr3, vr1, vr2
+  vload.const vr4, expected_i16_lo
+  vcmp.eq.i16 vr14, vr3, vr4
+  vmask.all.i16 r5
+  br.z r5, bad
+  vextmul.hi.u8 vr3, vr1, vr2
+  vload.const vr4, expected_i16_hi
+  vcmp.eq.i16 vr14, vr3, vr4
+  vmask.all.i16 r5
+  br.z r5, bad
+  vextmul.lo.u8 vr3, vr1, vr2
+  vload.const vr4, expected_i16_lo
+  vcmp.eq.i16 vr14, vr3, vr4
+  vmask.all.i16 r5
+  br.z r5, bad
+  vextmul.hi.i8 vr3, vr1, vr2
+  vload.const vr4, expected_i16_hi
+  vcmp.eq.i16 vr14, vr3, vr4
+  vmask.all.i16 r5
+  br.z r5, bad
+
+  vextmul.lo.i16 vr3, vr1, vr2
+  vload.const vr4, expected_i32_lo
+  vcmp.eq.i32 vr14, vr3, vr4
+  vmask.all.i32 r5
+  br.z r5, bad
+  vextmul.hi.u16 vr3, vr1, vr2
+  vload.const vr4, expected_i32_hi
+  vcmp.eq.i32 vr14, vr3, vr4
+  vmask.all.i32 r5
+  br.z r5, bad
+  vextmul.lo.u16 vr3, vr1, vr2
+  vload.const vr4, expected_i32_lo
+  vcmp.eq.i32 vr14, vr3, vr4
+  vmask.all.i32 r5
+  br.z r5, bad
+  vextmul.hi.i16 vr3, vr1, vr2
+  vload.const vr4, expected_i32_hi
+  vcmp.eq.i32 vr14, vr3, vr4
+  vmask.all.i32 r5
+  br.z r5, bad
+
+  vextmul.lo.i32 vr3, vr1, vr2
+  vload.const vr4, expected_i64_lo
+  vcmp.eq.i64 vr14, vr3, vr4
+  vmask.all.i64 r5
+  br.z r5, bad
+  vextmul.hi.u32 vr3, vr1, vr2
+  vload.const vr4, expected_i64_hi
+  vcmp.eq.i64 vr14, vr3, vr4
+  vmask.all.i64 r5
+  br.z r5, bad
+  vextmul.lo.u32 vr3, vr1, vr2
+  vload.const vr4, expected_i64_lo
+  vcmp.eq.i64 vr14, vr3, vr4
+  vmask.all.i64 r5
+  br.z r5, bad
+  vextmul.hi.i32 vr3, vr1, vr2
+  vload.const vr4, expected_i64_hi
+  vcmp.eq.i64 vr14, vr3, vr4
+  vmask.all.i64 r5
+  br.z r5, bad
+
+  addi r0, r0, 1
+  ret
+bad:
+  trap 1
+.end

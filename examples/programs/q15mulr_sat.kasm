@@ -1,0 +1,25 @@
+.sig main_sig () -> (u64)
+.entry main
+
+.rodata
+.align 16
+input_a:
+  .i16 32767, -32768, 16384, -16384, 0, 1000, -1000, 1
+input_b:
+  .i16 32767, -32768, 16384, 16384, -32768, 1000, 1000, 16384
+expected:
+  .i16 32766, 32767, 8192, -8192, 0, 31, -31, 1
+.end
+
+.func main main_sig
+  vload.const.v128 vr1, input_a
+  vload.const.v128 vr2, input_b
+
+  vq15mulr.sat.i16.v128 vr0, vr1, vr2
+
+  ; Return 1 only when all eight results match the reference values.
+  vload.const.v128 vr3, expected
+  vcmp.eq.i16.v128 vr14, vr0, vr3
+  vmask.all.i16.v128 r0
+  ret
+.end

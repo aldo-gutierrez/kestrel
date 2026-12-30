@@ -58,12 +58,12 @@ fn specification_lists_every_allocated_v10_opcode_once() {
             continue;
         }
         let opcode = u8::from_str_radix(hex, 16).expect("opcode table cells must be hex");
-        if opcode <= 0x7D {
+        if opcode <= 0x7D || (0x80..=0x87).contains(&opcode) {
             documented.push(opcode);
         }
     }
 
-    let expected = (0x00..=0x7D).collect::<Vec<_>>();
+    let expected = (0x00..=0x7D).chain(0x80..=0x87).collect::<Vec<_>>();
     assert_eq!(documented, expected);
 }
 
@@ -74,7 +74,7 @@ fn verifier_and_disassembler_reject_reserved_opcode_ranges() {
     let valid = assemble(source).expect("baseline module must assemble and verify");
     let code_offset = code_section_offset(&valid);
 
-    for opcode in [0x7E, 0x7F, 0x80, 0xFD, 0xFE, 0xFF] {
+    for opcode in [0x7E, 0x7F, 0x88, 0xFD, 0xFE, 0xFF] {
         let mut invalid = valid.clone();
         invalid[code_offset + 3] = opcode;
         assert!(
@@ -226,9 +226,8 @@ fn assembles_verifies_disassembles_and_executes_scalar_vector_corpus() {
 }
 
 #[test]
-fn roundtrips_control_memory_atomic_and_capability_opcodes() {
+fn roundtrips_control_memory_atomic_and_simd_opcodes() {
     let source = r#"
-        .cap CAP_AI_ML
         .sig main_sig () -> (u64)
         .sig host_sig extern_c () -> (u64)
         .sig tag_sig () -> ()

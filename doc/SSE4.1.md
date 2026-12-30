@@ -116,8 +116,8 @@ SSE4.2 and POPCNT are not guaranteed by SSE4.1. LZCNT/ABM, BMI1/BMI2, MOVBE, AES
 | `vreduce` | Split XMM halves + horizontal/min/max/log-tree | 4-16 | 4-48 | Scalar or XMM horizontal sequences. |
 | `vcvt.i2f` | i32 `cvtdq2ps` twice; i64â†’f64 split or scalar | 4-16 | 4-48 | i64 conversion may require software or scalar lanes. |
 | `vcvt.f2i.sat` | `cvtps2dq/cvtpd2dq` split + clamp/NaN fixups | 4-16 | 4-48 | Native conversion behavior differs. |
-| `vcvt.widen` | Split XMM widening instructions or scalar/software (`f16`/`bf16`→`f32`) | 4-16 | 4-48 | i8→i16, i16→i32, i32→i64, f32→f64; `f16`/`bf16` require `CAP_AI_TYPES`. |
-| `vcvt.narrow` | Split `packss*/packus*` or FP pair conversion (`f32`→`f16`/`bf16` RNE) | 4-18 | 4-54 | Integer saturation by signedness; `f32→f16`/`bf16` require `CAP_AI_TYPES`. |
+| `vcvt.widen` | Split XMM widening instructions or scalar/software (`f16`/`bf16`→`f32`) | 4-16 | 4-48 | i8→i16, i16→i32, i32→i64, f32→f64. |
+| `vcvt.narrow` | Split `packss*/packus*` or FP pair conversion (`f32`→`f16`/`bf16` RNE) | 4-18 | 4-54 | Integer saturation by signedness; FP uses RNE. |
 | `vavg` | i8 `pavgb` twice; i16 `pavgw` twice; i32/i64 widening or scalar | 4-16 | 4-48 | Use exact add-1 division semantics. |
 | `ld.idx` | `lea r,[base+index*scale]` + `mov` | 2 | 2-6 | Scale 1/2/4/8. |
 | `st.idx` | `lea r,[base+index*scale]` + `mov [mem],source` | 2 | 2-6 | Scale 1/2/4/8. |
@@ -131,10 +131,10 @@ SSE4.2 and POPCNT are not guaranteed by SSE4.1. LZCNT/ABM, BMI1/BMI2, MOVBE, AES
 | `eh.drop` | Host/runtime reference release | 1-4 | 2-12 | Null handle is a no-op. |
 | `pause` | `pause` | 1 | 1-3 | Spin-loop hint only. |
 | `vgather` (`0x6D`) | `pextrd`/`movq` + scalar `mov` + `pinsrd/q` into 2×XMM | 12-28 | 12-84 | SSE4.1 has no hardware gather; lower via scalar lane loop while keeping inactive lanes fault-safe. |
-| `vdot4` (`0x6E`, `CAP_AI_ML`) | Split XMM `pmovsxbw`/`pmovzxbw` + `pmaddwd` + `paddd` | 14-28 | 14-84 | Exact 32-bit accumulation across both 128-bit halves. |
+| `vdot4` (`0x6E`) | Split XMM `pmovsxbw`/`pmovzxbw` + `pmaddwd` + `paddd` | 14-28 | 14-84 | Exact 32-bit accumulation across both 128-bit halves. |
 | `vpopcnt` / `pext` / `pdep` / `crc32c` | Portable scalar or split-XMM software lowering | — | — | Allocated core opcodes; a backend without specialized lowerings must retain exact portable semantics. |
 | `0x7E-0x7F` | Illegal | 0 | 0 | Remaining reserved core opcode slots must be rejected. |
-| `0x80-0xFD` | Dispatch only when the matching capability is supported | 1-16 | 1-48 | Host feature and extension checks are required. |
+| Unallocated opcode ranges | Illegal | 0 | 0 | Reject unassigned encodings; host CPU feature detection only selects lowerings for allocated instructions. |
 | `0xFE` / `0xFF` | Illegal in v1.0 | 0 | 0 | Reserved escape encodings. |
 | **Optional SSE4.2: extra string/CRC support** | `pcmpistri/pcmpistrm` or CRC32 when detected | 1-4 | 2-12 | SSE4.2 is not guaranteed by SSE4.1 and is not required for core KBC lowering. |
 | **Optional POPCNT: scalar popcount** | `popcnt r64,r64` | 1-8 | 1-24 | Dispatch with CPUID POPCNT; otherwise software popcount. |

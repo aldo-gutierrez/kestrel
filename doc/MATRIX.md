@@ -2,8 +2,8 @@
 
 Status reflects the requirements in `SPEC.md`, `ADDENDUM.md`, and `README.md`:
 
-- **Supported**: specified directly by the v1.0 architecture, including always-enabled TLS, exceptions, atomics, strict FMA, gather, GPR types, and V128. The only optional capabilities are `CAP_AI_TYPES` and `CAP_AI_ML`.
-- **Planned**: identified in the project description or intended by a capability, but no implementation is specified.
+- **Supported**: specified by the v1.0 architecture, including TLS, exceptions, atomics, strict FMA, gather, GPR types, and all SIMD operations.
+- **Planned**: identified in the project roadmap, but no implementation is specified.
 - **Not specified**: no current specification or implementation claim found.
 - **N/A**: not applicable to that integration model.
 
@@ -24,7 +24,7 @@ Status reflects the requirements in `SPEC.md`, `ADDENDUM.md`, and `README.md`:
 
 # Kestrel CPU -Targets
 
-The entries below are a target roadmap, not a normative capability table. The RISC-V target is aligned with the spec: RV64GC + RVV 1.0, minimum VLEN 128 bits, with 256 bits preferred. Treat these CPU targets as backend implementation tiers, not module-level capability requirements.
+The entries below are a target roadmap, not a normative ISA support table. The RISC-V target is aligned with the spec: RV64GC + RVV 1.0, minimum VLEN 128 bits, with 256 bits preferred. Treat these CPU targets as backend implementation tiers, not module-format requirements.
 
 ### x86-64 optional feature detection
 
@@ -49,7 +49,7 @@ These features are independent runtime dispatch inputs, not reasons to select SS
 
 **Plan:** Keep this as the optimized x86 baseline. Provide feature detection and a correct strict-FMA fallback when FMA3 is unavailable. Validate exact KBC semantics in the fallback rather than assuming similar native instructions are equivalent.
 
-### AVX v1.1
+### AVX fallback tier
 
 **Nuance:** AVX provides 256-bit floating-point vectors, but not AVX2's 256-bit integer operations. V128 integer aliases fit XMM; V256 integer operations need 128-bit halves, scalar lowering, or multi-instruction sequences. FMA also requires the separate FMA3 feature.
 
@@ -57,7 +57,7 @@ These features are independent runtime dispatch inputs, not reasons to select SS
 
 **Plan:** Treat AVX as a fallback tier, not as an equivalent-performance implementation. Add feature-specific lowering and benchmarks for integer, shuffle, and masked-tail workloads before promising comparable performance.
 
-### SSE-4.1 v1.2
+### SSE4.1 compatibility tier
 
 **Nuance:** SSE4.1 operates on 128-bit vectors, so V128 aliases fit one XMM register and V256 operations use two halves. It has useful integer operations beyond SSE2; strict fault-safe tails still require scalar work where the ISA cannot guarantee them.
 
@@ -65,7 +65,7 @@ These features are independent runtime dispatch inputs, not reasons to select SS
 
 **Plan:** Support it as a compatibility backend only after splitting and recombining vectors are covered by conformance tests; measure the extra costs and do not infer AVX/AVX2 capabilities from SSE4.1.
 
-### SSE2 v1.2
+### SSE2 compatibility tier
 
 **Nuance:** SSE2 is a 128-bit baseline with limited integer-vector operations compared with later tiers. V128 aliases fit one XMM register; V256 operations require paired halves, and many operations need emulation or scalar sequences.
 

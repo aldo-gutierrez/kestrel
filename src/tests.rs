@@ -567,7 +567,6 @@ fn v128_fma_sqrt_sign_average_and_byte_shuffle_clear_upper_halves() {
 #[test]
 fn v128_masked_gather_aliasing_and_dot4_use_four_active_result_lanes() {
     let source = r#"
-        .cap CAP_AI_ML
         .sig main_sig () -> (u64)
         .entry main
         .data
@@ -1111,6 +1110,152 @@ fn executes_vector_widening_and_narrowing() {
     assert_eq!(vector_read_lane(&vr, 0, 0, 4), u32::MAX as u64);
     assert_eq!(vector_read_lane(&vr, 0, 1, 4), 0xFFFF_8000);
     assert_eq!(vector_read_lane(&vr, 0, 2, 4), 0x7FFF);
+}
+
+#[test]
+fn executes_signed_and_unsigned_extended_multiply_for_all_widths_and_halves() {
+    for vector_bytes in [16usize, 32] {
+        for type4 in 0u8..=5 {
+            let source_width = match type4 {
+                0 | 1 => 1,
+                2 | 3 => 2,
+                _ => 4,
+            };
+            let bits = source_width * 8;
+            let mask = integer_width_mask(bits as u32);
+            let signed = type4.is_multiple_of(2);
+            let source_lanes = vector_bytes / source_width;
+            let half_lanes = source_lanes / 2;
+
+            for half in 0..=1 {
+                let mut vr = [[0u8; 32]; 16];
+                for lane in 0..source_lanes {
+                    let a = if signed {
+                        if lane.is_multiple_of(2) {
+                            1u64 << (bits - 1)
+                        } else {
+                            (1u64 << (bits - 1)) - 1
+                        }
+                    } else if lane.is_multiple_of(2) {
+                        mask
+                    } else {
+                        1u64 << (bits - 1)
+                    };
+                    let b = if signed {
+                        if lane.is_multiple_of(2) {
+                            (1u64 << (bits - 1)) - 1
+                        } else {
+                            1u64 << (bits - 1)
+                        }
+                    } else if lane.is_multiple_of(2) {
+                        3
+                    } else {
+                        mask
+                    };
+                    vector_write_lane(&mut vr, 1, lane, source_width, a);
+                    vector_write_lane(&mut vr, 2, lane, source_width, b);
+                }
+
+                execute_vector_extmul(&mut vr, 0, 1, 2, type4, half, vector_bytes).unwrap();
+                for lane in 0..half_lanes {
+                    let source_lane = usize::from(half) * half_lanes + lane;
+                    let a = vector_read_lane(&vr, 1, source_lane, source_width);
+                    let b = vector_read_lane(&vr, 2, source_lane, source_width);
+                    let expected = if signed {
+                        (sign_extend_width(a, bits as u32) * sign_extend_width(b, bits as u32))
+                            as u64
+                    } else {
+                        a * b
+                    } & integer_width_mask((source_width * 16) as u32);
+                    assert_eq!(
+                        vector_read_lane(&vr, 0, lane, source_width * 2),
+                        expected,
+                        "type4={type4}, half={half}, vector_bytes={vector_bytes}, lane={lane}"
+                    );
+                }
+                if vector_bytes == 16 {
+                    assert!(vr[0][16..].iter().all(|byte| *byte == 0));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn executes_pairwise_extended_add_for_all_types_and_widths() {
+    for vector_bytes in [16usize, 32] {
+        for type4 in 0u8..=3 {
+            let source_width = if type4 < 2 { 1 } else { 2 };
+            let result_width = source_width * 2;
+            let source_lanes = vector_bytes / source_width;
+            let signed = type4 & 1 == 0;
+            let bits = (source_width * 8) as u32;
+            let mask = integer_width_mask(bits);
+            let mut vr = [[0u8; 32]; 16];
+            for lane in 0..source_lanes {
+                let value = match (lane % 4, signed) {
+                    (0, true) => 1u64 << (bits - 1),
+                    (1, true) => (1u64 << (bits - 1)) - 1,
+                    (2, true) => mask,
+                    (3, true) => 1,
+                    (0, false) => mask,
+                    (1, false) => 1u64 << (bits - 1),
+                    (2, false) => 0,
+                    (3, false) => 1,
+                    _ => unreachable!(),
+                };
+                vector_write_lane(&mut vr, 1, lane, source_width, value);
+            }
+
+            execute_vector_extadd_pair(&mut vr, 0, 1, type4, vector_bytes).unwrap();
+            for lane in 0..source_lanes / 2 {
+                let a = vector_read_lane(&vr, 1, lane * 2, source_width);
+                let b = vector_read_lane(&vr, 1, lane * 2 + 1, source_width);
+                let expected = if signed {
+                    (sign_extend_width(a, bits) + sign_extend_width(b, bits)) as u64
+                } else {
+                    a + b
+                } & integer_width_mask((result_width * 8) as u32);
+                assert_eq!(
+                    vector_read_lane(&vr, 0, lane, result_width),
+                    expected,
+                    "type4={type4}, vector_bytes={vector_bytes}, lane={lane}"
+                );
+            }
+            if vector_bytes == 16 {
+                assert!(vr[0][16..].iter().all(|byte| *byte == 0));
+            }
+        }
+    }
+}
+
+#[test]
+fn q15_and_i16_dot_examples_use_qmath_opcodes() {
+    let q15_bytes = assemble(include_str!("../examples/programs/q15mulr_sat.kasm")).unwrap();
+    let mut q15_module = Module::parse(&q15_bytes).unwrap();
+    assert_eq!(q15_module.version(), (1, 0));
+    assert_eq!(q15_module.run().unwrap().r0, 1);
+    assert!(
+        disassemble(&q15_bytes)
+            .unwrap()
+            .contains("vq15mulr.sat.i16.v128")
+    );
+
+    let dot_bytes = assemble(include_str!("../examples/programs/i16_dot.kasm")).unwrap();
+    let mut dot_module = Module::parse(&dot_bytes).unwrap();
+    assert_eq!(dot_module.run().unwrap().r0, 1);
+    assert!(
+        disassemble(&dot_bytes)
+            .unwrap()
+            .contains("vdot2.i16.s.v128")
+    );
+}
+
+#[test]
+fn qmath_v256_matches_v128_lane_semantics() {
+    let bytes = assemble(include_str!("../examples/programs/qmath_conformance.kasm")).unwrap();
+    let mut module = Module::parse(&bytes).unwrap();
+    assert_eq!(module.run().unwrap().r0, 1);
 }
 
 #[test]
@@ -2622,9 +2767,9 @@ fn atomics_are_synchronized_across_host_threads() {
 }
 
 #[test]
-fn atomics_are_always_enabled_without_a_capability() {
+fn atomics_are_available_in_v1_modules() {
     let bytes = module_with_code(&[(0x37 << 24) | 4, 0x0A00_0000]);
-    assert_eq!(Module::parse(&bytes).unwrap().required_capabilities(), 0);
+    assert_eq!(Module::parse(&bytes).unwrap().version(), (1, 0));
 }
 
 #[test]
@@ -2787,40 +2932,67 @@ fn rejects_overlapping_sections() {
 }
 
 #[test]
-fn rejects_required_capabilities_the_interpreter_does_not_support() {
-    let mut bytes = module_with_code(&[0x0A00_0000]);
-    bytes[8..16].copy_from_slice(&(1u64 << 5).to_le_bytes());
-    assert!(
-        Module::parse(&bytes)
-            .unwrap_err()
-            .0
-            .contains("requires unsupported capabilities")
-    );
-}
-
-#[test]
-fn only_ai_type_and_ai_ml_capability_bits_are_supported() {
-    for bit in 0..64 {
-        if matches!(bit, 6 | 10) {
-            continue;
-        }
-        let mut bytes = module_with_code(&[0x0A00_0000]);
-        bytes[8..16].copy_from_slice(&(1u64 << bit).to_le_bytes());
+fn rejects_non_v1_modules_and_nonzero_reserved_header_bytes() {
+    let original = module_with_code(&[0x0A00_0000]);
+    for version_minor in [1u16, 2] {
+        let mut bytes = original.clone();
+        bytes[6..8].copy_from_slice(&version_minor.to_le_bytes());
         assert!(
             Module::parse(&bytes)
                 .unwrap_err()
                 .0
-                .contains("requires unsupported capabilities"),
-            "capability bit {bit} must be reserved"
+                .contains("only KBC version 1.0 is supported")
         );
     }
 
-    assert!(assemble(".cap CAP_ATOMICS\n").is_err());
+    for offset in [8, 16, 40] {
+        let mut bytes = original.clone();
+        bytes[offset] = 1;
+        assert!(
+            Module::parse(&bytes)
+                .unwrap_err()
+                .0
+                .contains("reserved header bytes must be zero")
+        );
+    }
+
+    assert!(assemble(".cap obsolete\n").is_err());
 }
 
-fn build_cap_module(
-    version_minor: u16,
-    required_caps: u64,
+#[test]
+fn vector_extensions_are_v1_core_instructions() {
+    let source = "\
+.sig main_sig () -> (u64)
+.entry main
+.func main main_sig
+  vextmul.lo.i16.v128 vr0, vr1, vr2
+  ret
+.end
+";
+    let bytes = assemble(source).unwrap();
+    assert_eq!(Module::parse(&bytes).unwrap().version(), (1, 0));
+    let disassembled = disassemble(&bytes).unwrap();
+    assert!(disassembled.contains("vextmul.lo.i16.v128"));
+    assert_eq!(assemble(&disassembled).unwrap(), bytes);
+
+    let qmath_source = "\
+.sig main_sig () -> (u64)
+.entry main
+.func main main_sig
+  vq15mulr.sat.i16.v128 vr0, vr1, vr2
+  vdot2.i16.s.v128 vr3, vr1, vr2
+  ret
+.end
+";
+    let qmath_bytes = assemble(qmath_source).unwrap();
+    assert_eq!(Module::parse(&qmath_bytes).unwrap().version(), (1, 0));
+    let qmath_disassembly = disassemble(&qmath_bytes).unwrap();
+    assert!(qmath_disassembly.contains("vq15mulr.sat.i16.v128"));
+    assert!(qmath_disassembly.contains("vdot2.i16.s.v128"));
+    assert_eq!(assemble(&qmath_disassembly).unwrap(), qmath_bytes);
+}
+
+fn build_module_with_sections(
     sections: &[(u32, &[u8], usize)],
     bss_size: usize,
     tbss_size: usize,
@@ -2849,8 +3021,7 @@ fn build_cap_module(
     let mut bytes = vec![0; file_size];
     bytes[0..4].copy_from_slice(b"KBC\0");
     bytes[4..6].copy_from_slice(&1u16.to_le_bytes());
-    bytes[6..8].copy_from_slice(&version_minor.to_le_bytes());
-    bytes[8..16].copy_from_slice(&required_caps.to_le_bytes());
+    bytes[6..8].copy_from_slice(&0u16.to_le_bytes());
     bytes[24..28].copy_from_slice(&(entries.len() as u32).to_le_bytes());
     bytes[28..32].copy_from_slice(&0u32.to_le_bytes());
     bytes[32..36].copy_from_slice(&(file_size as u32).to_le_bytes());
@@ -2896,9 +3067,7 @@ fn executes_tls_per_thread_with_relocations_and_tbss() {
         code_bytes.extend_from_slice(&word.to_le_bytes());
     }
 
-    let bytes = build_cap_module(
-        0,
-        0,
+    let bytes = build_module_with_sections(
         &[
             (1, &rodata, 32),
             (4, &reloc, 4),
@@ -2946,9 +3115,7 @@ fn validates_tls_verifier_rules() {
         code_bytes.extend_from_slice(&word.to_le_bytes());
     }
 
-    let no_cap = build_cap_module(
-        0,
-        0,
+    let module_bytes = build_module_with_sections(
         &[
             (5, &sigs, 4),
             (8, &funcs, 8),
@@ -2958,10 +3125,9 @@ fn validates_tls_verifier_rules() {
         0,
         tbss_size,
     );
-    let module = Module::parse(&no_cap).unwrap();
+    let module = Module::parse(&module_bytes).unwrap();
     assert_eq!(module.tls_len(), tdata.len() + tbss_size);
-    assert_eq!(module.required_capabilities(), 0);
-    let disassembly = disassemble(&no_cap).unwrap();
+    let disassembly = disassemble(&module_bytes).unwrap();
     assert!(!disassembly.contains(".cap "));
 
     let oob_code: [u32; 2] = [(0x74 << 24) | 8, 0x0A00_0000];
@@ -2969,9 +3135,7 @@ fn validates_tls_verifier_rules() {
     for word in oob_code {
         oob_code_bytes.extend_from_slice(&word.to_le_bytes());
     }
-    let oob = build_cap_module(
-        0,
-        0,
+    let oob = build_module_with_sections(
         &[(5, &sigs, 4), (8, &funcs, 8), (9, &oob_code_bytes, 4)],
         0,
         8,
@@ -2983,9 +3147,7 @@ fn validates_tls_verifier_rules() {
     for word in sp_code {
         sp_code_bytes.extend_from_slice(&word.to_le_bytes());
     }
-    let sp_bad = build_cap_module(
-        0,
-        0,
+    let sp_bad = build_module_with_sections(
         &[(5, &sigs, 4), (8, &funcs, 8), (9, &sp_code_bytes, 4)],
         0,
         8,
@@ -3084,9 +3246,7 @@ fn executes_eh_unwind_catch_ref_rethrow_tail_call_and_ffi_throw() {
         &[[0, 0, 8], [1, 0, 5], [3, u32::MAX, 12], [2, u32::MAX, 2]],
     );
 
-    let bytes = build_cap_module(
-        0,
-        0,
+    let bytes = build_module_with_sections(
         &[
             (5, &sigs, 4),
             (6, &imports, 4),
@@ -3108,7 +3268,6 @@ fn executes_eh_unwind_catch_ref_rethrow_tail_call_and_ffi_throw() {
     });
 
     let mut module = Module::parse(&bytes).unwrap();
-    assert_eq!(module.required_capabilities(), 0);
     assert_eq!(module.tag_count(), 2);
     assert_eq!(module.eh_region_count(), 4);
     assert_eq!(module.run_with_host(&mut host).unwrap().r0, 120);
@@ -3126,9 +3285,7 @@ fn traps_are_not_catchable_and_eh_verifier_rejects_malformed_tables() {
         code_bytes.extend_from_slice(&w.to_le_bytes());
     }
     let eh = encode_eh_section(&[[0, 0, 1, u32::MAX, 0, 1]], &[[2, u32::MAX, 1]]);
-    let bytes = build_cap_module(
-        0,
-        0,
+    let bytes = build_module_with_sections(
         &[
             (5, &sigs, 4),
             (8, &funcs, 8),
@@ -3145,9 +3302,7 @@ fn traps_are_not_catchable_and_eh_verifier_rejects_malformed_tables() {
     let ret_code = [0x0A00_0000u32];
     let mut ret_funcs = [0u8; FUNCTION_RECORD_SIZE];
     ret_funcs[4..8].copy_from_slice(&1u32.to_le_bytes());
-    let bad_extern = build_cap_module(
-        0,
-        0,
+    let bad_extern = build_module_with_sections(
         &[
             (5, &bad_extern_sigs, 4),
             (8, &ret_funcs, 8),
@@ -3174,9 +3329,7 @@ fn traps_are_not_catchable_and_eh_verifier_rejects_malformed_tables() {
         &[[0, 0, 2, u32::MAX, 0, 1], [0, 1, 3, u32::MAX, 0, 1]],
         &[[2, u32::MAX, 3]],
     );
-    let overlap = build_cap_module(
-        0,
-        0,
+    let overlap = build_module_with_sections(
         &[
             (5, &sigs, 4),
             (8, &nop3_funcs, 8),
@@ -3192,9 +3345,7 @@ fn traps_are_not_catchable_and_eh_verifier_rejects_malformed_tables() {
         &[[0, 0, 2, u32::MAX, 0, 2]],
         &[[2, u32::MAX, 3], [2, u32::MAX, 3]],
     );
-    let bad_order = build_cap_module(
-        0,
-        0,
+    let bad_order = build_module_with_sections(
         &[
             (5, &sigs, 4),
             (8, &nop3_funcs, 8),
@@ -3212,9 +3363,7 @@ fn traps_are_not_catchable_and_eh_verifier_rejects_malformed_tables() {
     );
 
     let bad_target_eh = encode_eh_section(&[[0, 0, 3, u32::MAX, 0, 1]], &[[2, u32::MAX, 1]]);
-    let bad_target = build_cap_module(
-        0,
-        0,
+    let bad_target = build_module_with_sections(
         &[
             (5, &sigs, 4),
             (8, &nop3_funcs, 8),
@@ -3373,8 +3522,7 @@ fn executes_vdot4_signed_unsigned_mixed_and_saturating_modes() {
         (0x12 << 24) | (5 << 12),
         0x0A00_0000,
     ];
-    let mut bytes = module_with_memory(&code, &rodata, &[], 0);
-    bytes[8..16].copy_from_slice(&CAP_AI_ML.to_le_bytes());
+    let bytes = module_with_memory(&code, &rodata, &[], 0);
     let mut module = Module::parse(&bytes).unwrap();
     let expected = u64::from((i32::MAX - 10).wrapping_add(65_536) as u32)
         .wrapping_add(u64::from(i32::MAX as u32))
@@ -3390,26 +3538,18 @@ fn validates_vdot4_verifier_rules() {
         (0x6E << 24) | (1 << 20) | (2 << 16) | (3 << 12) | (4 << 8),
         0x0A00_0000,
     ];
-    assert!(
-        Module::parse(&module_with_code(&dot4))
-            .unwrap_err()
-            .0
-            .contains("requires CAP_AI_ML")
-    );
+    assert!(Module::parse(&module_with_code(&dot4)).is_ok());
 
     // Mode 3 is illegal:
-    let mut bad_mode = module_with_code(&[(0x6E << 24) | 3, 0x0A00_0000]);
-    bad_mode[8..16].copy_from_slice(&CAP_AI_ML.to_le_bytes());
+    let bad_mode = module_with_code(&[(0x6E << 24) | 3, 0x0A00_0000]);
     assert!(Module::parse(&bad_mode).is_err());
 
     // High reserved flags bits [7:3] non-zero:
-    let mut bad_flags = module_with_code(&[(0x6E << 24) | 8, 0x0A00_0000]);
-    bad_flags[8..16].copy_from_slice(&CAP_AI_ML.to_le_bytes());
+    let bad_flags = module_with_code(&[(0x6E << 24) | 8, 0x0A00_0000]);
     assert!(Module::parse(&bad_flags).is_err());
 
     // Reserved vr14 in rc:
-    let mut bad_rc = module_with_code(&[(0x6E << 24) | (14 << 8), 0x0A00_0000]);
-    bad_rc[8..16].copy_from_slice(&CAP_AI_ML.to_le_bytes());
+    let bad_rc = module_with_code(&[(0x6E << 24) | (14 << 8), 0x0A00_0000]);
     assert!(Module::parse(&bad_rc).is_err());
 }
 
@@ -3532,25 +3672,13 @@ fn executes_f16_and_bf16_widen_and_narrow_with_ieee_rne() {
         (0x12 << 24) | (1 << 16) | (2 << 12),
         0x0A00_0000,
     ];
-    let mut bytes = module_with_memory(&code, &rodata, &[], 0);
-    bytes[8..16].copy_from_slice(&CAP_AI_TYPES.to_le_bytes());
+    let bytes = module_with_memory(&code, &rodata, &[], 0);
     let mut module = Module::parse(&bytes).unwrap();
     let expected = u64::from(10.0f32.to_bits()).wrapping_add(u64::from(1.5f32.to_bits()));
     assert_eq!(module.run().unwrap().r0, expected);
 
-    // Verifier rejects f16/bf16 widen and f32 narrow without CAP_AI_TYPES:
-    assert!(
-        Module::parse(&module_with_code(&[widen_f16_hi, 0x0A00_0000]))
-            .unwrap_err()
-            .0
-            .contains("requires CAP_AI_TYPES")
-    );
-    assert!(
-        Module::parse(&module_with_code(&[narrow_f16, 0x0A00_0000]))
-            .unwrap_err()
-            .0
-            .contains("requires CAP_AI_TYPES")
-    );
+    assert!(Module::parse(&module_with_code(&[widen_f16_hi, 0x0A00_0000])).is_ok());
+    assert!(Module::parse(&module_with_code(&[narrow_f16, 0x0A00_0000])).is_ok());
 }
 
 #[test]
@@ -3587,8 +3715,7 @@ fn executes_end_to_end_int8_q8_block_dot_product_with_f16_scale() {
         extract_f32_0,
         0x0A00_0000,
     ];
-    let mut bytes = module_with_memory(&code, &rodata, &[], 0);
-    bytes[8..16].copy_from_slice(&(CAP_AI_ML | CAP_AI_TYPES).to_le_bytes());
+    let bytes = module_with_memory(&code, &rodata, &[], 0);
     let mut module = Module::parse(&bytes).unwrap();
     assert_eq!(module.run().unwrap().r0, u64::from((-96.0f32).to_bits()));
 }
@@ -3615,7 +3742,6 @@ fn assembles_and_roundtrips_kasm_programs() {
         "#;
     let bin1 = assemble(factorial_src).unwrap();
     let mut module = Module::parse(&bin1).unwrap();
-    assert_eq!(module.required_capabilities(), 0);
     assert_eq!(module.run().unwrap().r0, 720);
 
     let dis = disassemble(&bin1).unwrap();
@@ -3624,9 +3750,8 @@ fn assembles_and_roundtrips_kasm_programs() {
     assert_eq!(bin1, bin2);
     assert_eq!(Module::parse(&bin2).unwrap().run().unwrap().r0, 720);
 
-    // Full v1.0 feature assembly + roundtrip with the two remaining optional capabilities.
+    // Full v1.0 feature assembly + roundtrip.
     let full_src = r#"
-            .cap CAP_AI_TYPES CAP_AI_ML
             .sig entry_sig () -> (u64)
             .sig tag_sig (u64) -> ()
             .entry main
