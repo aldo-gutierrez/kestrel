@@ -11,7 +11,7 @@ Run the complete Rust, verifier, assembler, interpreter, and integration test
 suite from the repository root:
 
 ```powershell
-cargo fmt --check
+cargo fmt --all --check
 cargo test
 ```
 
@@ -32,19 +32,20 @@ target\debug\rle_codec_rs.exe
 
 ## C and cross-language parity
 
-Run the compiler-backed parity check from the repository root:
+Run the compiler-backed parity checks from the repository root:
 
-```powershell
-.\tests\run-cross-language-parity.ps1
+```sh
+cargo run -p xtask -- parity
 ```
 
-The script requires Rust/Cargo and a C11-capable MinGW GCC. It detects GCC on
-`PATH` or in the CLion installation described in `README.md`; pass
-`-GccPath <path-to-gcc.exe>` to select another compiler. It builds and compares
-the C and Rust references, KBC assembler/interpreter outputs, and AVX2 AOT C
+The Rust xtask requires Rust/Cargo and a C11-capable GCC or Clang, selected from
+`CC`, `PATH`, or `--cc <compiler-path>`. It compares the C and Rust references,
+KBC assembler/interpreter outputs, and (on AVX2-capable x86-64) compiled AOT C
 outputs. It also compiles the TLS/EH AOT regression and exercises the
-host-import KBC module through the Rust test suite. Generated binaries and C
-files are written under ignored `target\cross-language-parity`.
+host-import KBC module through its Rust integration test. Unless the host is
+x86-64 with AVX2, FMA, and F16C, it still checks AOT C generation and reports
+the compile/run checks as skipped. Generated binaries and C files are written
+under ignored `target\cross-language-parity`.
 
 For a one-off C or AOT build, set `$gcc` to the compiler path found using
 `README.md`, then use:

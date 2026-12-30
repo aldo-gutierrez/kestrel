@@ -147,15 +147,8 @@ fn main() -> ExitCode {
             let caps = module.required_capabilities();
             println!("version: {major}.{minor}");
             let cap_names: Vec<&str> = [
-                (kestrel::CAP_ATOMICS, "CAP_ATOMICS"),
-                (kestrel::CAP_FMA_STRICT, "CAP_FMA_STRICT"),
                 (kestrel::CAP_AI_TYPES, "CAP_AI_TYPES"),
-                (kestrel::CAP_TLS, "CAP_TLS"),
-                (kestrel::CAP_EH, "CAP_EH"),
-                (kestrel::CAP_VGATHER, "CAP_VGATHER"),
                 (kestrel::CAP_AI_ML, "CAP_AI_ML"),
-                (kestrel::CAP_GPR_TYPES, "CAP_GPR_TYPES"),
-                (kestrel::CAP_V128, "CAP_V128"),
             ]
             .into_iter()
             .filter_map(|(bit, name)| (caps & bit != 0).then_some(name))

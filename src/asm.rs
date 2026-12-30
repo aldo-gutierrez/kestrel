@@ -1,9 +1,6 @@
 use std::collections::HashMap;
 
-use crate::{
-    CAP_AI_ML, CAP_AI_TYPES, CAP_ATOMICS, CAP_EH, CAP_FMA_STRICT, CAP_GPR_TYPES, CAP_TLS, CAP_V128,
-    CAP_VGATHER, KbcError, Module,
-};
+use crate::{CAP_AI_ML, CAP_AI_TYPES, KbcError, Module};
 
 const HEADER_SIZE: usize = 64;
 const DIRECTORY_ENTRY_SIZE: usize = 16;
@@ -754,15 +751,8 @@ fn parse_data_item(
 
 fn parse_capability(token: &str, line_no: usize) -> Result<u64, KbcError> {
     match token {
-        "CAP_ATOMICS" => Ok(CAP_ATOMICS),
-        "CAP_FMA_STRICT" => Ok(CAP_FMA_STRICT),
         "CAP_AI_TYPES" => Ok(CAP_AI_TYPES),
-        "CAP_TLS" => Ok(CAP_TLS),
-        "CAP_EH" => Ok(CAP_EH),
-        "CAP_VGATHER" => Ok(CAP_VGATHER),
         "CAP_AI_ML" => Ok(CAP_AI_ML),
-        "CAP_GPR_TYPES" => Ok(CAP_GPR_TYPES),
-        "CAP_V128" => Ok(CAP_V128),
         _ => parse_u64(token, line_no),
     }
 }

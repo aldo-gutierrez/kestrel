@@ -2,7 +2,7 @@
 
 The mappings below assume 64-bit x86-64-v1 with SSE and SSE2, XMM0-XMM15, FXSAVE/FXRSTOR, and the existing OS-managed 128-bit XMM state. SSE2 does not provide AVX, AVX2, SSSE3, SSE3, SSE4.1, SSE4.2, POPCNT, FMA, BMI, or AVX-512. Optional SSE3/SSSE3/SSE4a features must be queried and used if available.
 
-SSE2 represents a V256 operation as two 128-bit XMM halves; a `CAP_V128`
+SSE2 represents a V256 operation as two 128-bit XMM halves; a V128
 alias uses the low XMM half and clears the upper result half. Integer vector
 operations frequently require scalar lane loops or wider-width emulation. The
 baseline has no variable blend, byte shuffle, packed min/max for every integer
@@ -131,11 +131,11 @@ load/store instruction.
 | `tls.addr` | Thread-local model-specific TLS load | 1-4 | 2-12 | ELF/Mach-O/PE-specific lowering. |
 | `alu.ovf` | `add/sub/mul` + `seto`/`setc` | 2-5 | 2-15 | Overflow flag maps to GPR `rc`; `rd != rc`. |
 | `trap.cond` | `cmp` + `jcc` + `ud2` cold stub | 2-3 | 1-3 | Trap code remains imm12. |
-| `eh.throw` | Side-table unwinder or pending-exception slot | 2-8 | 5-30 | `CAP_EH`; no native exception instruction. |
+| `eh.throw` | Side-table unwinder or pending-exception slot | 2-8 | 5-30 | Always-enabled KBC exception handling; no native exception instruction. |
 | `eh.throw.ref` | Side-table unwind plus opaque `exnref` check | 2-8 | 5-30 | Null reference traps and is not catchable. |
 | `eh.drop` | Host/runtime reference release | 1-4 | 2-12 | Null handle is a no-op. |
 | `pause` | `pause` | 1 | 1-3 | Spin-loop hint only. |
-| `vgather` (`0x6D`, `CAP_VGATHER`) | Extract indices + scalar `mov` + repack 2×XMM | 16-36 | 16-108 | SSE2 has no hardware gather; lower via scalar lane loop while keeping inactive lanes fault-safe. |
+| `vgather` (`0x6D`) | Extract indices + scalar `mov` + repack 2×XMM | 16-36 | 16-108 | SSE2 has no hardware gather; lower via scalar lane loop while keeping inactive lanes fault-safe. |
 | `vdot4` (`0x6E`, `CAP_AI_ML`) | Split XMM unpack/sign-extend + `pmaddwd` + `paddd` | 18-36 | 18-108 | Exact 32-bit accumulation across both 128-bit halves. |
 | `vpopcnt` / `pext` / `pdep` / `crc32c` | Portable scalar or split-XMM software lowering | — | — | Allocated core opcodes; a backend without specialized lowerings must retain exact portable semantics. |
 | `0x7E-0x7F` | Illegal | 0 | 0 | Remaining reserved core opcode slots must be rejected. |

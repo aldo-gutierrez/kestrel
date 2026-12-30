@@ -6,8 +6,7 @@ fn module_with_code(code: &[u32]) -> Vec<u8> {
 
 fn run_gpr_type_program(body: &str, registers: GuestRegisters) -> Result<GuestRegisters, KbcError> {
     let source = format!(
-        ".cap CAP_GPR_TYPES\n\
-         .sig main_sig () -> (u64)\n\
+        ".sig main_sig () -> (u64)\n\
          .entry main\n\
          .func main main_sig\n\
          {body}\n\
@@ -284,7 +283,6 @@ fn executes_unaligned_vector_load_and_store() {
 #[test]
 fn v128_loads_stores_and_round_trips_with_zeroed_upper_halves() {
     let source = r#"
-        .cap CAP_V128
         .sig main_sig () -> (u64)
         .entry main
         .data
@@ -319,7 +317,6 @@ fn v128_loads_stores_and_round_trips_with_zeroed_upper_halves() {
 #[test]
 fn v128_masked_load_skips_inactive_lanes_and_aligned_access_requires_16_bytes() {
     let masked_source = r#"
-        .cap CAP_V128
         .sig main_sig () -> (u64)
         .entry main
         .data
@@ -345,7 +342,6 @@ fn v128_masked_load_skips_inactive_lanes_and_aligned_access_requires_16_bytes() 
     assert!(result.vector[1][16..].iter().all(|byte| *byte == 0));
 
     let misaligned_source = r#"
-        .cap CAP_V128
         .sig main_sig () -> (u64)
         .entry main
         .data
@@ -383,7 +379,6 @@ fn v128_masked_load_skips_inactive_lanes_and_aligned_access_requires_16_bytes() 
 #[test]
 fn v128_arithmetic_reduction_and_permute_use_only_low_128_bits() {
     let source = r#"
-        .cap CAP_V128
         .sig main_sig () -> (u64)
         .entry main
         .func main main_sig
@@ -421,7 +416,6 @@ fn v128_arithmetic_reduction_and_permute_use_only_low_128_bits() {
 #[test]
 fn v128_masks_shifts_shuffles_and_conversions_use_low_lanes() {
     let source = r#"
-        .cap CAP_V128
         .sig main_sig () -> (u64)
         .entry main
         .func main main_sig
@@ -493,7 +487,6 @@ fn v128_masks_shifts_shuffles_and_conversions_use_low_lanes() {
 #[test]
 fn v128_fma_sqrt_sign_average_and_byte_shuffle_clear_upper_halves() {
     let source = r#"
-        .cap CAP_V128
         .sig main_sig () -> (u64)
         .entry main
         .func main main_sig
@@ -574,7 +567,7 @@ fn v128_fma_sqrt_sign_average_and_byte_shuffle_clear_upper_halves() {
 #[test]
 fn v128_masked_gather_aliasing_and_dot4_use_four_active_result_lanes() {
     let source = r#"
-        .cap CAP_V128 CAP_VGATHER CAP_AI_ML
+        .cap CAP_AI_ML
         .sig main_sig () -> (u64)
         .entry main
         .data
@@ -616,7 +609,6 @@ fn v128_masked_gather_aliasing_and_dot4_use_four_active_result_lanes() {
 #[test]
 fn v128_call_arguments_returns_and_exception_payloads_zero_upper_halves() {
     let call_source = r#"
-        .cap CAP_V128
         .sig main_sig () -> (u64)
         .sig vector_sig (v128) -> (v128)
         .entry main
@@ -640,7 +632,6 @@ fn v128_call_arguments_returns_and_exception_payloads_zero_upper_halves() {
     assert!(result.vector[0][16..].iter().all(|byte| *byte == 0));
 
     let exception_source = r#"
-        .cap CAP_V128 CAP_EH
         .sig main_sig () -> (u64)
         .sig payload_sig (v128) -> ()
         .tag payload payload_sig local
@@ -663,9 +654,8 @@ fn v128_call_arguments_returns_and_exception_payloads_zero_upper_halves() {
 }
 
 #[test]
-fn v128_capability_and_signature_rules_are_enforced() {
+fn v128_aliases_and_signatures_are_always_enabled() {
     let source = r#"
-        .cap CAP_V128
         .sig main_sig () -> (u64)
         .entry main
         .func main main_sig
@@ -673,34 +663,18 @@ fn v128_capability_and_signature_rules_are_enforced() {
           ret
         .end
     "#;
-    let mut binary = assemble(source).unwrap();
-    binary[8..16].copy_from_slice(&0u64.to_le_bytes());
-    assert!(
-        Module::parse(&binary)
-            .unwrap_err()
-            .0
-            .contains("V128 instruction requires CAP_V128")
-    );
+    assert!(Module::parse(&assemble(source).unwrap()).is_ok());
 
     let signature_source = r#"
-        .cap CAP_V128
         .sig main_sig () -> (v128)
         .entry main
         .func main main_sig
           ret
         .end
     "#;
-    let mut binary = assemble(signature_source).unwrap();
-    binary[8..16].copy_from_slice(&0u64.to_le_bytes());
-    assert!(
-        Module::parse(&binary)
-            .unwrap_err()
-            .0
-            .contains("signature type v128 (0x15) requires CAP_V128")
-    );
+    assert!(Module::parse(&assemble(signature_source).unwrap()).is_ok());
 
     let extern_vector = r#"
-        .cap CAP_V128
         .sig callback extern_c (v128) -> ()
         .entry none
         .func callback callback extern_c
@@ -715,7 +689,6 @@ fn v128_capability_and_signature_rules_are_enforced() {
     );
 
     let tail_with_stack_vector_args = r#"
-        .cap CAP_V128
         .sig main_sig () -> ()
         .sig target_sig (v128, v128, v128, v128, v128, v128, v128, v128, v128) -> ()
         .entry main
@@ -734,7 +707,6 @@ fn v128_capability_and_signature_rules_are_enforced() {
     );
 
     let invalid_v128_lane = r#"
-        .cap CAP_V128
         .sig main_sig () -> (u64)
         .entry main
         .func main main_sig
@@ -1540,8 +1512,7 @@ fn rejects_nonzero_unused_fields_in_verifier() {
     // vbroadcast with non-zero rb
     assert!(Module::parse(&module_with_code(&[(0x5F << 24) | (1 << 12), 0x0A00_0000])).is_err());
     // atomic.load with non-zero rb
-    let mut atomic_bad = module_with_code(&[(0x33 << 24) | (1 << 12), 0x0A00_0000]);
-    atomic_bad[8..16].copy_from_slice(&CAP_ATOMICS.to_le_bytes());
+    let atomic_bad = module_with_code(&[(0x33 << 24) | (1 << 12), 0x0A00_0000]);
     assert!(Module::parse(&atomic_bad).is_err());
 }
 
@@ -2584,8 +2555,7 @@ fn executes_width_limited_atomics_and_fences() {
         (0x10 << 24) | (5 << 16),
         0x0A00_0000,
     ];
-    let mut bytes = module_with_memory(&program, &[], &5u32.to_le_bytes(), 0);
-    bytes[8..16].copy_from_slice(&CAP_ATOMICS.to_le_bytes());
+    let bytes = module_with_memory(&program, &[], &5u32.to_le_bytes(), 0);
     let mut module = Module::parse(&bytes).unwrap();
     assert_eq!(module.run().unwrap().r0, 12);
     assert_eq!(
@@ -2604,8 +2574,7 @@ fn executes_width_limited_atomics_and_fences() {
         (0x10 << 24) | (3 << 16),
         0x0A00_0000,
     ];
-    let mut bytes = module_with_memory(&failed_cas, &[], &5u32.to_le_bytes(), 0);
-    bytes[8..16].copy_from_slice(&CAP_ATOMICS.to_le_bytes());
+    let bytes = module_with_memory(&failed_cas, &[], &5u32.to_le_bytes(), 0);
     let mut module = Module::parse(&bytes).unwrap();
     assert_eq!(module.run().unwrap().r0, 5);
 }
@@ -2615,7 +2584,7 @@ fn atomics_are_synchronized_across_host_threads() {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     let atomic_add = (0x36 << 24) | (1 << 16) | (2 << 12) | (3 << 3) | (1 << 5) | 4;
-    let mut bytes = module_with_memory(
+    let bytes = module_with_memory(
         &[
             (0x72 << 24) | (1 << 20),
             addi(2, 0, 1),
@@ -2626,7 +2595,6 @@ fn atomics_are_synchronized_across_host_threads() {
         &0u64.to_le_bytes(),
         0,
     );
-    bytes[8..16].copy_from_slice(&CAP_ATOMICS.to_le_bytes());
     let mut module = Module::parse(&bytes).unwrap();
     let address = module.globals.as_ptr() as usize;
     assert_eq!(address % std::mem::align_of::<AtomicU64>(), 0);
@@ -2654,14 +2622,9 @@ fn atomics_are_synchronized_across_host_threads() {
 }
 
 #[test]
-fn requires_atomic_capability_for_atomic_instructions() {
+fn atomics_are_always_enabled_without_a_capability() {
     let bytes = module_with_code(&[(0x37 << 24) | 4, 0x0A00_0000]);
-    assert!(
-        Module::parse(&bytes)
-            .unwrap_err()
-            .0
-            .contains("requires CAP_ATOMICS")
-    );
+    assert_eq!(Module::parse(&bytes).unwrap().required_capabilities(), 0);
 }
 
 #[test]
@@ -2835,6 +2798,26 @@ fn rejects_required_capabilities_the_interpreter_does_not_support() {
     );
 }
 
+#[test]
+fn only_ai_type_and_ai_ml_capability_bits_are_supported() {
+    for bit in 0..64 {
+        if matches!(bit, 6 | 10) {
+            continue;
+        }
+        let mut bytes = module_with_code(&[0x0A00_0000]);
+        bytes[8..16].copy_from_slice(&(1u64 << bit).to_le_bytes());
+        assert!(
+            Module::parse(&bytes)
+                .unwrap_err()
+                .0
+                .contains("requires unsupported capabilities"),
+            "capability bit {bit} must be reserved"
+        );
+    }
+
+    assert!(assemble(".cap CAP_ATOMICS\n").is_err());
+}
+
 fn build_cap_module(
     version_minor: u16,
     required_caps: u64,
@@ -2881,7 +2864,7 @@ fn build_cap_module(
 }
 
 #[test]
-fn executes_cap_tls_per_thread_with_relocations_and_tbss() {
+fn executes_tls_per_thread_with_relocations_and_tbss() {
     let rodata = 100u64.to_le_bytes();
     let mut tdata = [0u8; 16];
     tdata[8..16].copy_from_slice(&10u64.to_le_bytes());
@@ -2915,7 +2898,7 @@ fn executes_cap_tls_per_thread_with_relocations_and_tbss() {
 
     let bytes = build_cap_module(
         0,
-        CAP_TLS,
+        0,
         &[
             (1, &rodata, 32),
             (4, &reloc, 4),
@@ -2951,9 +2934,11 @@ fn executes_cap_tls_per_thread_with_relocations_and_tbss() {
 }
 
 #[test]
-fn validates_cap_tls_verifier_rules() {
+fn validates_tls_verifier_rules() {
     let sigs = [0, 0, 0, 1, 7, 0, 0, 0];
     let code: [u32; 2] = [(0x74 << 24), 0x0A00_0000];
+    let tdata = [0u8; 8];
+    let tbss_size = 8;
     let mut funcs = [0u8; FUNCTION_RECORD_SIZE];
     funcs[4..8].copy_from_slice(&(code.len() as u32).to_le_bytes());
     let mut code_bytes = Vec::new();
@@ -2964,11 +2949,20 @@ fn validates_cap_tls_verifier_rules() {
     let no_cap = build_cap_module(
         0,
         0,
-        &[(5, &sigs, 4), (8, &funcs, 8), (9, &code_bytes, 4)],
+        &[
+            (5, &sigs, 4),
+            (8, &funcs, 8),
+            (9, &code_bytes, 4),
+            (12, &tdata, 32),
+        ],
         0,
-        8,
+        tbss_size,
     );
-    assert!(Module::parse(&no_cap).unwrap_err().0.contains("CAP_TLS"));
+    let module = Module::parse(&no_cap).unwrap();
+    assert_eq!(module.tls_len(), tdata.len() + tbss_size);
+    assert_eq!(module.required_capabilities(), 0);
+    let disassembly = disassemble(&no_cap).unwrap();
+    assert!(!disassembly.contains(".cap "));
 
     let oob_code: [u32; 2] = [(0x74 << 24) | 8, 0x0A00_0000];
     let mut oob_code_bytes = Vec::new();
@@ -2977,7 +2971,7 @@ fn validates_cap_tls_verifier_rules() {
     }
     let oob = build_cap_module(
         0,
-        CAP_TLS,
+        0,
         &[(5, &sigs, 4), (8, &funcs, 8), (9, &oob_code_bytes, 4)],
         0,
         8,
@@ -2991,7 +2985,7 @@ fn validates_cap_tls_verifier_rules() {
     }
     let sp_bad = build_cap_module(
         0,
-        CAP_TLS,
+        0,
         &[(5, &sigs, 4), (8, &funcs, 8), (9, &sp_code_bytes, 4)],
         0,
         8,
@@ -3019,7 +3013,7 @@ fn encode_eh_section(regions: &[[u32; 6]], clauses: &[[u32; 3]]) -> Vec<u8> {
 }
 
 #[test]
-fn executes_cap_eh_unwind_catch_ref_rethrow_tail_call_and_ffi_throw() {
+fn executes_eh_unwind_catch_ref_rethrow_tail_call_and_ffi_throw() {
     let sigs = [
         0, 0, 0, 1, 7, 0, 0, 0, // sig 0: () -> u64
         0, 0, 1, 0, 7, 0, 0, 0, // sig 1: (u64) -> ()
@@ -3092,7 +3086,7 @@ fn executes_cap_eh_unwind_catch_ref_rethrow_tail_call_and_ffi_throw() {
 
     let bytes = build_cap_module(
         0,
-        CAP_EH,
+        0,
         &[
             (5, &sigs, 4),
             (6, &imports, 4),
@@ -3114,6 +3108,7 @@ fn executes_cap_eh_unwind_catch_ref_rethrow_tail_call_and_ffi_throw() {
     });
 
     let mut module = Module::parse(&bytes).unwrap();
+    assert_eq!(module.required_capabilities(), 0);
     assert_eq!(module.tag_count(), 2);
     assert_eq!(module.eh_region_count(), 4);
     assert_eq!(module.run_with_host(&mut host).unwrap().r0, 120);
@@ -3133,7 +3128,7 @@ fn traps_are_not_catchable_and_eh_verifier_rejects_malformed_tables() {
     let eh = encode_eh_section(&[[0, 0, 1, u32::MAX, 0, 1]], &[[2, u32::MAX, 1]]);
     let bytes = build_cap_module(
         0,
-        CAP_EH,
+        0,
         &[
             (5, &sigs, 4),
             (8, &funcs, 8),
@@ -3152,7 +3147,7 @@ fn traps_are_not_catchable_and_eh_verifier_rejects_malformed_tables() {
     ret_funcs[4..8].copy_from_slice(&1u32.to_le_bytes());
     let bad_extern = build_cap_module(
         0,
-        CAP_EH,
+        0,
         &[
             (5, &bad_extern_sigs, 4),
             (8, &ret_funcs, 8),
@@ -3181,7 +3176,7 @@ fn traps_are_not_catchable_and_eh_verifier_rejects_malformed_tables() {
     );
     let overlap = build_cap_module(
         0,
-        CAP_EH,
+        0,
         &[
             (5, &sigs, 4),
             (8, &nop3_funcs, 8),
@@ -3199,7 +3194,7 @@ fn traps_are_not_catchable_and_eh_verifier_rejects_malformed_tables() {
     );
     let bad_order = build_cap_module(
         0,
-        CAP_EH,
+        0,
         &[
             (5, &sigs, 4),
             (8, &nop3_funcs, 8),
@@ -3219,7 +3214,7 @@ fn traps_are_not_catchable_and_eh_verifier_rejects_malformed_tables() {
     let bad_target_eh = encode_eh_section(&[[0, 0, 3, u32::MAX, 0, 1]], &[[2, u32::MAX, 1]]);
     let bad_target = build_cap_module(
         0,
-        CAP_EH,
+        0,
         &[
             (5, &sigs, 4),
             (8, &nop3_funcs, 8),
@@ -3286,8 +3281,7 @@ fn executes_vgather_signed_unsigned_and_masked() {
         (0x12 << 24) | (4 << 16) | (5 << 12), // r0 = 180 + 400 = 580
         0x0A00_0000,
     ];
-    let mut bytes = module_with_memory(&code, &rodata, &data, 0);
-    bytes[8..16].copy_from_slice(&CAP_VGATHER.to_le_bytes());
+    let bytes = module_with_memory(&code, &rodata, &data, 0);
     let mut module = Module::parse(&bytes).unwrap();
     assert_eq!(module.run().unwrap().r0, 580);
 
@@ -3298,8 +3292,7 @@ fn executes_vgather_signed_unsigned_and_masked() {
         (0x6D << 24) | (1 << 20) | (1 << 16) | (1 << 12) | (4 << 8) | 0x02,
         0x0A00_0000,
     ];
-    let mut oob_bytes = module_with_memory(&unmasked_oob, &rodata, &data, 0);
-    oob_bytes[8..16].copy_from_slice(&CAP_VGATHER.to_le_bytes());
+    let oob_bytes = module_with_memory(&unmasked_oob, &rodata, &data, 0);
     assert!(
         Module::parse(&oob_bytes)
             .unwrap()
@@ -3311,33 +3304,25 @@ fn executes_vgather_signed_unsigned_and_masked() {
 }
 
 #[test]
-fn validates_vgather_verifier_rules() {
-    // Missing CAP_VGATHER:
+fn vgather_is_always_enabled_and_encodings_are_validated() {
     let gather = [
         (0x6D << 24) | (1 << 20) | (1 << 16) | (2 << 12) | (4 << 8),
         0x0A00_0000,
     ];
-    assert!(
-        Module::parse(&module_with_code(&gather))
-            .unwrap_err()
-            .0
-            .contains("requires CAP_VGATHER")
-    );
+    assert!(Module::parse(&module_with_code(&gather)).is_ok());
 
     // Invalid type4 (i16 = 2 not allowed):
-    let mut bad_type = module_with_code(&[
+    let bad_type = module_with_code(&[
         (0x6D << 24) | (1 << 20) | (1 << 16) | (2 << 12) | (2 << 8),
         0x0A00_0000,
     ]);
-    bad_type[8..16].copy_from_slice(&CAP_VGATHER.to_le_bytes());
     assert!(Module::parse(&bad_type).is_err());
 
     // Reserved flags8[7:4] non-zero:
-    let mut bad_flags = module_with_code(&[
+    let bad_flags = module_with_code(&[
         (0x6D << 24) | (1 << 20) | (1 << 16) | (2 << 12) | (4 << 8) | 0x10,
         0x0A00_0000,
     ]);
-    bad_flags[8..16].copy_from_slice(&CAP_VGATHER.to_le_bytes());
     assert!(Module::parse(&bad_flags).is_err());
 }
 
@@ -3631,16 +3616,19 @@ fn assembles_and_roundtrips_kasm_programs() {
             .end
         "#;
     let bin1 = assemble(factorial_src).unwrap();
-    assert_eq!(Module::parse(&bin1).unwrap().run().unwrap().r0, 720);
+    let mut module = Module::parse(&bin1).unwrap();
+    assert_eq!(module.required_capabilities(), 0);
+    assert_eq!(module.run().unwrap().r0, 720);
 
     let dis = disassemble(&bin1).unwrap();
+    assert!(!dis.contains(".cap "));
     let bin2 = assemble(&dis).unwrap();
     assert_eq!(bin1, bin2);
     assert_eq!(Module::parse(&bin2).unwrap().run().unwrap().r0, 720);
 
-    // Full v1.0 feature assembly + roundtrip: CAP_AI_ML, CAP_AI_TYPES, CAP_VGATHER, CAP_TLS, CAP_EH, reloc, br.table
+    // Full v1.0 feature assembly + roundtrip with the two remaining optional capabilities.
     let full_src = r#"
-            .cap CAP_ATOMICS CAP_AI_TYPES CAP_TLS CAP_EH CAP_VGATHER CAP_AI_ML
+            .cap CAP_AI_TYPES CAP_AI_ML
             .sig entry_sig () -> (u64)
             .sig tag_sig (u64) -> ()
             .entry main
@@ -4006,7 +3994,7 @@ fn gpr_f32_operations_use_ieee_values_and_zero_extend_bits() {
 }
 
 #[test]
-fn gpr_type_encodings_require_capability_and_roundtrip_canonically() {
+fn gpr_type_encodings_are_always_enabled_and_roundtrip_canonically() {
     let source = include_str!("../examples/programs/gpr_type_conformance.kasm");
     let binary = assemble(source).unwrap();
     let disassembled = disassemble(&binary).unwrap();
@@ -4026,29 +4014,16 @@ fn gpr_type_encodings_require_capability_and_roundtrip_canonically() {
     assert!(generated.contains("kbc_clz32"));
 
     let typed_without_cap = module_with_code(&[(0x12 << 24) | (4 << 8), 0x0A00_0000]);
-    assert!(
-        Module::parse(&typed_without_cap)
-            .unwrap_err()
-            .0
-            .contains("requires CAP_GPR_TYPES")
-    );
-    let mut invalid_selector = module_with_code(&[(0x12 << 24) | (13 << 8), 0x0A00_0000]);
-    invalid_selector[8..16].copy_from_slice(&CAP_GPR_TYPES.to_le_bytes());
+    assert!(Module::parse(&typed_without_cap).is_ok());
+    let invalid_selector = module_with_code(&[(0x12 << 24) | (13 << 8), 0x0A00_0000]);
     assert!(Module::parse(&invalid_selector).is_err());
 
-    let mut missing_signature_cap = assemble(
-        ".cap CAP_GPR_TYPES\n.sig main_sig () -> (f32.gpr)\n.entry main\n.func main main_sig\nret\n.end\n",
-    )
-    .unwrap();
-    missing_signature_cap[8..16].fill(0);
-    assert!(
-        Module::parse(&missing_signature_cap)
-            .unwrap_err()
-            .0
-            .contains("requires CAP_GPR_TYPES")
-    );
+    let gpr_float_signature =
+        assemble(".sig main_sig () -> (f32.gpr)\n.entry main\n.func main main_sig\nret\n.end\n")
+            .unwrap();
+    assert!(Module::parse(&gpr_float_signature).is_ok());
     let extern_gpr_float = assemble(
-        ".cap CAP_GPR_TYPES\n.sig cb_sig extern_c (f32.gpr) -> ()\n.entry none\n.func cb cb_sig extern_c\nret\n.end\n",
+        ".sig cb_sig extern_c (f32.gpr) -> ()\n.entry none\n.func cb cb_sig extern_c\nret\n.end\n",
     )
     .unwrap_err();
     assert!(
@@ -4061,7 +4036,6 @@ fn gpr_type_encodings_require_capability_and_roundtrip_canonically() {
 #[test]
 fn gpr_f32_signatures_follow_gpr_calling_convention_and_exception_payloads() {
     let direct_source = r#"
-        .cap CAP_GPR_TYPES
         .sig main_sig () -> (u64)
         .sig fp_sig (f32.gpr) -> (f32.gpr)
         .entry main
@@ -4092,7 +4066,6 @@ fn gpr_f32_signatures_follow_gpr_calling_convention_and_exception_payloads() {
     assert_eq!(indirect.run().unwrap().r0, u64::from(2.5f32.to_bits()));
 
     let tail_source = r#"
-        .cap CAP_GPR_TYPES
         .sig result_sig () -> (f32.gpr)
         .entry main
         .rodata
@@ -4119,8 +4092,7 @@ fn gpr_f32_signatures_follow_gpr_calling_convention_and_exception_payloads() {
 
     let stack_args = (0..9).map(|_| "f32.gpr").collect::<Vec<_>>().join(", ");
     let stack_source = format!(
-        ".cap CAP_GPR_TYPES\n\
-         .sig main_sig () -> (u64)\n\
+        ".sig main_sig () -> (u64)\n\
          .sig worker_sig ({stack_args}) -> (u64)\n\
          .entry main\n\
          .func main main_sig frame=32\n\
@@ -4141,8 +4113,7 @@ fn gpr_f32_signatures_follow_gpr_calling_convention_and_exception_payloads() {
 
     let tail_overflow_args = (0..9).map(|_| "f32.gpr").collect::<Vec<_>>().join(", ");
     let invalid_tail = format!(
-        ".cap CAP_GPR_TYPES\n\
-         .sig main_sig () -> (u64)\n\
+        ".sig main_sig () -> (u64)\n\
          .sig worker_sig ({tail_overflow_args}) -> (u64)\n\
          .entry main\n\
          .func main main_sig\n\
@@ -4160,7 +4131,6 @@ fn gpr_f32_signatures_follow_gpr_calling_convention_and_exception_payloads() {
     );
 
     let eh_source = r#"
-        .cap CAP_GPR_TYPES CAP_EH
         .sig main_sig () -> (u64)
         .sig payload_sig (f32.gpr) -> ()
         .tag payload payload_sig local

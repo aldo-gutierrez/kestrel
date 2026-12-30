@@ -2,9 +2,10 @@
 
 The workload specifications are in [`doc/programs`](../../doc/programs/README.md).
 For compiler-backed builds and parity checks across the C, Rust, KBC, and AOT
-implementations, run `.\tests\run-cross-language-parity.ps1` from the
-repository root. Pass `-GccPath` if MinGW GCC is not on `PATH` or in the
-documented CLion location.
+implementations, run `cargo run -p xtask -- parity` from the repository root.
+The runner uses GCC or Clang from `CC` or `PATH`; pass `--cc <compiler-path>`
+to select one explicitly. AOT C is compiled and run only on x86-64 machines
+with AVX2, FMA, and F16C support.
 The RLE codec, PPM image pipeline, quantized MLP, particle simulation, host
 integration workload, and CPU instruction conformance workload have
 implementations:
@@ -39,7 +40,7 @@ implementations:
 - `cpu_instruction_conformance.c` — scalar C reference for the expected
   VDOT4/GATHER reduction result.
 - `cpu_instruction_conformance.rs` — Rust reference for the same result.
-- `v128_width.kasm` — `CAP_V128` smoke fixture covering a V256 input passed
+- `v128_width.kasm` — always-available V128 smoke fixture covering a V256 input passed
   through a V128 fastcall signature, V128 permute/reduction, and upper-half
   normalization, masked gather, dot product, FMA, and conversion; it returns
   `569`.
@@ -125,7 +126,7 @@ contribute to `result=594`. It checks assembly, AOT generation, compilation,
 and execution; it is not exhaustive coverage of every instruction's lane
 types, flags, or edge cases.
 
-The GPR-type fixture separately exercises capability-gated i32 and GPR-held
+The GPR-type fixture separately exercises always-enabled i32 and GPR-held
 f32 instructions and is compiled and compared by the cross-language parity
 script.
 

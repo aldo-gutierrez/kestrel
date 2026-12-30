@@ -1,4 +1,4 @@
-.cap CAP_V128 CAP_VGATHER CAP_AI_ML CAP_FMA_STRICT
+.cap CAP_AI_ML
 .sig main_sig () -> (u64)
 .sig worker_sig (v128, v128) -> (v128)
 .entry main

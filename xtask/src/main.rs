@@ -1,0 +1,496 @@
+use std::env;
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const PROGRAMS: [&str; 5] = [
+    "rle_codec",
+    "ppm_image_pipeline",
+    "quantized_mlp",
+    "particle_simulation",
+    "cpu_instruction_conformance",
+];
+const FULL_OUTPUT_PROGRAMS: [&str; 3] = ["rle_codec", "ppm_image_pipeline", "quantized_mlp"];
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("error: {error}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<(), String> {
+    let (command, compiler) = parse_args()?;
+    if command != "parity" {
+        return Err("usage: cargo run -p xtask -- parity [--cc <compiler>]".into());
+    }
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .ok_or("could not locate repository root")?
+        .to_path_buf();
+    let compiler = select_c_compiler(compiler)?;
+    let build_dir = root.join("target").join("cross-language-parity");
+    fs::create_dir_all(&build_dir)
+        .map_err(|error| format!("creating {}: {error}", build_dir.display()))?;
+
+    println!("Using C compiler: {}", compiler.display());
+    run_inherit(
+        Command::new("cargo")
+            .current_dir(&root)
+            .args(["build", "--bin", "kbc"]),
+        "Building the KBC CLI",
+    )?;
+    let kbc = root
+        .join("target")
+        .join("debug")
+        .join(format!("kbc{}", env::consts::EXE_SUFFIX));
+    let can_run_aot = aot_supported();
+    if can_run_aot {
+        println!("AVX2 AOT compile/run checks enabled.");
+    } else {
+        println!(
+            "AVX2 AOT compile/run checks skipped (host lacks x86-64 AVX2/FMA/F16C); AOT C generation is still checked."
+        );
+    }
+
+    for name in PROGRAMS {
+        check_program(&root, &build_dir, &compiler, &kbc, name, can_run_aot)?;
+    }
+
+    check_fixture(
+        &root,
+        &build_dir,
+        &compiler,
+        &kbc,
+        "gpr_type_conformance",
+        can_run_aot,
+    )?;
+    check_fixture(
+        &root,
+        &build_dir,
+        &compiler,
+        &kbc,
+        "v128_width",
+        can_run_aot,
+    )?;
+    check_fixture(
+        &root,
+        &build_dir,
+        &compiler,
+        &kbc,
+        "aot_tls_eh",
+        can_run_aot,
+    )?;
+    check_host_integration(&root, &build_dir, &compiler, &kbc)?;
+    run_inherit(
+        Command::new("cargo").current_dir(&root).args([
+            "test",
+            "--test",
+            "programs",
+            "host_integration_matches_reference_fingerprint",
+        ]),
+        "Testing the KBC host-import integration",
+    )?;
+
+    println!(
+        "All supported cross-language outputs match. Artifacts: {}",
+        build_dir.display()
+    );
+    Ok(())
+}
+
+fn parse_args() -> Result<(String, Option<OsString>), String> {
+    let mut args = env::args_os().skip(1);
+    let command = args
+        .next()
+        .and_then(|arg| arg.into_string().ok())
+        .ok_or("usage: cargo run -p xtask -- parity [--cc <compiler>]")?;
+    let mut compiler = None;
+    while let Some(arg) = args.next() {
+        if arg == OsStr::new("--cc") {
+            if compiler.is_some() {
+                return Err("--cc may only be specified once".into());
+            }
+            compiler = Some(args.next().ok_or("--cc requires a compiler path")?);
+        } else {
+            return Err(format!("unknown argument: {}", arg.to_string_lossy()));
+        }
+    }
+    Ok((command, compiler))
+}
+
+fn select_c_compiler(explicit: Option<OsString>) -> Result<PathBuf, String> {
+    let candidates = if let Some(path) = explicit {
+        vec![path]
+    } else if let Some(path) = env::var_os("CC") {
+        vec![path]
+    } else {
+        vec!["cc".into(), "clang".into(), "gcc".into()]
+    };
+
+    for candidate in candidates {
+        let mut command = Command::new(&candidate);
+        command.arg("--version");
+        if command.output().is_ok_and(|output| output.status.success()) {
+            return Ok(PathBuf::from(candidate));
+        }
+        if explicit_or_env_compiler_was_set() {
+            return Err(format!(
+                "C compiler {} could not be run; choose one with --cc <compiler> or CC",
+                candidate.to_string_lossy()
+            ));
+        }
+    }
+    Err("a C11 compiler is required; install GCC or Clang, or set CC / pass --cc <compiler>".into())
+}
+
+fn explicit_or_env_compiler_was_set() -> bool {
+    env::args_os().any(|arg| arg == OsStr::new("--cc")) || env::var_os("CC").is_some()
+}
+
+fn aot_supported() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::is_x86_feature_detected!("avx2")
+            && std::is_x86_feature_detected!("fma")
+            && std::is_x86_feature_detected!("f16c")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
+}
+
+fn check_program(
+    root: &Path,
+    build_dir: &Path,
+    compiler: &Path,
+    kbc: &Path,
+    name: &str,
+    can_run_aot: bool,
+) -> Result<(), String> {
+    println!("Building and comparing {name}...");
+    let program_dir = root.join("examples").join("programs");
+    let source_c = program_dir.join(format!("{name}.c"));
+    let source_rs = program_dir.join(format!("{name}.rs"));
+    let source_asm = program_dir.join(format!("{name}.kasm"));
+    let c_exe = executable_path(build_dir, &format!("{name}_c"));
+    let rs_exe = executable_path(build_dir, &format!("{name}_rs"));
+    let kbc_file = build_dir.join(format!("{name}.kbc"));
+    let aot_c = build_dir.join(format!("{name}_aot.c"));
+    let aot_exe = executable_path(build_dir, &format!("{name}_aot"));
+
+    compile_c(compiler, &source_c, &c_exe, false, name)?;
+    compile_rust(&source_rs, &rs_exe, name)?;
+    assemble(kbc, &source_asm, &kbc_file, name)?;
+    generate_aot(kbc, &source_asm, &aot_c, name)?;
+    if can_run_aot {
+        compile_c(compiler, &aot_c, &aot_exe, true, name)?;
+    }
+
+    let c_output = run_capture(
+        &c_exe,
+        &[],
+        &format!("Running {name} C reference"),
+        compiler,
+    )?;
+    let rs_output = run_capture(
+        &rs_exe,
+        &[],
+        &format!("Running {name} Rust reference"),
+        compiler,
+    )?;
+    let kbc_output = run_capture(
+        kbc,
+        &[OsString::from("run"), kbc_file.clone().into_os_string()],
+        &format!("Running {name} in KBC"),
+        compiler,
+    )?;
+    let c_result = result_fingerprint(&c_output, &format!("{name} C"))?;
+    let rs_result = result_fingerprint(&rs_output, &format!("{name} Rust"))?;
+    let kbc_result = kbc_fingerprint(&kbc_output)?;
+
+    if c_result != rs_result || c_result != kbc_result {
+        return Err(format!(
+            "{name} result mismatch: C={c_result} Rust={rs_result} KBC={kbc_result}"
+        ));
+    }
+    if FULL_OUTPUT_PROGRAMS.contains(&name)
+        && normalize_output(&c_output) != normalize_output(&rs_output)
+    {
+        return Err(format!("{name} C and Rust reference output differs"));
+    }
+
+    if can_run_aot {
+        let aot_output = run_capture(&aot_exe, &[], &format!("Running {name} AOT"), compiler)?;
+        let aot_result = result_fingerprint(&aot_output, &format!("{name} AOT"))?;
+        if aot_result != c_result {
+            return Err(format!(
+                "{name} AOT result mismatch: C={c_result} AOT={aot_result}"
+            ));
+        }
+        println!("  matched result={c_result} (C, Rust, KBC, AOT)");
+    } else {
+        println!("  matched result={c_result} (C, Rust, KBC); AOT compile/run skipped");
+    }
+    Ok(())
+}
+
+fn check_fixture(
+    root: &Path,
+    build_dir: &Path,
+    compiler: &Path,
+    kbc: &Path,
+    name: &str,
+    can_run_aot: bool,
+) -> Result<(), String> {
+    println!("Checking {name}...");
+    let source = root
+        .join("examples")
+        .join("programs")
+        .join(format!("{name}.kasm"));
+    let kbc_file = build_dir.join(format!("{name}.kbc"));
+    let aot_c = build_dir.join(format!("{name}_aot.c"));
+    assemble(kbc, &source, &kbc_file, name)?;
+    generate_aot(kbc, &source, &aot_c, name)?;
+    let kbc_output = run_capture(
+        kbc,
+        &[OsString::from("run"), kbc_file.clone().into_os_string()],
+        &format!("Running {name} in KBC"),
+        compiler,
+    )?;
+    let kbc_result = kbc_fingerprint(&kbc_output)?;
+
+    if can_run_aot {
+        let aot_exe = executable_path(build_dir, &format!("{name}_aot"));
+        compile_c(compiler, &aot_c, &aot_exe, true, name)?;
+        let aot_output = run_capture(&aot_exe, &[], &format!("Running {name} AOT"), compiler)?;
+        let aot_result = result_fingerprint(&aot_output, &format!("{name} AOT"))?;
+        if kbc_result != aot_result {
+            return Err(format!(
+                "{name} result mismatch: KBC={kbc_result} AOT={aot_result}"
+            ));
+        }
+        if name == "v128_width" && kbc_result != "0000000000000239" {
+            return Err(format!(
+                "v128_width returned unexpected result {kbc_result}"
+            ));
+        }
+        if name == "aot_tls_eh" && kbc_result != "000000000000002a" {
+            return Err(format!(
+                "aot_tls_eh returned unexpected result {kbc_result}"
+            ));
+        }
+        println!("  matched result={kbc_result} (KBC, AOT)");
+    } else {
+        println!("  KBC result={kbc_result}; AOT compile/run skipped");
+    }
+    Ok(())
+}
+
+fn check_host_integration(
+    root: &Path,
+    build_dir: &Path,
+    compiler: &Path,
+    kbc: &Path,
+) -> Result<(), String> {
+    println!("Building and comparing host-integration references...");
+    let program_dir = root.join("examples").join("programs");
+    let c_source = program_dir.join("host_integration.c");
+    let rs_source = program_dir.join("host_integration.rs");
+    let asm_source = program_dir.join("host_integration.kasm");
+    let c_exe = executable_path(build_dir, "host_integration_c");
+    let rs_exe = executable_path(build_dir, "host_integration_rs");
+    let kbc_file = build_dir.join("host_integration.kbc");
+
+    compile_c(compiler, &c_source, &c_exe, false, "host integration")?;
+    compile_rust(&rs_source, &rs_exe, "host integration")?;
+    assemble(kbc, &asm_source, &kbc_file, "host integration")?;
+    let c_output = run_capture(
+        &c_exe,
+        &[],
+        "Running host integration C reference",
+        compiler,
+    )?;
+    let rs_output = run_capture(
+        &rs_exe,
+        &[],
+        "Running host integration Rust reference",
+        compiler,
+    )?;
+    let c_result = result_fingerprint(&c_output, "Host integration C")?;
+    let rs_result = result_fingerprint(&rs_output, "Host integration Rust")?;
+    if c_result != "5bcc1cfc24d89136" || rs_result != c_result {
+        return Err(format!(
+            "Host integration result mismatch: C={c_result} Rust={rs_result}"
+        ));
+    }
+    if normalize_output(&c_output) != normalize_output(&rs_output) {
+        return Err("Host integration C and Rust reference output differs".into());
+    }
+    println!("  matched host integration result={c_result}");
+    Ok(())
+}
+
+fn compile_c(
+    compiler: &Path,
+    source: &Path,
+    output: &Path,
+    aot: bool,
+    label: &str,
+) -> Result<(), String> {
+    let mut command = Command::new(compiler);
+    command.args(["-std=c11", "-O2", "-Wall", "-Wextra", "-Wpedantic"]);
+    if aot {
+        command.args(["-mavx2", "-mfma", "-mf16c"]);
+    }
+    if source
+        .file_name()
+        .is_some_and(|name| name == "particle_simulation.c")
+        || source
+            .file_name()
+            .is_some_and(|name| name == "particle_simulation_aot.c")
+    {
+        command.arg("-ffp-contract=off");
+    }
+    if label == "host integration" {
+        command.arg("-pthread");
+    }
+    command.arg(source).arg("-lm").arg("-o").arg(output);
+    checked_output(&mut command, &format!("Compiling {label} C")).map(|_| ())
+}
+
+fn compile_rust(source: &Path, output: &Path, label: &str) -> Result<(), String> {
+    checked_output(
+        Command::new("rustc")
+            .args(["--edition=2024", "-O"])
+            .arg(source)
+            .arg("-o")
+            .arg(output),
+        &format!("Compiling {label} Rust"),
+    )
+    .map(|_| ())
+}
+
+fn assemble(kbc: &Path, source: &Path, output: &Path, label: &str) -> Result<(), String> {
+    checked_output(
+        Command::new(kbc)
+            .arg("asm")
+            .arg(source)
+            .arg("-o")
+            .arg(output),
+        &format!("Assembling {label} KBC"),
+    )
+    .map(|_| ())
+}
+
+fn generate_aot(kbc: &Path, source: &Path, output: &Path, label: &str) -> Result<(), String> {
+    checked_output(
+        Command::new(kbc)
+            .arg("aot")
+            .arg(source)
+            .arg("-o")
+            .arg(output),
+        &format!("Generating {label} AOT C"),
+    )
+    .map(|_| ())
+}
+
+fn run_capture(
+    program: &Path,
+    args: &[OsString],
+    label: &str,
+    compiler: &Path,
+) -> Result<String, String> {
+    let mut command = Command::new(program);
+    command.args(args);
+    if let Some(directory) = compiler
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+    {
+        let mut paths =
+            env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect::<Vec<_>>();
+        paths.insert(0, directory.to_path_buf());
+        let path = env::join_paths(paths)
+            .map_err(|error| format!("could not prepare C compiler runtime PATH: {error}"))?;
+        command.env("PATH", path);
+    }
+    let output = checked_output(&mut command, label)?;
+    Ok(String::from_utf8_lossy(&output).into_owned())
+}
+
+fn checked_output(command: &mut Command, label: &str) -> Result<Vec<u8>, String> {
+    let output = command
+        .output()
+        .map_err(|error| format!("{label}: could not start process: {error}"))?;
+    check_output(output, label)
+}
+
+fn check_output(output: Output, label: &str) -> Result<Vec<u8>, String> {
+    if output.status.success() {
+        Ok(output.stdout)
+    } else {
+        Err(format!(
+            "{label} failed with {}:\n{}{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ))
+    }
+}
+
+fn run_inherit(command: &mut Command, label: &str) -> Result<(), String> {
+    let status = command
+        .status()
+        .map_err(|error| format!("{label}: could not start process: {error}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{label} failed with {status}"))
+    }
+}
+
+fn executable_path(directory: &Path, name: &str) -> PathBuf {
+    directory.join(format!("{name}{}", env::consts::EXE_SUFFIX))
+}
+
+fn result_fingerprint(output: &str, label: &str) -> Result<String, String> {
+    for line in output.lines() {
+        if let Some(value) = line.trim().strip_prefix("result=") {
+            let value = value.trim();
+            if (1..=16).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+            {
+                let number = u64::from_str_radix(value, 16)
+                    .map_err(|error| format!("{label} has invalid fingerprint: {error}"))?;
+                return Ok(format!("{number:016x}"));
+            }
+        }
+    }
+    Err(format!(
+        "{label} did not print a result= fingerprint:\n{output}"
+    ))
+}
+
+fn kbc_fingerprint(output: &str) -> Result<String, String> {
+    for line in output.lines() {
+        if let Some((_, value)) = line.trim().split_once('=') {
+            if line.trim().starts_with("r0") {
+                let number = value
+                    .trim()
+                    .parse::<u64>()
+                    .map_err(|error| format!("KBC interpreter printed an invalid r0: {error}"))?;
+                return Ok(format!("{number:016x}"));
+            }
+        }
+    }
+    Err(format!("KBC interpreter did not print r0:\n{output}"))
+}
+
+fn normalize_output(output: &str) -> String {
+    output
+        .replace("\r\n", "\n")
+        .trim_end_matches('\n')
+        .to_owned()
+}

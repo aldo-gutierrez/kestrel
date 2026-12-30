@@ -50,10 +50,10 @@ part of the result.
 
 ## KBC features to exercise
 
-Require `CAP_ATOMICS`, `CAP_TLS`, and `CAP_EH`. Exercise atomic load/store,
-read-modify-write, compare-and-swap, and fence operations; `tls.addr`;
-`call.ffi`; exported callbacks; typed indirect calls and tail calls; and
-tagged exceptions including catch-by-reference, drop, and rethrow. Include a
+Atomic, TLS, and exception-handling features are always enabled. Exercise
+atomic load/store, read-modify-write, compare-and-swap, and fence operations;
+`tls.addr`; `call.ffi`; exported callbacks; typed indirect calls and tail calls;
+and tagged exceptions including catch-by-reference, drop, and rethrow. Include a
 function-pointer table initialized through a relocation. Keep host imports
 deterministic and free of I/O inside the measured workload.
 

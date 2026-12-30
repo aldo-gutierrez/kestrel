@@ -1,5 +1,4 @@
 .checksum crc32c
-.cap CAP_ATOMICS CAP_TLS CAP_EH
 .sig init_sig () -> ()
 .sig worker_sig extern_c (u64) -> (u64)
 .sig summary_sig extern_c (u64, u64, u64, u64) -> (u64)
