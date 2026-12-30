@@ -63,7 +63,7 @@ target\debug\rle_codec_aot.exe
 
 The generated AVX2 executable requires an AVX2-, FMA3-, and F16C-capable x86-64
 processor. For an AVX-only target, use `--cpu avx` and compile with
-`-mavx -mno-avx2 -mno-fma -mno-f16c`.
+the AVX-only flags in `doc\x86\AOT_TARGETS.md`.
 For an SSE4.1-only target, use `--cpu sse4.1` and compile with the flags in
 `doc\x86\AOT_TARGETS.md`.
 For an SSE2-only target, use `--cpu sse2` and compile with the flags in the same

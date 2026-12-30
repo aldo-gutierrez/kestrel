@@ -69,8 +69,10 @@ pub(crate) fn emit_header(output: &mut String, cpu: crate::aot::AotCpu) {
                 r#"#if !defined(__AVX__)
 #error "compile generated C with AVX enabled (for example, -mavx -mno-avx2)"
 #endif
-#if defined(__AVX2__) || defined(__FMA__) || defined(__F16C__)
-#error "the AVX AOT target must be compiled without AVX2, FMA3, or F16C"
+#if defined(__AVX2__) || defined(__FMA__) || defined(__F16C__) \
+        || defined(__POPCNT__) || defined(__LZCNT__) || defined(__SSE4A__) \
+        || defined(__BMI__) || defined(__BMI2__)
+#error "the AVX AOT target must not assume AVX2, POPCNT, LZCNT, SSE4a, BMI, FMA3, or F16C"
 #endif
 
 "#,

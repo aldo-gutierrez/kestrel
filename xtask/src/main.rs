@@ -653,6 +653,11 @@ fn compile_avx_c(compiler: &Path, source: &Path, output: &Path, label: &str) -> 
         "-mno-avx2",
         "-mno-fma",
         "-mno-f16c",
+        "-mno-popcnt",
+        "-mno-lzcnt",
+        "-mno-sse4a",
+        "-mno-bmi",
+        "-mno-bmi2",
     ]);
     if source
         .file_name()

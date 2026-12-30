@@ -158,8 +158,8 @@ cargo run --release -- aot examples\programs\rle_codec.kasm --cpu avx2 -o "$env:
 
 The default `auto` target selects AVX2 when the host supports AVX2, FMA3, and
 F16C, then AVX, then SSE4.1, then SSE2. To target AVX-only processors such as Sandy Bridge
-or Bulldozer, generate with `--cpu avx` and compile using
-`-mavx -mno-avx2 -mno-fma -mno-f16c`. For SSE4.1-only CPUs such as Intel
+or Bulldozer, generate with `--cpu avx` and compile using the AVX flags in
+[doc/x86/AOT_TARGETS.md](doc/x86/AOT_TARGETS.md). For SSE4.1-only CPUs such as Intel
 Penryn, use `--cpu sse4.1` and compile with
 `-msse4.1 -mno-sse4.2 -mno-avx -mno-fma -mno-f16c`. The RLE bytecode has no
 vector instructions, so it does not exercise the vector-op

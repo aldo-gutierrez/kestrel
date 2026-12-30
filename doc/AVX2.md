@@ -192,6 +192,9 @@ The measured column reports the median scalar-to-vector speedup from 15
 alternating paired runs of the same generated workload on the local
 Zen-2-class host. Case-by-case medians, test details, and scalar-only outcomes
 are recorded in [`doc/x86`](x86/README.md).
+These measurements use different kernels and a different scalar baseline than
+the newer cross-target matrix in [AOT_TARGETS.md](x86/AOT_TARGETS.md), so the
+ratios should not be compared directly.
 
 | KBC instruction / case | Measured speedup |
 |---|---:|

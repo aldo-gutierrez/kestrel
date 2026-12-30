@@ -218,7 +218,7 @@ fn cli_generates_avx_targeted_aot_c() {
     let generated = fs::read_to_string(&c_path).unwrap();
     let _ = fs::remove_file(c_path);
     assert!(generated.contains("compile generated C with AVX enabled"));
-    assert!(generated.contains("the AVX AOT target must be compiled without AVX2"));
+    assert!(generated.contains("the AVX AOT target must not assume AVX2"));
     assert!(generated.contains("#define _mm256_add_epi8"));
 }
 
