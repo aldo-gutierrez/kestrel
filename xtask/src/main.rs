@@ -11,7 +11,7 @@ const PROGRAMS: [&str; 5] = [
     "particle_simulation",
     "cpu_instruction_conformance",
 ];
-const AOT_TARGET_PROGRAMS: [&str; 13] = [
+const AOT_TARGET_PROGRAMS: [&str; 14] = [
     "aot_tls_eh",
     "cpu_instruction_conformance",
     "extmul_conformance",
@@ -25,6 +25,7 @@ const AOT_TARGET_PROGRAMS: [&str; 13] = [
     "quantized_mlp",
     "rle_codec",
     "v128_width",
+    "vector_roundeven",
 ];
 const FULL_OUTPUT_PROGRAMS: [&str; 3] = ["rle_codec", "ppm_image_pipeline", "quantized_mlp"];
 
@@ -123,6 +124,59 @@ fn check_sse2_targets(
             }
             println!("  matched SSE2 result={kbc_result} (KBC, SSE2 AOT)");
         }
+    }
+    Ok(())
+}
+
+fn check_arm64_targets(
+    root: &Path,
+    build_dir: &Path,
+    compiler: &Path,
+    kbc: &Path,
+) -> Result<(), String> {
+    let can_run = cfg!(all(target_arch = "aarch64", target_os = "macos"));
+    for name in AOT_TARGET_PROGRAMS {
+        let source = root
+            .join("examples")
+            .join("programs")
+            .join(format!("{name}.kasm"));
+        let aot_c = build_dir.join(format!("{name}_arm64.c"));
+        generate_aot(kbc, &source, &aot_c, name, "arm64")?;
+        if !can_run {
+            continue;
+        }
+        let aot_exe = executable_path(build_dir, &format!("{name}_arm64"));
+        checked_output(
+            Command::new(compiler)
+                .args(["-std=c11", "-O2", "-ffp-contract=off"])
+                .arg(&aot_c)
+                .arg("-lm")
+                .arg("-o")
+                .arg(&aot_exe),
+            &format!("Compiling {name} ARM64 AOT C"),
+        )?;
+        let kbc_file = build_dir.join(format!("{name}_arm64.kbc"));
+        assemble(kbc, &source, &kbc_file, name)?;
+        let interpreted = run_capture(
+            kbc,
+            &[OsString::from("run"), kbc_file.into_os_string()],
+            &format!("Running {name} in KBC for ARM64 parity"),
+            compiler,
+        )?;
+        let native = run_capture(
+            &aot_exe,
+            &[],
+            &format!("Running {name} ARM64 AOT"),
+            compiler,
+        )?;
+        let expected = kbc_fingerprint(&interpreted)?;
+        let actual = result_fingerprint(&native, &format!("{name} ARM64 AOT"))?;
+        if expected != actual {
+            return Err(format!(
+                "{name} ARM64 result mismatch: KBC={expected} ARM64={actual}"
+            ));
+        }
+        println!("  matched ARM64 result={expected} (KBC, ARM64 AOT)");
     }
     Ok(())
 }
@@ -307,6 +361,7 @@ fn run() -> Result<(), String> {
     check_sse2_targets(&root, &build_dir, &compiler, &kbc)?;
     check_sse41_targets(&root, &build_dir, &compiler, &kbc)?;
     check_avx_targets(&root, &build_dir, &compiler, &kbc)?;
+    check_arm64_targets(&root, &build_dir, &compiler, &kbc)?;
     check_host_integration(&root, &build_dir, &compiler, &kbc)?;
     run_inherit(
         Command::new("cargo").current_dir(&root).args([

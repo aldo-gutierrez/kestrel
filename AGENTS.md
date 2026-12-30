@@ -45,8 +45,8 @@ SSE2 target with SSE3 and newer extensions disabled, the SSE4.1 target without
 SSE4.2 or newer extensions, the AVX target without AVX2/FMA3/F16C, and the AVX2
 target with its required extensions. Each target's parity corpus runs when
 supported by the host, with optional dispatch disabled for SSE2/SSE4.1
-fallback checks. On non-x86-64 hosts it checks AOT C generation and skips
-native compilation. It also exercises the host-import KBC module through its
+fallback checks. On macOS ARM64 it compiles and runs the ARM64 corpus and checks
+x86 C generation without compiling it. It also exercises the host-import KBC module through its
 Rust integration test. Generated binaries and C files are written under
 ignored `target\cross-language-parity`.
 

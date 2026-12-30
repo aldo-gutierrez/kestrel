@@ -11,6 +11,7 @@ pub enum AotCpu {
     Sse41,
     Avx,
     Avx2,
+    Arm64,
 }
 
 impl AotCpu {
@@ -33,7 +34,15 @@ impl AotCpu {
                     }
                     return std::is_x86_feature_detected!("sse2").then_some(Self::Sse2);
                 }
-                #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+                #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+                {
+                    Some(Self::Arm64)
+                }
+                #[cfg(not(any(
+                    target_arch = "x86",
+                    target_arch = "x86_64",
+                    all(target_arch = "aarch64", target_os = "macos")
+                )))]
                 {
                     Some(Self::Avx2)
                 }
@@ -48,6 +57,7 @@ impl AotCpu {
             Some(Self::Sse41) => "SSE4.1",
             Some(Self::Avx) => "AVX",
             Some(Self::Avx2) => "AVX2",
+            Some(Self::Arm64) => "ARM64",
             Some(Self::Auto) | None => "unsupported",
         }
     }

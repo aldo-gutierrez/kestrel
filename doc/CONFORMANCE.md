@@ -33,12 +33,12 @@ The suite currently checks:
 For compiler-backed cross-language checks, run `cargo run -p xtask -- parity`
 from the repository root. It requires a C11 compiler and builds the C/Rust
 references, KBC interpreter workloads, and generated SSE2, SSE4.1, AVX-only,
-and AVX2 AOT C before comparing their result fingerprints. SSE2 output is
+AVX2, and macOS ARM64 AOT C before comparing their result fingerprints. SSE2 output is
 compiled without SSE3 or later extensions; SSE4.1 output is compiled without
 SSE4.2 or later extensions; AVX output is compiled without AVX2/FMA3/F16C.
 Optional dispatch is disabled during SSE2/SSE4.1 checks to exercise baseline
-fallbacks. Each target runs when supported by the host. On non-x86-64 hosts the
-runner still checks AOT generation and skips native compilation. The TLS/EH
+fallbacks. Each target runs when supported by the host; other targets are checked
+for C generation only. The TLS/EH
 AOT regression is included, and the host-import KBC workload is exercised
 through the Rust test harness.
 

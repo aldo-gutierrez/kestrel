@@ -5,6 +5,8 @@
 #include <stdio.h>
 #ifdef _WIN32
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <pthread.h>
 #else
 #include <threads.h>
 #endif
@@ -63,6 +65,8 @@ static bool handle_tagged_error(SharedState *shared, const TaggedError *error) {
 
 #ifdef _WIN32
 static DWORD WINAPI run_worker(LPVOID opaque) {
+#elif defined(__APPLE__)
+static void *run_worker(void *opaque) {
 #else
 static int run_worker(void *opaque) {
 #endif
@@ -75,7 +79,11 @@ static int run_worker(void *opaque) {
         TaggedError error;
         if (make_tagged_error(args->worker_id, job, &error)) {
             if (!handle_tagged_error(shared, &error)) {
+#ifdef __APPLE__
+                return (void *)(uintptr_t)1;
+#else
                 return -1;
+#endif
             }
             continue;
         }
@@ -98,7 +106,11 @@ static int run_worker(void *opaque) {
 
     atomic_thread_fence(memory_order_seq_cst);
     args->tls_sum = worker_tls_sum;
+#ifdef __APPLE__
+    return NULL;
+#else
     return 0;
+#endif
 }
 
 static void hash_u64(uint64_t *hash, uint64_t value) {
@@ -118,6 +130,8 @@ int main(void) {
 
 #ifdef _WIN32
     HANDLE threads[WORKER_COUNT];
+#elif defined(__APPLE__)
+    pthread_t threads[WORKER_COUNT];
 #else
     thrd_t threads[WORKER_COUNT];
 #endif
@@ -127,6 +141,8 @@ int main(void) {
 #ifdef _WIN32
         threads[worker] = CreateThread(NULL, 0, run_worker, &args[worker], 0, NULL);
         if (threads[worker] == NULL) {
+#elif defined(__APPLE__)
+        if (pthread_create(&threads[worker], NULL, run_worker, &args[worker]) != 0) {
 #else
         if (thrd_create(&threads[worker], run_worker, &args[worker]) != thrd_success) {
 #endif
@@ -146,6 +162,14 @@ int main(void) {
             return 1;
         }
         CloseHandle(threads[worker]);
+    }
+#elif defined(__APPLE__)
+    for (unsigned worker = 0; worker < WORKER_COUNT; ++worker) {
+        void *result;
+        if (pthread_join(threads[worker], &result) != 0 || result != NULL) {
+            fputs("worker thread failed\n", stderr);
+            return 1;
+        }
     }
 #else
     for (unsigned worker = 0; worker < WORKER_COUNT; ++worker) {

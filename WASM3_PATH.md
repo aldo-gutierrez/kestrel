@@ -12,7 +12,7 @@ source compiler -> WebAssembly Core 3.0 module
 
 The Wasm-to-KBC path should consume standard Wasm bytecode; it does not require
 a C source compiler. KBC already has an assembler, verifier, Rust reference
-interpreter, and an experimental x86-64 AVX2 AOT-to-C backend. There is not yet
+interpreter, and experimental x86-64 and macOS ARM64 AOT-to-C targets. There is not yet
 a Wasm binary reader/validator, Wasm-to-KBC translator, or KBC JIT. The current
 AOT-to-C workflow is separate and does require a native C compiler.
 
@@ -53,7 +53,7 @@ implementation of a KBC opcode.
 | Trapping and saturating float-to-int conversions | **Mixed: Supported HW/SW plus Supported SW** | KBC `cvt.f2i.sat`/`vcvt.f2i.sat` cover saturating conversions when widths match. For Wasm trapping `trunc`, emit NaN/range checks and a KBC trap before conversion; exact boundary checks are required. |
 | Structured control flow, locals, globals, direct calls | **Supported SW** | Convert Wasm stack values/locals to KBC registers and spills; lower `block`/`loop`/`if` to a control-flow graph and KBC branches. The translator and validator are still TODO. |
 | Scalar and contiguous vector memory operations | **Supported HW/SW**, with runtime mapping needed | KBC has checked memory access instructions, vector loads/stores, globals, stack, and TLS. Wasm linear-memory offsets, bounds traps, alignment rules, initialization, and memory indices need explicit translation/runtime state. |
-| Fixed strict V128 SIMD | **Supported HW/SW** for implemented opcode families | KBC V128 forms operate on the low half of `vr` and zero the upper half. The reference interpreter currently evaluates vector lanes with Rust scalar loops; the x86-64 AOT backend lowers supported operations to AVX2. Native ARM64/RVV backends are not implemented. |
+| Fixed strict V128 SIMD | **Supported HW/SW** for implemented opcode families | KBC V128 forms operate on the low half of `vr` and zero the upper half. The interpreter uses scalar loops; AOT targets include x86-64 and macOS ARM64. RISC-V AOT is not implemented. |
 | Widening multiply (`extmul` low/high, signed/unsigned) | **Supported HW/SW** | KBC `vextmul` covers i8→i16, i16→i32, and i32→i64, for both signednesses and halves. |
 | Q15 rounded saturating multiply, signed i16 pairwise dot, and pairwise extended add | **Supported HW/SW** | KBC includes `vq15mulr.sat.i16`, `vdot2.i16.s`, and `vextadd.pair`. AVX2 AOT uses `VPMULHRSW` plus the required saturation fixup, `VPMADDWD`, and `VPMADDUBSW`/`VPMADDWD` sequences. |
 | SIMD saturating add/subtract, lane loads/stores, and other absent lane forms | **Supported SW** for lowerable operations; otherwise **TODO** | Some can be built from KBC compares, widening/narrowing, selects, and memory instructions. Each lowering must preserve lane order, saturation, inactive-lane fault behavior, and Wasm traps. There is not yet a complete per-op SIMD translation inventory. |

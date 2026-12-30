@@ -90,7 +90,7 @@ These features are independent runtime dispatch inputs, not reasons to select SS
 
 **Tradeoff:** Broad ARM64 availability comes with split-vector overhead for cross-half shuffles, reductions, and some lane operations. Platform ABI differences also need to be handled at `extern c` boundaries.
 
-**Plan:** Implement and validate NEON as the baseline ARM64 backend, including split-vector and masked-tail cases. Add SVE/SVE2 only as optional host-detected acceleration, without changing module flags or result semantics.
+**Status:** The macOS ARM64 AOT-to-C target uses baseline NEON primitives and shared software lane helpers. Masked tails use checked scalar accesses. SVE/SVE2 and other ARM64 operating systems are not currently supported.
 
 ## RISC-V
 

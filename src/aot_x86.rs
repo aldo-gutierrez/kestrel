@@ -4,6 +4,13 @@ use crate::KbcError;
 use crate::aot::{sign_extend, unsupported, vector_width};
 
 pub(crate) fn emit_header(output: &mut String, cpu: crate::aot::AotCpu) {
+    if cpu == crate::aot::AotCpu::Arm64 {
+        output.push_str(include_str!("aot_arm64.h"));
+        crate::aot_x86_avx::emit_compatibility_layer(output);
+        crate::aot_x86_sse41::emit_compatibility_layer(output);
+        crate::aot_x86_sse2::emit_compatibility_layer(output);
+        return;
+    }
     output.push_str(
         r#"#include <immintrin.h>
 #if defined(__GNUC__) || defined(__clang__)
@@ -80,7 +87,7 @@ pub(crate) fn emit_header(output: &mut String, cpu: crate::aot::AotCpu) {
 "#,
             );
         }
-        crate::aot::AotCpu::Auto => unreachable!(),
+        crate::aot::AotCpu::Auto | crate::aot::AotCpu::Arm64 => unreachable!(),
     }
 }
 

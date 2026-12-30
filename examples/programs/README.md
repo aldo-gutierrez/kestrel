@@ -4,8 +4,8 @@ The workload specifications are in [`doc/programs`](../../doc/programs/README.md
 For compiler-backed builds and parity checks across the C, Rust, KBC, and AOT
 implementations, run `cargo run -p xtask -- parity` from the repository root.
 The runner uses GCC or Clang from `CC` or `PATH`; pass `--cc <compiler-path>`
-to select one explicitly. AOT C is compiled and run only on x86-64 machines
-with AVX2, FMA, and F16C support.
+to select one explicitly. AOT C is compiled and run for supported x86-64
+targets and for macOS ARM64; other targets are checked for generation only.
 The RLE codec, PPM image pipeline, quantized MLP, particle simulation, host
 integration workload, and CPU instruction conformance workload have
 implementations:
@@ -32,7 +32,7 @@ implementations:
   exported worker and summary functions, atomics, per-thread TLS, and tagged
   exception handling.
 - `host_integration.c` — C11 atomics/thread reference (uses `CreateThread` on
-  Windows and C11 threads on other platforms).
+  Windows, pthreads on macOS, and C11 threads on other platforms).
 - `host_integration.rs` — Rust thread-local, atomic, and tagged-error reference.
 - `cpu_instruction_conformance.kasm` — a no-purpose instruction smoke
   program spanning scalar integer/FP and vector opcode families, with a
@@ -63,6 +63,8 @@ implementations:
 - `aot_tls_eh.kasm` — AOT regression fixture for TLS memory access, nested
   exception catches, `exnref` rethrow, and drop; the parity script compiles and
   runs its generated C.
+- `vector_roundeven.kasm` — AOT regression for preserving negative zero when
+  rounding vector lanes to nearest, ties to even.
 
 From the repository root, run the KBC and Rust versions with:
 

@@ -1,9 +1,9 @@
 # kestrel
 Kestrel VM
 
-Kestrel is an experimental project for a portable, low-level CPU bytecode format called Kestrel Bytecode (KBC). KBC is designed as a deterministic, fixed-width binary target. This repository currently provides KBC v1.0 and its complete implemented instruction set, a Rust reference interpreter, an assembler and disassembler, a verifier, and an x86-64 SSE2/SSE4.1/AVX/AVX2 AOT-to-C backend.
+Kestrel is an experimental project for a portable, low-level CPU bytecode format called Kestrel Bytecode (KBC). KBC is designed as a deterministic, fixed-width binary target. This repository currently provides KBC v1.0 and its complete implemented instruction set, a Rust reference interpreter, an assembler and disassembler, a verifier, and x86-64 SSE2/SSE4.1/AVX/AVX2 and macOS ARM64 AOT-to-C targets.
 
-The fixed-width instructions and linear-pass verification are intended to make KBC straightforward to implement. This repository does not yet include a JIT or C, C++, or Rust source-to-KBC compiler frontend. The C and Rust programs in `examples/programs` are standalone reference workloads, not compiler frontends. Native AOT generation currently targets SSE2, SSE4.1, AVX, or AVX2 through generated C; ARM64 and RISC-V native backends are not implemented.
+The fixed-width instructions and linear-pass verification are intended to make KBC straightforward to implement. This repository does not yet include a JIT or C, C++, or Rust source-to-KBC compiler frontend. The C and Rust programs in `examples/programs` are standalone reference workloads, not compiler frontends. The AOT backend generates C for x86-64 and macOS ARM64; RISC-V and other ARM64 platforms are not implemented.
 
 The project roadmap includes exploring support for running .NET CLR, Java Virtual Machine bytecode, Python, PHP, WebAssembly, and other bytecode formats on top of KBC, as well as future bytecode-to-bytecode translation. These are planned directions, not capabilities provided by the current implementation.
 
@@ -67,8 +67,7 @@ for `extern c` signatures; vector-by-value `extern c` signatures (`v128` and
 `v256`) remain rejected; raw dynamic `*const c_void` OS C ABI trampolines are
 deferred to the JIT/AOT backend, and v2.0 (`0xFE`/`0xFF`) extensions are not
 implemented. i32 and GPR-f32 semantics are architecture
-portable, but native ARM64 and RISC-V backends are not implemented in this
-repository. The reference interpreter limits global and
+portable. The reference interpreter limits global and
 TLS memory to 256 MiB each, each guest stack to 1 MiB, call depth to 1024, and
 execution to 10 million instructions.
 
@@ -100,20 +99,24 @@ cargo run -- run target/debug/rle_codec.kbc
 
 These Rust commands do not require a system C compiler. A native C compiler
 (such as GCC or Clang) is only needed to compile standalone C examples or
-generated AOT C. The current AOT backend emits x86-64 SSE2, SSE4.1, AVX, or AVX2
-code and cannot
-produce native Apple Silicon binaries; the bytecode interpreter remains
-available on Apple Silicon.
+generated AOT C. On Apple Silicon macOS, generate and compile native output with:
+
+```sh
+cargo run -- aot examples/programs/rle_codec.kasm --cpu arm64 -o target/rle_arm64.c
+cc -std=c11 -O2 -ffp-contract=off target/rle_arm64.c -lm -o target/rle_arm64
+target/rle_arm64
+```
 
 The pull-request workflow runs formatting, the full Rust test suite, and
 cross-language parity checks on Linux x86-64 and macOS ARM64. The parity command
-uses GCC or Clang from `PATH`, `CC`, or `--cc`; it still checks AOT C generation
-on ARM64 but skips compiling/running the x86-64 output.
+uses GCC or Clang from `PATH`, `CC`, or `--cc`; it compiles and runs the ARM64
+corpus on Apple Silicon and checks x86-64 C generation without compiling it there.
 
 The CLI includes a full KBC v1.0 assembler (`kbc asm`), disassembler
 (`kbc disasm`), verifier (`kbc verify`), inspector (`kbc info`), interpreter
-runner (`kbc run`), and an SSE2/SSE4.1/AVX/AVX2 AOT-to-C backend (`kbc aot`).
-Its CPU target defaults to `auto`; use `--cpu sse2` for SSE2-baseline CPUs,
+runner (`kbc run`), and an AOT-to-C backend (`kbc aot`).
+Its CPU target defaults to `auto` (ARM64 on Apple Silicon); use `--cpu arm64`
+for macOS ARM64, `--cpu sse2` for SSE2-baseline CPUs,
 `--cpu sse4.1` for SSE4.1-only CPUs, or `--cpu avx` for AVX-only CPUs.
 The executable is native Rust code. The AOT backend emits direct C control
 flow, scalar operations, vector lowerings for V128 and V256 aliases, and supported
@@ -122,7 +125,7 @@ unsupported instructions are reported during generation. See
 [SSE2.md](doc/SSE2.md), [SSE4.1.md](doc/SSE4.1.md), and [AVX2.md](doc/AVX2.md) for target-specific
 lowering coverage.
 See [doc/x86/AOT_TARGETS.md](doc/x86/AOT_TARGETS.md) for target selection and
-compiler flags.
+compiler flags, and [ARM64.md](doc/ARM64.md) for the macOS ARM64 target.
 
 ## Building C examples with CLion MinGW (Windows)
 

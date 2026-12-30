@@ -179,9 +179,10 @@ static inline double kbc_sse41_round_even(double value) {
     if (!isfinite(value) || value == 0.0) return value;
     const double lower = floor(value);
     const double fraction = value - lower;
-    if (fraction < 0.5) return lower;
-    if (fraction > 0.5) return lower + 1.0;
-    return fmod(fabs(lower), 2.0) == 0.0 ? lower : lower + 1.0;
+    const double rounded = fraction < 0.5 ? lower
+        : fraction > 0.5 ? lower + 1.0
+        : fmod(fabs(lower), 2.0) == 0.0 ? lower : lower + 1.0;
+    return rounded == 0.0 ? copysign(0.0, value) : rounded;
 }
 
 static inline double kbc_sse41_round(double value, int mode) {

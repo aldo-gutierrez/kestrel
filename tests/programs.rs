@@ -8,6 +8,16 @@ extern "C" fn host_transform(worker_id: u64, job_index: u64) -> u64 {
 }
 
 #[test]
+fn vector_roundeven_preserves_negative_zero() {
+    let bytes =
+        kestrel::assemble(include_str!("../examples/programs/vector_roundeven.kasm")).unwrap();
+    assert_eq!(
+        Module::parse(&bytes).unwrap().run().unwrap().r0,
+        0x1_0000_0000
+    );
+}
+
+#[test]
 fn rle_kasm_matches_reference_fingerprint() {
     let source = include_str!("../examples/programs/rle_codec.kasm");
     let bytes = kestrel::assemble(source).unwrap();
@@ -319,7 +329,7 @@ fn aot_lowers_i64_minmax_and_abs_with_avx2() {
 
     assert_eq!(module.run().unwrap().r0, (-123i64) as u64);
     let module = kestrel::Module::parse(&bytes).unwrap();
-    let generated = kestrel::aot::generate_c(&module).unwrap();
+    let generated = kestrel::aot::generate_c_for(&module, kestrel::aot::AotCpu::Avx2).unwrap();
     assert_eq!(generated.matches("_mm256_cmpgt_epi64").count(), 5);
     assert!(generated.contains("_mm256_xor_si256"));
     assert!(generated.contains("_mm256_sub_epi64"));

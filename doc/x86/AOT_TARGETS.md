@@ -11,7 +11,8 @@ provide directly.
 Select a target with `kbc aot <input.kasm> --cpu <auto|sse2|sse4.1|avx|avx2>`.
 The default is `auto`: on x86 it selects AVX2 when the generator CPU reports
 AVX2, FMA3, and F16C, otherwise AVX when available, then SSE4.1, then SSE2. On
-non-x86 hosts it retains AVX2 as the cross-generation default. AVX does not
+macOS ARM64 it selects ARM64; on other non-x86 hosts it retains AVX2 as the
+cross-generation default. AVX does not
 imply AVX2, FMA3, or F16C.
 
 Compile SSE2-targeted output with GCC or Clang using:

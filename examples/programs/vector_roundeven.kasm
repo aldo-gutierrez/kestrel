@@ -1,0 +1,15 @@
+.sig main_sig () -> (u64)
+.entry main
+.rodata
+  .align 32
+values:
+  .f32 -0.25, -0.5, 0.25, 0.5, -0.25, -0.5, 0.25, 0.5
+.end
+.func main main_sig
+  vload.const vr1, values
+  vfround.roundeven.f32 vr2, vr1
+  vextract.f32 r0, vr2[0]
+  vextract.f32 r1, vr2[1]
+  add r0, r0, r1
+  ret
+.end

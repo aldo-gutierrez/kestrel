@@ -289,3 +289,36 @@ fn cli_generates_sse2_targeted_aot_c() {
     assert!(generated.contains("the SSE2 AOT target must not assume extensions beyond SSE2"));
     assert!(generated.contains("#define _mm_mullo_epi32"));
 }
+
+#[test]
+fn cli_generates_arm64_targeted_aot_c() {
+    let id = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
+    let asm_path =
+        std::env::temp_dir().join(format!("kestrel-cli-{}-{id}.kasm", std::process::id()));
+    let c_path = asm_path.with_extension("c");
+    fs::write(
+        &asm_path,
+        ".sig main_sig () -> (u64)\n.entry main\n.func main main_sig\n  addi r0, r0, 42\n  ret\n.end\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_kbc"))
+        .arg("aot")
+        .arg(&asm_path)
+        .args(["--cpu", "arm64", "-o"])
+        .arg(&c_path)
+        .output()
+        .unwrap();
+    let _ = fs::remove_file(asm_path);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("generated ARM64 C"));
+    let generated = fs::read_to_string(&c_path).unwrap();
+    let _ = fs::remove_file(c_path);
+    assert!(generated.contains("#include <arm_neon.h>"));
+    assert!(!generated.contains("#include <immintrin.h>"));
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    assert_eq!(kestrel::aot::AotCpu::Auto.name(), "ARM64");
+}
