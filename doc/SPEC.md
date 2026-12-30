@@ -6,13 +6,13 @@ This document is the self-contained, authoritative reference specification for *
 
 ### 1.1 Primary Targets
 
-- **x86-64:** Baseline AVX2 + FMA3 recommended for optimal v1.0 execution; older AVX1 and SSE2 tiers supported via documented fallbacks (see Sections 5.2, 5.3, and 7.4).
+- **x86-64:** AVX2 + FMA3 recommended for optimal v1.0 execution; AVX, SSE4.1, and SSE2 AOT output are also supported (see Sections 5.2, 5.3, and 7.4).
     
 - **ARM64 (AArch64):** Baseline NEON (V256 operations on each `vr` use a pair of 128-bit NEON registers; V128 operations use one). SVE/SVE2 compatible in backend lowering.
     
 - **RISC-V:** RV64GC with RVV 1.0 and `VLEN >= 128` bits. KBC vector registers are always 256 bits; operations select 128 or 256 logical bits. Use `LMUL=1` for V128 and `LMUL=2` (or two 128-bit groups) for V256 at `VLEN=128`; `VLEN=256` with `LMUL=1` is the preferred V256 mapping. Wider VLEN implementations must preserve each selected logical width.
 
-The bytecode semantics are portable across these architectures. In this repository, the reference interpreter and x86-64 AVX2 AOT-to-C backend are implemented; native ARM64 and RISC-V backends are not currently implemented or tested.
+The bytecode semantics are portable across these architectures. In this repository, the reference interpreter and x86-64 SSE2/SSE4.1/AVX/AVX2 AOT-to-C backends are implemented; native ARM64 and RISC-V backends are not currently implemented or tested.
     
 
 ### 1.2 Architectural Comparison & Positioning

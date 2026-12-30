@@ -1,9 +1,9 @@
 # kestrel
 Kestrel VM
 
-Kestrel is an experimental project for a portable, low-level CPU bytecode format called Kestrel Bytecode (KBC). KBC is designed as a deterministic, fixed-width binary target. This repository currently provides KBC v1.0 and its complete implemented instruction set, a Rust reference interpreter, an assembler and disassembler, a verifier, and an x86-64 AVX2 AOT-to-C backend.
+Kestrel is an experimental project for a portable, low-level CPU bytecode format called Kestrel Bytecode (KBC). KBC is designed as a deterministic, fixed-width binary target. This repository currently provides KBC v1.0 and its complete implemented instruction set, a Rust reference interpreter, an assembler and disassembler, a verifier, and an x86-64 SSE2/SSE4.1/AVX/AVX2 AOT-to-C backend.
 
-The fixed-width instructions and linear-pass verification are intended to make KBC straightforward to implement. This repository does not yet include a JIT or C, C++, or Rust source-to-KBC compiler frontend. The C and Rust programs in `examples/programs` are standalone reference workloads, not compiler frontends. Native AOT generation currently targets AVX2 through generated C; ARM64 and RISC-V native backends are not implemented.
+The fixed-width instructions and linear-pass verification are intended to make KBC straightforward to implement. This repository does not yet include a JIT or C, C++, or Rust source-to-KBC compiler frontend. The C and Rust programs in `examples/programs` are standalone reference workloads, not compiler frontends. Native AOT generation currently targets SSE2, SSE4.1, AVX, or AVX2 through generated C; ARM64 and RISC-V native backends are not implemented.
 
 The project roadmap includes exploring support for running .NET CLR, Java Virtual Machine bytecode, Python, PHP, WebAssembly, and other bytecode formats on top of KBC, as well as future bytecode-to-bytecode translation. These are planned directions, not capabilities provided by the current implementation.
 
@@ -100,24 +100,29 @@ cargo run -- run target/debug/rle_codec.kbc
 
 These Rust commands do not require a system C compiler. A native C compiler
 (such as GCC or Clang) is only needed to compile standalone C examples or
-generated AOT C. The current AOT backend emits x86-64 AVX2 code and cannot
+generated AOT C. The current AOT backend emits x86-64 SSE2, SSE4.1, AVX, or AVX2
+code and cannot
 produce native Apple Silicon binaries; the bytecode interpreter remains
 available on Apple Silicon.
 
 The pull-request workflow runs formatting, the full Rust test suite, and
 cross-language parity checks on Linux x86-64 and macOS ARM64. The parity command
 uses GCC or Clang from `PATH`, `CC`, or `--cc`; it still checks AOT C generation
-on ARM64 but skips compiling/running the x86-64 AVX2 output. AOT execution is
-enabled only on x86-64 hosts with AVX2, FMA, and F16C.
+on ARM64 but skips compiling/running the x86-64 output.
 
 The CLI includes a full KBC v1.0 assembler (`kbc asm`), disassembler
 (`kbc disasm`), verifier (`kbc verify`), inspector (`kbc info`), interpreter
-runner (`kbc run`), and an AVX2 AOT-to-C backend (`kbc aot`). The executable is
-native Rust code. The AOT backend emits direct C control flow, scalar
-operations, AVX2 vector lowerings for V128 and V256 aliases, and supported
+runner (`kbc run`), and an SSE2/SSE4.1/AVX/AVX2 AOT-to-C backend (`kbc aot`).
+Its CPU target defaults to `auto`; use `--cpu sse2` for SSE2-baseline CPUs,
+`--cpu sse4.1` for SSE4.1-only CPUs, or `--cpu avx` for AVX-only CPUs.
+The executable is native Rust code. The AOT backend emits direct C control
+flow, scalar operations, vector lowerings for V128 and V256 aliases, and supported
 TLS/exception paths;
 unsupported instructions are reported during generation. See
-[AVX2.md](doc/AVX2.md) for its current limits and lowering coverage.
+[SSE2.md](doc/SSE2.md), [SSE4.1.md](doc/SSE4.1.md), and [AVX2.md](doc/AVX2.md) for target-specific
+lowering coverage.
+See [doc/x86/AOT_TARGETS.md](doc/x86/AOT_TARGETS.md) for target selection and
+compiler flags.
 
 ## Building C examples with CLion MinGW (Windows)
 
@@ -143,17 +148,25 @@ have to be on `PATH` when invoked through `$gcc`. From the repository root,
 generate and build the RLE program in the same PowerShell session:
 
 ```powershell
-cargo run --release -- aot examples\programs\rle_codec.kasm -o "$env:TEMP\rle_codec_aot.c"
+cargo run --release -- aot examples\programs\rle_codec.kasm --cpu avx2 -o "$env:TEMP\rle_codec_aot.c"
 & $gcc -std=c11 -O2 -mavx2 -mfma -mf16c "$env:TEMP\rle_codec_aot.c" -o "$env:TEMP\rle_codec_aot.exe"
 & "$env:TEMP\rle_codec_aot.exe"
 ```
 
-The generated executable targets AVX2, FMA3, and F16C and requires an x86-64
-processor supporting those features. The RLE bytecode has no vector
-instructions, so it does not exercise the vector-op lowering; AVX-512 runtime
-dispatch is not implemented yet. Its `result=` fingerprint matches the C/Rust
+The default `auto` target selects AVX2 when the host supports AVX2, FMA3, and
+F16C, then AVX, then SSE4.1, then SSE2. To target AVX-only processors such as Sandy Bridge
+or Bulldozer, generate with `--cpu avx` and compile using
+`-mavx -mno-avx2 -mno-fma -mno-f16c`. For SSE4.1-only CPUs such as Intel
+Penryn, use `--cpu sse4.1` and compile with
+`-msse4.1 -mno-sse4.2 -mno-avx -mno-fma -mno-f16c`. The RLE bytecode has no
+vector instructions, so it does not exercise the vector-op
+lowering; AVX-512 runtime dispatch is not implemented yet. Its `result=`
+fingerprint matches the C/Rust
 examples, but the AOT output does not yet print their detailed lengths, hashes,
 and encoded hex dump.
+
+For an SSE2-baseline CPU, use `--cpu sse2` and the compiler flags in
+[doc/x86/AOT_TARGETS.md](doc/x86/AOT_TARGETS.md).
 
 Run the compiler-backed cross-language parity checks (C, Rust, KBC interpreter,
 and generated AOT C) from any supported platform with:

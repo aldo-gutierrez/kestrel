@@ -9,7 +9,7 @@ fn usage() -> ExitCode {
     eprintln!("  kbc verify <module.kbc>");
     eprintln!("  kbc info <module.kbc>");
     eprintln!("  kbc asm <input.kasm> [-o <output.kbc>]");
-    eprintln!("  kbc aot <input.kasm> [-o <output.c>]");
+    eprintln!("  kbc aot <input.kasm> [-o <output.c>] [--cpu <auto|sse2|sse4.1|avx|avx2>]");
     eprintln!("  kbc disasm <module.kbc>");
     ExitCode::from(2)
 }
@@ -54,11 +54,31 @@ fn main() -> ExitCode {
     }
 
     if command == "aot" {
-        let output_path = match args.len() {
-            3 => PathBuf::from(&args[2]).with_extension("c"),
-            5 if args[3] == "-o" => PathBuf::from(&args[4]),
-            _ => return usage(),
-        };
+        let mut output_path = PathBuf::from(&args[2]).with_extension("c");
+        let mut cpu = kestrel::aot::AotCpu::Auto;
+        let mut output_specified = false;
+        let mut cpu_specified = false;
+        let mut index = 3;
+        while index < args.len() {
+            if args[index] == "-o" && !output_specified && index + 1 < args.len() {
+                output_path = PathBuf::from(&args[index + 1]);
+                output_specified = true;
+                index += 2;
+            } else if args[index] == "--cpu" && !cpu_specified && index + 1 < args.len() {
+                cpu = match args[index + 1].to_str() {
+                    Some("auto") => kestrel::aot::AotCpu::Auto,
+                    Some("sse2") => kestrel::aot::AotCpu::Sse2,
+                    Some("sse4.1") => kestrel::aot::AotCpu::Sse41,
+                    Some("avx") => kestrel::aot::AotCpu::Avx,
+                    Some("avx2") => kestrel::aot::AotCpu::Avx2,
+                    _ => return usage(),
+                };
+                cpu_specified = true;
+                index += 2;
+            } else {
+                return usage();
+            }
+        }
         let source = match fs::read_to_string(&args[2]) {
             Ok(source) => source,
             Err(err) => {
@@ -80,7 +100,7 @@ fn main() -> ExitCode {
                 return ExitCode::from(1);
             }
         };
-        let generated = match kestrel::aot::generate_c(&module) {
+        let generated = match kestrel::aot::generate_c_for(&module, cpu) {
             Ok(generated) => generated,
             Err(err) => {
                 eprintln!("kbc: AOT generation failed: {err}");
@@ -92,7 +112,8 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
         println!(
-            "generated AVX2 C {} bytes -> {}",
+            "generated {} C {} bytes -> {}",
+            cpu.name(),
             generated.len(),
             output_path.display()
         );

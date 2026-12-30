@@ -4,7 +4,65 @@ use crate::{Function, KbcError, Module, decode_vector_opcode};
 
 const STACK_SIZE: usize = 1024 * 1024;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AotCpu {
+    Auto,
+    Sse2,
+    Sse41,
+    Avx,
+    Avx2,
+}
+
+impl AotCpu {
+    fn resolve(self) -> Option<Self> {
+        match self {
+            Self::Auto => {
+                #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+                {
+                    if std::is_x86_feature_detected!("avx2")
+                        && std::is_x86_feature_detected!("fma")
+                        && std::is_x86_feature_detected!("f16c")
+                    {
+                        return Some(Self::Avx2);
+                    }
+                    if std::is_x86_feature_detected!("avx") {
+                        return Some(Self::Avx);
+                    }
+                    if std::is_x86_feature_detected!("sse4.1") {
+                        return Some(Self::Sse41);
+                    }
+                    return std::is_x86_feature_detected!("sse2").then_some(Self::Sse2);
+                }
+                #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+                {
+                    Some(Self::Avx2)
+                }
+            }
+            cpu => Some(cpu),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self.resolve() {
+            Some(Self::Sse2) => "SSE2",
+            Some(Self::Sse41) => "SSE4.1",
+            Some(Self::Avx) => "AVX",
+            Some(Self::Avx2) => "AVX2",
+            Some(Self::Auto) | None => "unsupported",
+        }
+    }
+}
+
 pub fn generate_c(module: &Module) -> Result<String, KbcError> {
+    generate_c_for(module, AotCpu::Auto)
+}
+
+pub fn generate_c_for(module: &Module, cpu: AotCpu) -> Result<String, KbcError> {
+    let cpu = cpu.resolve().ok_or_else(|| {
+        KbcError(
+            "AOT auto target requires SSE2 on x86; no compatible x86 target was detected".into(),
+        )
+    })?;
     let entry_func = module
         .entry_func
         .ok_or_else(|| KbcError("AOT requires an entry function".into()))?;
@@ -45,7 +103,7 @@ pub fn generate_c(module: &Module) -> Result<String, KbcError> {
          #include <stdlib.h>\n\
          #include <string.h>\n\n",
     );
-    crate::aot_x86::emit_header(&mut output);
+    crate::aot_x86::emit_header(&mut output, cpu);
 
     writeln!(output, "#define KBC_RODATA_LEN {}", module.rodata.len()).unwrap();
     writeln!(output, "#define KBC_GLOBALS_LEN {}", module.globals.len()).unwrap();

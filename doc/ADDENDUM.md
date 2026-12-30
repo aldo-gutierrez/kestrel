@@ -284,7 +284,7 @@ Section 3.4.
   marshalled as an integer host argument; host floating-point register
   marshalling for this descriptor is not implemented.
 - **Backend status:** These semantics are portable. This repository implements
-  them in the reference interpreter and x86-64 AVX2 AOT backend; native ARM64
+  them in the reference interpreter and x86-64 SSE2/SSE4.1/AVX/AVX2 AOT backend; native ARM64
   and RISC-V backends are not currently implemented or tested.
 
 ## 128-Bit Vector Aliases (Always Implemented)

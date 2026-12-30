@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use crate::KbcError;
 use crate::aot::{sign_extend, unsupported, vector_width};
 
-pub(crate) fn emit_header(output: &mut String) {
+pub(crate) fn emit_header(output: &mut String, cpu: crate::aot::AotCpu) {
     output.push_str(
         r#"#include <immintrin.h>
 #if defined(__GNUC__) || defined(__clang__)
@@ -17,14 +17,71 @@ pub(crate) fn emit_header(output: &mut String) {
 #define KBC_HAVE_TARGET_INTRINSICS 0
 #endif
 #if !defined(__x86_64__) && !defined(_M_X64)
-#error "the AVX2 AOT backend requires x86-64"
+#error "the x86 AOT backend requires x86-64"
 #endif
-#if !defined(__AVX2__)
+"#,
+    );
+    match cpu {
+        crate::aot::AotCpu::Sse2 => {
+            output.push_str(
+                r#"#if !defined(__SSE2__)
+#error "compile generated C with SSE2 enabled (for example, -msse2)"
+#endif
+#if defined(__SSE3__) || defined(__SSSE3__) || defined(__SSE4_1__) \
+        || defined(__SSE4_2__) || defined(__AVX__) || defined(__AVX2__) \
+        || defined(__FMA__) || defined(__F16C__) || defined(__POPCNT__) \
+        || defined(__LZCNT__) || defined(__SSE4A__) || defined(__BMI__) \
+        || defined(__BMI2__)
+#error "the SSE2 AOT target must not assume extensions beyond SSE2"
+#endif
+
+"#,
+            );
+            crate::aot_x86_avx::emit_compatibility_layer(output);
+            crate::aot_x86_sse41::emit_compatibility_layer(output);
+            crate::aot_x86_sse2::emit_compatibility_layer(output);
+        }
+        crate::aot::AotCpu::Sse41 => {
+            output.push_str(
+                r#"#if !defined(__SSE4_1__)
+#error "compile generated C with SSE4.1 enabled (for example, -msse4.1)"
+#endif
+#if defined(__SSE4_2__) || defined(__AVX__) || defined(__AVX2__) || defined(__FMA__) \
+        || defined(__F16C__) || defined(__POPCNT__) || defined(__LZCNT__) \
+        || defined(__SSE4A__) || defined(__BMI__) || defined(__BMI2__)
+#error "the SSE4.1 AOT target must not assume SSE4.2, AVX, POPCNT, LZCNT, SSE4a, BMI, FMA3, or F16C"
+#endif
+
+"#,
+            );
+            crate::aot_x86_avx::emit_compatibility_layer(output);
+            crate::aot_x86_sse41::emit_compatibility_layer(output);
+        }
+        crate::aot::AotCpu::Avx => {
+            output.push_str(
+                r#"#if !defined(__AVX__)
+#error "compile generated C with AVX enabled (for example, -mavx -mno-avx2)"
+#endif
+#if defined(__AVX2__) || defined(__FMA__) || defined(__F16C__)
+#error "the AVX AOT target must be compiled without AVX2, FMA3, or F16C"
+#endif
+
+"#,
+            );
+            output.push_str("#define KBC_AVX_TARGET 1\n");
+            crate::aot_x86_avx::emit_compatibility_layer(output);
+        }
+        crate::aot::AotCpu::Avx2 => {
+            output.push_str(
+                r#"#if !defined(__AVX2__)
 #error "compile generated C with AVX2 enabled (for example, -mavx2)"
 #endif
 
 "#,
-    );
+            );
+        }
+        crate::aot::AotCpu::Auto => unreachable!(),
+    }
 }
 
 pub(crate) fn emit_runtime_helpers(output: &mut String) {
@@ -66,7 +123,7 @@ static inline void kbc_runtime_init(void) {
         }
     }
 
-#if KBC_HAVE_TARGET_INTRINSICS
+#if KBC_HAVE_TARGET_INTRINSICS && !defined(KBC_DISABLE_OPTIONAL_CPU_DISPATCH)
     unsigned int max_leaf = __get_cpuid_max(0, NULL);
     bool intel = false;
     bool amd = false;

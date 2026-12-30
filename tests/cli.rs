@@ -187,3 +187,105 @@ fn cli_assembles_disassembles_and_runs_kasm() {
     assert!(text.contains("ret"));
     assert!(!text.contains(".cap "));
 }
+
+#[test]
+fn cli_generates_avx_targeted_aot_c() {
+    let id = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
+    let asm_path =
+        std::env::temp_dir().join(format!("kestrel-cli-{}-{id}.kasm", std::process::id()));
+    let c_path = asm_path.with_extension("c");
+    fs::write(
+        &asm_path,
+        ".sig main_sig () -> (u64)\n.entry main\n.func main main_sig\n  addi r0, r0, 42\n  ret\n.end\n",
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_kbc"))
+        .args(["aot"])
+        .arg(&asm_path)
+        .args(["--cpu", "avx", "-o"])
+        .arg(&c_path)
+        .output()
+        .unwrap();
+    let _ = fs::remove_file(&asm_path);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("generated AVX C"));
+
+    let generated = fs::read_to_string(&c_path).unwrap();
+    let _ = fs::remove_file(c_path);
+    assert!(generated.contains("compile generated C with AVX enabled"));
+    assert!(generated.contains("the AVX AOT target must be compiled without AVX2"));
+    assert!(generated.contains("#define _mm256_add_epi8"));
+}
+
+#[test]
+fn cli_generates_sse41_targeted_aot_c() {
+    let id = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
+    let asm_path =
+        std::env::temp_dir().join(format!("kestrel-cli-{}-{id}.kasm", std::process::id()));
+    let c_path = asm_path.with_extension("c");
+    fs::write(
+        &asm_path,
+        ".sig main_sig () -> (u64)\n.entry main\n.func main main_sig\n  addi r0, r0, 42\n  ret\n.end\n",
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_kbc"))
+        .args(["aot"])
+        .arg(&asm_path)
+        .args(["--cpu", "sse4.1", "-o"])
+        .arg(&c_path)
+        .output()
+        .unwrap();
+    let _ = fs::remove_file(&asm_path);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("generated SSE4.1 C"));
+
+    let generated = fs::read_to_string(&c_path).unwrap();
+    let _ = fs::remove_file(c_path);
+    assert!(generated.contains("compile generated C with SSE4.1 enabled"));
+    assert!(generated.contains("the SSE4.1 AOT target must not assume SSE4.2"));
+    assert!(generated.contains("#define __m256 kbc_sse41_f32x8"));
+}
+
+#[test]
+fn cli_generates_sse2_targeted_aot_c() {
+    let id = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
+    let asm_path =
+        std::env::temp_dir().join(format!("kestrel-cli-{}-{id}.kasm", std::process::id()));
+    let c_path = asm_path.with_extension("c");
+    fs::write(
+        &asm_path,
+        ".sig main_sig () -> (u64)\n.entry main\n.func main main_sig\n  addi r0, r0, 42\n  ret\n.end\n",
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_kbc"))
+        .args(["aot"])
+        .arg(&asm_path)
+        .args(["--cpu", "sse2", "-o"])
+        .arg(&c_path)
+        .output()
+        .unwrap();
+    let _ = fs::remove_file(&asm_path);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("generated SSE2 C"));
+
+    let generated = fs::read_to_string(&c_path).unwrap();
+    let _ = fs::remove_file(c_path);
+    assert!(generated.contains("compile generated C with SSE2 enabled"));
+    assert!(generated.contains("the SSE2 AOT target must not assume extensions beyond SSE2"));
+    assert!(generated.contains("#define _mm_mullo_epi32"));
+}

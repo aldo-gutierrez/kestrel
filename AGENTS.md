@@ -40,12 +40,15 @@ cargo run -p xtask -- parity
 
 The Rust xtask requires Rust/Cargo and a C11-capable GCC or Clang, selected from
 `CC`, `PATH`, or `--cc <compiler-path>`. It compares the C and Rust references,
-KBC assembler/interpreter outputs, and (on AVX2-capable x86-64) compiled AOT C
-outputs. It also compiles the TLS/EH AOT regression and exercises the
-host-import KBC module through its Rust integration test. Unless the host is
-x86-64 with AVX2, FMA, and F16C, it still checks AOT C generation and reports
-the compile/run checks as skipped. Generated binaries and C files are written
-under ignored `target\cross-language-parity`.
+KBC assembler/interpreter outputs, and compiled AOT C outputs. It compiles the
+SSE2 target with SSE3 and newer extensions disabled, the SSE4.1 target without
+SSE4.2 or newer extensions, the AVX target without AVX2/FMA3/F16C, and the AVX2
+target with its required extensions. Each target's parity corpus runs when
+supported by the host, with optional dispatch disabled for SSE2/SSE4.1
+fallback checks. On non-x86-64 hosts it checks AOT C generation and skips
+native compilation. It also exercises the host-import KBC module through its
+Rust integration test. Generated binaries and C files are written under
+ignored `target\cross-language-parity`.
 
 For a one-off C or AOT build, set `$gcc` to the compiler path found using
 `README.md`, then use:
@@ -53,10 +56,15 @@ For a one-off C or AOT build, set `$gcc` to the compiler path found using
 ```powershell
 & $gcc -std=c11 -O2 examples\programs\rle_codec.c -o target\debug\rle_codec_c.exe
 target\debug\rle_codec_c.exe
-cargo run -- aot examples\programs\rle_codec.kasm -o target\debug\rle_codec_aot.c
+cargo run -- aot examples\programs\rle_codec.kasm --cpu avx2 -o target\debug\rle_codec_aot.c
 & $gcc -std=c11 -O2 -mavx2 -mfma -mf16c target\debug\rle_codec_aot.c -lm -o target\debug\rle_codec_aot.exe
 target\debug\rle_codec_aot.exe
 ```
 
-The generated AOT executables require an AVX2-, FMA3-, and F16C-capable x86-64
-processor.
+The generated AVX2 executable requires an AVX2-, FMA3-, and F16C-capable x86-64
+processor. For an AVX-only target, use `--cpu avx` and compile with
+`-mavx -mno-avx2 -mno-fma -mno-f16c`.
+For an SSE4.1-only target, use `--cpu sse4.1` and compile with the flags in
+`doc\x86\AOT_TARGETS.md`.
+For an SSE2-only target, use `--cpu sse2` and compile with the flags in the same
+document.

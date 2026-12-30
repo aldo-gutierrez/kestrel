@@ -11,6 +11,21 @@ const PROGRAMS: [&str; 5] = [
     "particle_simulation",
     "cpu_instruction_conformance",
 ];
+const AOT_TARGET_PROGRAMS: [&str; 13] = [
+    "aot_tls_eh",
+    "cpu_instruction_conformance",
+    "extmul_conformance",
+    "gpr_type_conformance",
+    "i16_dot",
+    "pairwise_extadd",
+    "particle_simulation",
+    "ppm_image_pipeline",
+    "q15mulr_sat",
+    "qmath_conformance",
+    "quantized_mlp",
+    "rle_codec",
+    "v128_width",
+];
 const FULL_OUTPUT_PROGRAMS: [&str; 3] = ["rle_codec", "ppm_image_pipeline", "quantized_mlp"];
 
 fn main() {
@@ -18,6 +33,212 @@ fn main() {
         eprintln!("error: {error}");
         std::process::exit(1);
     }
+}
+
+fn avx_supported() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::is_x86_feature_detected!("avx")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
+}
+
+fn sse41_supported() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::is_x86_feature_detected!("sse4.1")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
+}
+
+fn sse2_supported() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        true
+    }
+    #[cfg(target_arch = "x86")]
+    {
+        std::is_x86_feature_detected!("sse2")
+    }
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    {
+        false
+    }
+}
+
+fn check_sse2_targets(
+    root: &Path,
+    build_dir: &Path,
+    compiler: &Path,
+    kbc: &Path,
+) -> Result<(), String> {
+    let can_compile = cfg!(target_arch = "x86_64");
+    let can_run = sse2_supported();
+    if can_compile {
+        println!("Compiling SSE2 AOT outputs with SSE3 and newer extensions disabled.");
+    } else {
+        println!("SSE2 AOT C generation checked; cross-compilation skipped.");
+    }
+    if can_compile && can_run {
+        println!("SSE2-only AOT compile/run parity checks enabled.");
+    }
+
+    for name in AOT_TARGET_PROGRAMS {
+        let source = root
+            .join("examples")
+            .join("programs")
+            .join(format!("{name}.kasm"));
+        let aot_c = build_dir.join(format!("{name}_sse2.c"));
+        generate_aot(kbc, &source, &aot_c, name, "sse2")?;
+
+        if !can_compile {
+            continue;
+        }
+        let aot_exe = executable_path(build_dir, &format!("{name}_sse2"));
+        compile_sse2_c(compiler, &aot_c, &aot_exe, name)?;
+
+        if can_run {
+            let kbc_file = build_dir.join(format!("{name}_sse2.kbc"));
+            assemble(kbc, &source, &kbc_file, name)?;
+            let kbc_output = run_capture(
+                kbc,
+                &[OsString::from("run"), kbc_file.into_os_string()],
+                &format!("Running {name} in KBC for SSE2 parity"),
+                compiler,
+            )?;
+            let aot_output =
+                run_capture(&aot_exe, &[], &format!("Running {name} SSE2 AOT"), compiler)?;
+            let kbc_result = kbc_fingerprint(&kbc_output)?;
+            let aot_result = result_fingerprint(&aot_output, &format!("{name} SSE2 AOT"))?;
+            if kbc_result != aot_result {
+                return Err(format!(
+                    "{name} SSE2 result mismatch: KBC={kbc_result} SSE2={aot_result}"
+                ));
+            }
+            println!("  matched SSE2 result={kbc_result} (KBC, SSE2 AOT)");
+        }
+    }
+    Ok(())
+}
+
+fn check_avx_targets(
+    root: &Path,
+    build_dir: &Path,
+    compiler: &Path,
+    kbc: &Path,
+) -> Result<(), String> {
+    let can_compile = cfg!(target_arch = "x86_64");
+    let can_run = avx_supported();
+    if can_compile {
+        println!("Compiling AVX-only AOT outputs with AVX2/FMA3/F16C disabled.");
+    } else {
+        println!("AVX-only AOT C generation checked; cross-compilation skipped.");
+    }
+    if can_compile && can_run {
+        println!("AVX-only AOT compile/run parity checks enabled.");
+    }
+
+    for name in AOT_TARGET_PROGRAMS {
+        let source = root
+            .join("examples")
+            .join("programs")
+            .join(format!("{name}.kasm"));
+        let aot_c = build_dir.join(format!("{name}_avx.c"));
+        generate_aot(kbc, &source, &aot_c, name, "avx")?;
+
+        if !can_compile {
+            continue;
+        }
+        let aot_exe = executable_path(build_dir, &format!("{name}_avx"));
+        compile_avx_c(compiler, &aot_c, &aot_exe, name)?;
+
+        if can_run {
+            let kbc_file = build_dir.join(format!("{name}_avx.kbc"));
+            assemble(kbc, &source, &kbc_file, name)?;
+            let kbc_output = run_capture(
+                kbc,
+                &[OsString::from("run"), kbc_file.into_os_string()],
+                &format!("Running {name} in KBC for AVX parity"),
+                compiler,
+            )?;
+            let aot_output =
+                run_capture(&aot_exe, &[], &format!("Running {name} AVX AOT"), compiler)?;
+            let kbc_result = kbc_fingerprint(&kbc_output)?;
+            let aot_result = result_fingerprint(&aot_output, &format!("{name} AVX AOT"))?;
+            if kbc_result != aot_result {
+                return Err(format!(
+                    "{name} AVX result mismatch: KBC={kbc_result} AVX={aot_result}"
+                ));
+            }
+            println!("  matched AVX result={kbc_result} (KBC, AVX AOT)");
+        }
+    }
+    Ok(())
+}
+
+fn check_sse41_targets(
+    root: &Path,
+    build_dir: &Path,
+    compiler: &Path,
+    kbc: &Path,
+) -> Result<(), String> {
+    let can_compile = cfg!(target_arch = "x86_64");
+    let can_run = sse41_supported();
+    if can_compile {
+        println!("Compiling SSE4.1 AOT outputs with AVX, SSE4.2, FMA3, and F16C disabled.");
+    } else {
+        println!("SSE4.1 AOT C generation checked; cross-compilation skipped.");
+    }
+    if can_compile && can_run {
+        println!("SSE4.1-only AOT compile/run parity checks enabled.");
+    }
+
+    for name in AOT_TARGET_PROGRAMS {
+        let source = root
+            .join("examples")
+            .join("programs")
+            .join(format!("{name}.kasm"));
+        let aot_c = build_dir.join(format!("{name}_sse41.c"));
+        generate_aot(kbc, &source, &aot_c, name, "sse4.1")?;
+
+        if !can_compile {
+            continue;
+        }
+        let aot_exe = executable_path(build_dir, &format!("{name}_sse41"));
+        compile_sse41_c(compiler, &aot_c, &aot_exe, name)?;
+
+        if can_run {
+            let kbc_file = build_dir.join(format!("{name}_sse41.kbc"));
+            assemble(kbc, &source, &kbc_file, name)?;
+            let kbc_output = run_capture(
+                kbc,
+                &[OsString::from("run"), kbc_file.into_os_string()],
+                &format!("Running {name} in KBC for SSE4.1 parity"),
+                compiler,
+            )?;
+            let aot_output = run_capture(
+                &aot_exe,
+                &[],
+                &format!("Running {name} SSE4.1 AOT"),
+                compiler,
+            )?;
+            let kbc_result = kbc_fingerprint(&kbc_output)?;
+            let aot_result = result_fingerprint(&aot_output, &format!("{name} SSE4.1 AOT"))?;
+            if kbc_result != aot_result {
+                return Err(format!(
+                    "{name} SSE4.1 result mismatch: KBC={kbc_result} SSE4.1={aot_result}"
+                ));
+            }
+            println!("  matched SSE4.1 result={kbc_result} (KBC, SSE4.1 AOT)");
+        }
+    }
+    Ok(())
 }
 
 fn run() -> Result<(), String> {
@@ -83,6 +304,9 @@ fn run() -> Result<(), String> {
         "aot_tls_eh",
         can_run_aot,
     )?;
+    check_sse2_targets(&root, &build_dir, &compiler, &kbc)?;
+    check_sse41_targets(&root, &build_dir, &compiler, &kbc)?;
+    check_avx_targets(&root, &build_dir, &compiler, &kbc)?;
     check_host_integration(&root, &build_dir, &compiler, &kbc)?;
     run_inherit(
         Command::new("cargo").current_dir(&root).args([
@@ -185,7 +409,7 @@ fn check_program(
     compile_c(compiler, &source_c, &c_exe, false, name)?;
     compile_rust(&source_rs, &rs_exe, name)?;
     assemble(kbc, &source_asm, &kbc_file, name)?;
-    generate_aot(kbc, &source_asm, &aot_c, name)?;
+    generate_aot(kbc, &source_asm, &aot_c, name, "avx2")?;
     if can_run_aot {
         compile_c(compiler, &aot_c, &aot_exe, true, name)?;
     }
@@ -254,7 +478,7 @@ fn check_fixture(
     let kbc_file = build_dir.join(format!("{name}.kbc"));
     let aot_c = build_dir.join(format!("{name}_aot.c"));
     assemble(kbc, &source, &kbc_file, name)?;
-    generate_aot(kbc, &source, &aot_c, name)?;
+    generate_aot(kbc, &source, &aot_c, name, "avx2")?;
     let kbc_output = run_capture(
         kbc,
         &[OsString::from("run"), kbc_file.clone().into_os_string()],
@@ -362,6 +586,108 @@ fn compile_c(
     checked_output(&mut command, &format!("Compiling {label} C")).map(|_| ())
 }
 
+fn compile_avx_c(compiler: &Path, source: &Path, output: &Path, label: &str) -> Result<(), String> {
+    let mut command = Command::new(compiler);
+    command.args([
+        "-std=c11",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Wpedantic",
+        "-mavx",
+        "-mno-avx2",
+        "-mno-fma",
+        "-mno-f16c",
+    ]);
+    if source
+        .file_name()
+        .is_some_and(|name| name == "particle_simulation_avx.c")
+    {
+        command.arg("-ffp-contract=off");
+    }
+    command.arg(source).arg("-lm").arg("-o").arg(output);
+    checked_output(&mut command, &format!("Compiling {label} AVX-only AOT C")).map(|_| ())
+}
+
+fn compile_sse41_c(
+    compiler: &Path,
+    source: &Path,
+    output: &Path,
+    label: &str,
+) -> Result<(), String> {
+    let mut command = Command::new(compiler);
+    command.args([
+        "-std=c11",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Wpedantic",
+        "-msse4.1",
+        "-mno-sse4.2",
+        "-mno-avx",
+        "-mno-avx2",
+        "-mno-fma",
+        "-mno-f16c",
+        "-mno-popcnt",
+        "-mno-lzcnt",
+        "-mno-sse4a",
+        "-mno-bmi",
+        "-mno-bmi2",
+        "-DKBC_DISABLE_OPTIONAL_CPU_DISPATCH",
+    ]);
+    if source
+        .file_name()
+        .is_some_and(|name| name == "particle_simulation_sse41.c")
+    {
+        command.arg("-ffp-contract=off");
+    }
+    command.arg(source).arg("-lm").arg("-o").arg(output);
+    checked_output(
+        &mut command,
+        &format!("Compiling {label} SSE4.1-only AOT C"),
+    )
+    .map(|_| ())
+}
+
+fn compile_sse2_c(
+    compiler: &Path,
+    source: &Path,
+    output: &Path,
+    label: &str,
+) -> Result<(), String> {
+    let mut command = Command::new(compiler);
+    command.args([
+        "-std=c11",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Wpedantic",
+        "-msse2",
+        "-mno-sse3",
+        "-mno-ssse3",
+        "-mno-sse4.1",
+        "-mno-sse4.2",
+        "-mno-avx",
+        "-mno-avx2",
+        "-mno-fma",
+        "-mno-f16c",
+        "-mno-popcnt",
+        "-mno-lzcnt",
+        "-mno-sse4a",
+        "-mno-bmi",
+        "-mno-bmi2",
+        "-DKBC_DISABLE_OPTIONAL_CPU_DISPATCH",
+    ]);
+    if source
+        .file_name()
+        .is_some_and(|name| name == "particle_simulation_sse2.c")
+    {
+        command.arg("-ffp-contract=off");
+    }
+    command.arg(source).arg("-lm").arg("-o").arg(output);
+    checked_output(&mut command, &format!("Compiling {label} SSE2-only AOT C")).map(|_| ())
+}
+
 fn compile_rust(source: &Path, output: &Path, label: &str) -> Result<(), String> {
     checked_output(
         Command::new("rustc")
@@ -386,14 +712,21 @@ fn assemble(kbc: &Path, source: &Path, output: &Path, label: &str) -> Result<(),
     .map(|_| ())
 }
 
-fn generate_aot(kbc: &Path, source: &Path, output: &Path, label: &str) -> Result<(), String> {
+fn generate_aot(
+    kbc: &Path,
+    source: &Path,
+    output: &Path,
+    label: &str,
+    cpu: &str,
+) -> Result<(), String> {
     checked_output(
         Command::new(kbc)
             .arg("aot")
             .arg(source)
+            .args(["--cpu", cpu])
             .arg("-o")
             .arg(output),
-        &format!("Generating {label} AOT C"),
+        &format!("Generating {label} {cpu} AOT C"),
     )
     .map(|_| ())
 }
