@@ -1,4 +1,5 @@
 pub mod aot;
+pub(crate) mod aot_x86;
 pub mod asm;
 pub mod disasm;
 
