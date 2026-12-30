@@ -1,9 +1,9 @@
 # kestrel
 Kestrel VM
 
-Kestrel is an experimental project for a portable, low-level CPU bytecode format called Kestrel Bytecode (KBC). KBC is designed as a deterministic, fixed-width binary target. This repository currently provides KBC v1.0 and its complete implemented instruction set, a Rust reference interpreter, an assembler and disassembler, a verifier, and x86-64 SSE2/SSE4.1/AVX/AVX2 and macOS ARM64 AOT-to-C targets.
+Kestrel is an experimental project for a portable, low-level CPU bytecode format called Kestrel Bytecode (KBC). KBC is designed as a deterministic, fixed-width binary target. This repository currently provides KBC v1.0 and its complete implemented instruction set, a Rust reference interpreter, an assembler and disassembler, a verifier, and x86 SSE2-32/SSE2/SSE4.1/AVX/AVX2 and macOS ARM64 AOT-to-C targets.
 
-The fixed-width instructions and linear-pass verification are intended to make KBC straightforward to implement. This repository does not yet include a JIT or C, C++, or Rust source-to-KBC compiler frontend. The C and Rust programs in `examples/programs` are standalone reference workloads, not compiler frontends. The AOT backend generates C for x86-64 and macOS ARM64; RISC-V and other ARM64 platforms are not implemented.
+The fixed-width instructions and linear-pass verification are intended to make KBC straightforward to implement. This repository does not yet include a JIT or C, C++, or Rust source-to-KBC compiler frontend. The C and Rust programs in `examples/programs` are standalone reference workloads, not compiler frontends. The AOT backend generates C for 32-bit x86 with SSE2, x86-64, and macOS ARM64; RISC-V and other ARM64 platforms are not implemented.
 
 The project roadmap includes exploring support for running .NET CLR, Java Virtual Machine bytecode, Python, PHP, WebAssembly, and other bytecode formats on top of KBC, as well as future bytecode-to-bytecode translation. These are planned directions, not capabilities provided by the current implementation.
 
@@ -116,7 +116,8 @@ The CLI includes a full KBC v1.0 assembler (`kbc asm`), disassembler
 (`kbc disasm`), verifier (`kbc verify`), inspector (`kbc info`), interpreter
 runner (`kbc run`), and an AOT-to-C backend (`kbc aot`).
 Its CPU target defaults to `auto` (ARM64 on Apple Silicon); use `--cpu arm64`
-for macOS ARM64, `--cpu sse2` for SSE2-baseline CPUs,
+for macOS ARM64, `--cpu sse2-32` for 32-bit x86 with SSE2 (compile generated C
+with `-m32 -msse2`), `--cpu sse2` for x86-64 SSE2-baseline CPUs,
 `--cpu sse4.1` for SSE4.1-only CPUs, or `--cpu avx` for AVX-only CPUs.
 The executable is native Rust code. The AOT backend emits direct C control
 flow, scalar operations, vector lowerings for V128 and V256 aliases, and supported
@@ -157,8 +158,9 @@ cargo run --release -- aot examples\programs\rle_codec.kasm --cpu avx2 -o "$env:
 & "$env:TEMP\rle_codec_aot.exe"
 ```
 
-The default `auto` target selects AVX2 when the host supports AVX2, FMA3, and
-F16C, then AVX, then SSE4.1, then SSE2. To target AVX-only processors such as Sandy Bridge
+The default `auto` target selects AVX2 when an x86-64 host supports AVX2, FMA3,
+and F16C, then AVX, then SSE4.1, then SSE2. A 32-bit x86 CLI selects SSE2-32
+when SSE2 is available. To target AVX-only processors such as Sandy Bridge
 or Bulldozer, generate with `--cpu avx` and compile using the AVX flags in
 [doc/x86/AOT_TARGETS.md](doc/x86/AOT_TARGETS.md). For SSE4.1-only CPUs such as Intel
 Penryn, use `--cpu sse4.1` and compile with

@@ -17,17 +17,40 @@ pub(crate) fn emit_header(output: &mut String, cpu: crate::aot::AotCpu) {
 #include <cpuid.h>
 #define KBC_TARGET_BMI2 __attribute__((target("bmi2")))
 #define KBC_TARGET_SSE42 __attribute__((target("sse4.2")))
+#if defined(__x86_64__) || defined(_M_X64)
 #define KBC_HAVE_TARGET_INTRINSICS 1
+#else
+#define KBC_HAVE_TARGET_INTRINSICS 0
+#endif
 #else
 #define KBC_TARGET_BMI2
 #define KBC_TARGET_SSE42
 #define KBC_HAVE_TARGET_INTRINSICS 0
 #endif
-#if !defined(__x86_64__) && !defined(_M_X64)
-#error "the x86 AOT backend requires x86-64"
+#if defined(__i386__) || defined(_M_IX86)
+#define kbc_cvtsi64_si128(value) _mm_cvtsi32_si128((int)(uint32_t)(value))
+#define kbc_cvtsi128_si64(value) ((uint64_t)(uint32_t)_mm_cvtsi128_si32(value))
+#else
+#define kbc_cvtsi64_si128(value) _mm_cvtsi64_si128(value)
+#define kbc_cvtsi128_si64(value) _mm_cvtsi128_si64(value)
 #endif
 "#,
     );
+    if cpu != crate::aot::AotCpu::Sse2_32 {
+        output.push_str(
+            r#"#if !defined(__x86_64__) && !defined(_M_X64)
+#error "this x86 AOT target requires x86-64"
+#endif
+"#,
+        );
+    } else {
+        output.push_str(
+            r#"#if !defined(__i386__) && !defined(_M_IX86)
+#error "the SSE2-32 AOT target requires 32-bit x86"
+#endif
+"#,
+        );
+    }
     match cpu {
         crate::aot::AotCpu::Sse2 => {
             output.push_str(
@@ -40,6 +63,25 @@ pub(crate) fn emit_header(output: &mut String, cpu: crate::aot::AotCpu) {
         || defined(__LZCNT__) || defined(__SSE4A__) || defined(__BMI__) \
         || defined(__BMI2__)
 #error "the SSE2 AOT target must not assume extensions beyond SSE2"
+#endif
+
+"#,
+            );
+            crate::aot_x86_avx::emit_compatibility_layer(output);
+            crate::aot_x86_sse41::emit_compatibility_layer(output);
+            crate::aot_x86_sse2::emit_compatibility_layer(output);
+        }
+        crate::aot::AotCpu::Sse2_32 => {
+            output.push_str(
+                r#"#if !defined(__SSE2__) && (!defined(_M_IX86_FP) || _M_IX86_FP < 2)
+#error "compile generated C with 32-bit SSE2 enabled (for example, -m32 -msse2)"
+#endif
+#if defined(__SSE3__) || defined(__SSSE3__) || defined(__SSE4_1__) \
+        || defined(__SSE4_2__) || defined(__AVX__) || defined(__AVX2__) \
+        || defined(__FMA__) || defined(__F16C__) || defined(__POPCNT__) \
+        || defined(__LZCNT__) || defined(__SSE4A__) || defined(__BMI__) \
+        || defined(__BMI2__)
+#error "the SSE2-32 AOT target must not assume extensions beyond SSE2"
 #endif
 
 "#,
@@ -110,8 +152,10 @@ pub(crate) fn emit_runtime_helpers(output: &mut String) {
     output.push_str(
         r#"static uint8_t kbc_pext4[256];
 static uint8_t kbc_pdep4[256];
+        #if KBC_HAVE_TARGET_INTRINSICS
 static bool kbc_use_bmi2;
 static bool kbc_use_sse42;
+        #endif
 
 static inline void kbc_runtime_init(void) {
     for (unsigned mask = 0; mask < 16u; ++mask) {
@@ -1401,7 +1445,7 @@ fn emit_vector_shift(
         writeln!(
             output,
             "    const __m256i kbc_shift_value_{pc} = {};\n\
-             \x20   const __m128i kbc_shift_count_{pc} = _mm_cvtsi64_si128((long long)(r[{rb}] & 63u));\n\
+             \x20   const __m128i kbc_shift_count_{pc} = kbc_cvtsi64_si128((long long)(r[{rb}] & 63u));\n\
              \x20   const __m256i kbc_shift_sign_{pc} = _mm256_cmpgt_epi64(_mm256_setzero_si256(), kbc_shift_value_{pc});\n\
              \x20   const __m256i kbc_shift_logical_{pc} = _mm256_srl_epi64(kbc_shift_value_{pc}, kbc_shift_count_{pc});\n\
              \x20   const __m256i kbc_shift_fill_{pc} = _mm256_andnot_si256(_mm256_srl_epi64(kbc_shift_sign_{pc}, kbc_shift_count_{pc}), kbc_shift_sign_{pc});",
@@ -1428,7 +1472,7 @@ fn emit_vector_shift(
             format!("_mm256_srl_{suffix}")
         };
         let bits = (width * 8 - 1) as u64;
-        let count = format!("_mm_cvtsi64_si128((long long)(r[{rb}] & {bits}u))");
+        let count = format!("kbc_cvtsi64_si128((long long)(r[{rb}] & {bits}u))");
         emit_vector_store(
             output,
             rd,
@@ -3220,28 +3264,21 @@ fn emit_vector_average_fallback(
     let signed = type4 % 2 == 0;
     let expression = if signed {
         format!(
-            "((__int128)kbc_vsign(kbc_a_{pc}, {}u) + (__int128)kbc_vsign(kbc_b_{pc}, {}u))",
+            "(uint64_t)kbc_avg_s64(kbc_vsign(kbc_a_{pc}, {}u), kbc_vsign(kbc_b_{pc}, {}u))",
             width * 8,
             width * 8
         )
     } else {
-        format!("((__uint128_t)kbc_a_{pc} + (__uint128_t)kbc_b_{pc})")
-    };
-    let value = if signed {
-        format!("(uint64_t)(kbc_sum_{pc} >= 0 ? (kbc_sum_{pc} + 1) / 2 : kbc_sum_{pc} / 2)")
-    } else {
-        format!("(uint64_t)((kbc_sum_{pc} >> 1) + (kbc_sum_{pc} & 1))")
+        format!("kbc_avg_u64(kbc_a_{pc}, kbc_b_{pc})")
     };
     writeln!(
         output,
         "    for (unsigned kbc_lane_{pc} = 0; kbc_lane_{pc} < {}u; ++kbc_lane_{pc}) {{\n\
              \x20       const uint64_t kbc_a_{pc} = kbc_vread(vr[{ra}], kbc_lane_{pc}, {width}u);\n\
              \x20       const uint64_t kbc_b_{pc} = kbc_vread(vr[{rb}], kbc_lane_{pc}, {width}u);\n\
-             \x20       const {} kbc_sum_{pc} = {expression};\n\
-             \x20       kbc_vwrite(vr[{rd}], kbc_lane_{pc}, {width}u, {value} & kbc_vmask({width}u));\n\
+             \x20       kbc_vwrite(vr[{rd}], kbc_lane_{pc}, {width}u, {expression} & kbc_vmask({width}u));\n\
              \x20   }}",
-        32 / width,
-        if signed { "__int128" } else { "__uint128_t" }
+        32 / width
     )
     .unwrap();
 }

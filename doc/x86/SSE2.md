@@ -15,6 +15,11 @@ and uses SSE2 for XMM operations. Compile with the SSE2-only flags in
 [AOT_TARGETS.md](AOT_TARGETS.md); optional SSE4.2 CRC32 and BMI2 fast paths
 are separately CPUID-dispatched and have portable fallbacks.
 
+For a 32-bit x86 ABI, use `--cpu sse2-32` and compile with `-m32 -msse2` as
+documented in [AOT_TARGETS.md](AOT_TARGETS.md). That target uses the same
+vector lowering but relies on portable scalar helpers for operations whose
+64-bit x86 instructions or compiler extensions are unavailable in 32-bit mode.
+
 | KBC instruction | SSE2 mapping | Count | Cycles (est.) | Notes |
 |---|---|---|---|---|
 | `nop` | Remove or emit `nop` | 0 | 0 | No architectural effect. |

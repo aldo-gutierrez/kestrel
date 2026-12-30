@@ -291,6 +291,45 @@ fn cli_generates_sse2_targeted_aot_c() {
 }
 
 #[test]
+fn cli_generates_sse2_32_targeted_aot_c() {
+    let id = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
+    let asm_path =
+        std::env::temp_dir().join(format!("kestrel-cli-{}-{id}.kasm", std::process::id()));
+    let c_path = asm_path.with_extension("c");
+    fs::write(
+        &asm_path,
+        ".sig main_sig () -> (u64)\n.entry main\n.func main main_sig\n  addi r0, r0, 42\n  mulh.s r3, r1, r2\n  mulh.u r3, r1, r2\n  vavg.i64 vr0, vr1, vr2\n  vavg.u64 vr0, vr1, vr2\n  vgather.i32.s.masked vr6, [r4 + vr2 * 4]\n  ret\n.end\n",
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_kbc"))
+        .args(["aot"])
+        .arg(&asm_path)
+        .args(["--cpu", "sse2-32", "-o"])
+        .arg(&c_path)
+        .output()
+        .unwrap();
+    let _ = fs::remove_file(&asm_path);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("generated SSE2-32 C"));
+
+    let generated = fs::read_to_string(&c_path).unwrap();
+    let _ = fs::remove_file(c_path);
+    assert!(generated.contains("the SSE2-32 AOT target requires 32-bit x86"));
+    assert!(generated.contains("compile generated C with 32-bit SSE2 enabled"));
+    assert!(generated.contains("the SSE2-32 AOT target must not assume extensions beyond SSE2"));
+    assert!(generated.contains("kbc_mulh_s64(r["));
+    assert!(generated.contains("kbc_mulh_u64(r["));
+    assert!(generated.contains("kbc_avg_s64(kbc_vsign"));
+    assert!(generated.contains("kbc_avg_u64(kbc_a_"));
+    assert!(!generated.contains("__int128"));
+}
+
+#[test]
 fn cli_generates_arm64_targeted_aot_c() {
     let id = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
     let asm_path =

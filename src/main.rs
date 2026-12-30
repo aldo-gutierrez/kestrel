@@ -9,7 +9,9 @@ fn usage() -> ExitCode {
     eprintln!("  kbc verify <module.kbc>");
     eprintln!("  kbc info <module.kbc>");
     eprintln!("  kbc asm <input.kasm> [-o <output.kbc>]");
-    eprintln!("  kbc aot <input.kasm> [-o <output.c>] [--cpu <auto|sse2|sse4.1|avx|avx2|arm64>]");
+    eprintln!(
+        "  kbc aot <input.kasm> [-o <output.c>] [--cpu <auto|sse2|sse2-32|sse4.1|avx|avx2|arm64>]"
+    );
     eprintln!("  kbc disasm <module.kbc>");
     ExitCode::from(2)
 }
@@ -68,6 +70,7 @@ fn main() -> ExitCode {
                 cpu = match args[index + 1].to_str() {
                     Some("auto") => kestrel::aot::AotCpu::Auto,
                     Some("sse2") => kestrel::aot::AotCpu::Sse2,
+                    Some("sse2-32") => kestrel::aot::AotCpu::Sse2_32,
                     Some("sse4.1") => kestrel::aot::AotCpu::Sse41,
                     Some("avx") => kestrel::aot::AotCpu::Avx,
                     Some("avx2") => kestrel::aot::AotCpu::Avx2,

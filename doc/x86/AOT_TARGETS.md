@@ -1,19 +1,35 @@
 # x86 AOT CPU targets
 
-The AOT generator supports SSE2, SSE4.1, AVX, and AVX2 CPU targets. They share
-the KBC instruction selection and scalar/control-flow emitter. AVX2 uses native
+The AOT generator supports SSE2-32, x86-64 SSE2, SSE4.1, AVX, and AVX2 CPU
+targets. They share the KBC instruction selection and scalar/control-flow
+emitter. SSE2-32 emits 32-bit x86 C with the same SSE2 vector lowering and
+portable scalar helpers as the x86-64 SSE2 target. AVX2 uses native
 256-bit integer lowering; AVX uses AVX1-safe integer helpers and native 256-bit
 floating-point operations. SSE4.1 uses 128-bit XMM and software lane helpers
 for the 256-bit vector representation. SSE2 also uses the shared software
 vector layer, with SSE2-only fallbacks for operations that SSE4.1 and SSSE3
 provide directly.
 
-Select a target with `kbc aot <input.kasm> --cpu <auto|sse2|sse4.1|avx|avx2>`.
-The default is `auto`: on x86 it selects AVX2 when the generator CPU reports
-AVX2, FMA3, and F16C, otherwise AVX when available, then SSE4.1, then SSE2. On
-macOS ARM64 it selects ARM64; on other non-x86 hosts it retains AVX2 as the
+Select a target with `kbc aot <input.kasm> --cpu <auto|sse2-32|sse2|sse4.1|avx|avx2>`.
+The default is `auto`: on x86-64 it selects AVX2 when the generator CPU reports
+AVX2, FMA3, and F16C, otherwise AVX when available, then SSE4.1, then SSE2.
+When the CLI itself runs on 32-bit x86, it selects SSE2-32 if SSE2 is available.
+On macOS ARM64 it selects ARM64; on other non-x86 hosts it retains AVX2 as the
 cross-generation default. AVX does not
 imply AVX2, FMA3, or F16C.
+
+Compile SSE2-32 output with GCC or Clang and a working 32-bit C toolchain:
+
+```sh
+cc -m32 -std=c11 -O2 -msse2 -mno-sse3 -mno-ssse3 -mno-sse4.1 -mno-sse4.2 \
+  -mno-avx -mno-avx2 -mno-fma -mno-f16c -mno-popcnt -mno-lzcnt \
+  -mno-sse4a -mno-bmi -mno-bmi2 generated.c -lm -o generated
+```
+
+The compiler and its C library must include 32-bit development support (for
+example, the GCC multilib packages). SSE2-32 is an explicit cross-generation
+target; `auto` selects SSE2-32 only when the KBC CLI itself is running as a
+32-bit x86 program with SSE2.
 
 ## Measured instruction-kernel speedups
 

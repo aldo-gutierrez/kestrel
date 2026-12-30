@@ -8,6 +8,7 @@ const STACK_SIZE: usize = 1024 * 1024;
 pub enum AotCpu {
     Auto,
     Sse2,
+    Sse2_32,
     Sse41,
     Avx,
     Avx2,
@@ -18,7 +19,7 @@ impl AotCpu {
     fn resolve(self) -> Option<Self> {
         match self {
             Self::Auto => {
-                #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+                #[cfg(target_arch = "x86_64")]
                 {
                     if std::is_x86_feature_detected!("avx2")
                         && std::is_x86_feature_detected!("fma")
@@ -34,13 +35,17 @@ impl AotCpu {
                     }
                     return std::is_x86_feature_detected!("sse2").then_some(Self::Sse2);
                 }
+                #[cfg(target_arch = "x86")]
+                {
+                    return std::is_x86_feature_detected!("sse2").then_some(Self::Sse2_32);
+                }
                 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
                 {
                     Some(Self::Arm64)
                 }
                 #[cfg(not(any(
-                    target_arch = "x86",
                     target_arch = "x86_64",
+                    target_arch = "x86",
                     all(target_arch = "aarch64", target_os = "macos")
                 )))]
                 {
@@ -54,6 +59,7 @@ impl AotCpu {
     pub fn name(self) -> &'static str {
         match self.resolve() {
             Some(Self::Sse2) => "SSE2",
+            Some(Self::Sse2_32) => "SSE2-32",
             Some(Self::Sse41) => "SSE4.1",
             Some(Self::Avx) => "AVX",
             Some(Self::Avx2) => "AVX2",
@@ -146,6 +152,11 @@ static inline bool kbc_contains(uintptr_t base, size_t size, uintptr_t address, 
 }
 
 static inline const uint8_t *kbc_read_ptr(uint64_t address, size_t length) {
+#if UINTPTR_MAX < UINT64_MAX
+    if (address > UINTPTR_MAX) {
+        kbc_fail(\"memory read is outside module memory\");
+    }
+#endif
     const uintptr_t ptr = (uintptr_t)address;
     if (kbc_contains((uintptr_t)kbc_globals, KBC_GLOBALS_LEN, ptr, length)
             || kbc_contains((uintptr_t)kbc_rodata, KBC_RODATA_LEN, ptr, length)
@@ -157,6 +168,11 @@ static inline const uint8_t *kbc_read_ptr(uint64_t address, size_t length) {
 }
 
 static inline uint8_t *kbc_write_ptr(uint64_t address, size_t length) {
+#if UINTPTR_MAX < UINT64_MAX
+    if (address > UINTPTR_MAX) {
+        kbc_fail(\"memory write is outside writable module memory\");
+    }
+#endif
     const uintptr_t ptr = (uintptr_t)address;
     if (kbc_contains((uintptr_t)kbc_globals, KBC_GLOBALS_LEN, ptr, length)
             || kbc_contains((uintptr_t)kbc_tls, KBC_TLS_LEN, ptr, length)
@@ -272,20 +288,58 @@ static inline int64_t kbc_vsign(uint64_t value, unsigned bits) {
     return (int64_t)(value << shift) >> shift;
 }
 
+static inline uint64_t kbc_mulh_u64(uint64_t a, uint64_t b) {
+    const uint64_t a_low = (uint32_t)a;
+    const uint64_t a_high = a >> 32;
+    const uint64_t b_low = (uint32_t)b;
+    const uint64_t b_high = b >> 32;
+    const uint64_t low_product = a_low * b_low;
+    const uint64_t cross_a = a_low * b_high;
+    const uint64_t cross_b = a_high * b_low;
+    const uint64_t middle = (low_product >> 32) + (uint32_t)cross_a + (uint32_t)cross_b;
+    return a_high * b_high + (cross_a >> 32) + (cross_b >> 32) + (middle >> 32);
+}
+
+static inline uint64_t kbc_mulh_s64(uint64_t a, uint64_t b) {
+    uint64_t high = kbc_mulh_u64(a, b);
+    if ((a >> 63) != 0) high -= b;
+    if ((b >> 63) != 0) high -= a;
+    return high;
+}
+
+static inline uint64_t kbc_avg_u64(uint64_t a, uint64_t b) {
+    return (a >> 1) + (b >> 1) + (((a & 1u) + (b & 1u) + 1u) >> 1);
+}
+
+static inline int64_t kbc_floor_half_s64(int64_t value) {
+    return value >= 0 ? value / 2 : -((-(value + 1)) / 2) - 1;
+}
+
+static inline int64_t kbc_avg_s64(int64_t a, int64_t b) {
+    const int64_t half_a = kbc_floor_half_s64(a);
+    const int64_t half_b = kbc_floor_half_s64(b);
+    const uint64_t remainder = (uint64_t)(a - half_a * 2) + (uint64_t)(b - half_b * 2);
+    return half_a + half_b + (int64_t)((remainder + 1u) / 2u);
+}
+
 static inline uint64_t kbc_vgather_address(
     uint64_t base, uint64_t index, unsigned width, unsigned scale, bool is_unsigned) {
-    __int128 displacement;
     if (is_unsigned) {
-        displacement = (__int128)index * ((__int128)1 << scale);
-    } else {
-        const int64_t signed_index = kbc_vsign(index, width * 8u);
-        displacement = (__int128)signed_index * ((__int128)1 << scale);
+        return kbc_addr_index(base, index, scale);
     }
-    const __int128 address = (__int128)base + displacement;
-    if (address < 0 || address > UINT64_MAX) {
+    const int64_t signed_index = kbc_vsign(index, width * 8u);
+    if (signed_index >= 0) {
+        return kbc_addr_index(base, (uint64_t)signed_index, scale);
+    }
+    const uint64_t magnitude = (uint64_t)(-(signed_index + 1)) + 1u;
+    if (scale > 3u || magnitude > (UINT64_MAX >> scale)) {
         kbc_fail(\"vector gather address overflows\");
     }
-    return (uint64_t)address;
+    const uint64_t offset = magnitude << scale;
+    if (base < offset) {
+        kbc_fail(\"vector gather address overflows\");
+    }
+    return base - offset;
 }
 
 static inline float kbc_f16_to_f32(uint16_t bits) {
@@ -1090,12 +1144,8 @@ fn emit_instruction(
                     0x12 => format!("r[{ra}] + r[{rb}]"),
                     0x13 => format!("r[{ra}] - r[{rb}]"),
                     0x14 => format!("r[{ra}] * r[{rb}]"),
-                    0x15 => format!(
-                        "(uint64_t)(((__int128)(int64_t)r[{ra}] * (__int128)(int64_t)r[{rb}]) >> 64)"
-                    ),
-                    0x16 => format!(
-                        "(uint64_t)(((unsigned __int128)r[{ra}] * (unsigned __int128)r[{rb}]) >> 64)"
-                    ),
+                    0x15 => format!("kbc_mulh_s64(r[{ra}], r[{rb}])"),
+                    0x16 => format!("kbc_mulh_u64(r[{ra}], r[{rb}])"),
                     _ => unreachable!(),
                 }
             };

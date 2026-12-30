@@ -12,7 +12,7 @@ This document is the self-contained, authoritative reference specification for *
     
 - **RISC-V:** RV64GC with RVV 1.0 and `VLEN >= 128` bits. KBC vector registers are always 256 bits; operations select 128 or 256 logical bits. Use `LMUL=1` for V128 and `LMUL=2` (or two 128-bit groups) for V256 at `VLEN=128`; `VLEN=256` with `LMUL=1` is the preferred V256 mapping. Wider VLEN implementations must preserve each selected logical width.
 
-The bytecode semantics are portable across these architectures. This repository implements the reference interpreter and x86-64 SSE2/SSE4.1/AVX/AVX2 and macOS ARM64 AOT-to-C targets; other ARM64 platforms and RISC-V AOT are not currently implemented.
+The bytecode semantics are portable across these architectures. This repository implements the reference interpreter and 32-bit x86 SSE2, x86-64 SSE2/SSE4.1/AVX/AVX2, and macOS ARM64 AOT-to-C targets; other ARM64 platforms and RISC-V AOT are not currently implemented.
     
 
 ### 1.2 Architectural Comparison & Positioning
