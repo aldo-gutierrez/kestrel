@@ -56,6 +56,8 @@ static inline __m128i kbc_arm_mul_epu32(__m128i a, __m128i b) {
 #define _mm_set1_epi32(x) vreinterpretq_u8_s32(vdupq_n_s32(x))
 #define _mm_cvtsi64_si128(x) vreinterpretq_u8_s64(vsetq_lane_s64((x), vdupq_n_s64(0), 0))
 #define _mm_cvtsi128_si64(x) vgetq_lane_s64(vreinterpretq_s64_u8(x), 0)
+#define kbc_cvtsi64_si128(x) _mm_cvtsi64_si128(x)
+#define kbc_cvtsi128_si64(x) _mm_cvtsi128_si64(x)
 #define _mm_and_si128(a, b) vandq_u8((a), (b))
 #define _mm_xor_si128(a, b) veorq_u8((a), (b))
 #define _mm_cmpeq_epi16(a, b) vreinterpretq_u8_u16(vceqq_u16(vreinterpretq_u16_u8(a), vreinterpretq_u16_u8(b)))
