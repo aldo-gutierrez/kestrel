@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::{KbcError, Module};
+use crate::{KbcError, VerifiedModule};
 
 const HEADER_SIZE: usize = 64;
 const DIRECTORY_ENTRY_SIZE: usize = 16;
@@ -573,7 +573,7 @@ pub fn assemble(source: &str) -> Result<Vec<u8>, KbcError> {
     }
 
     // Run full KBC static verifier before returning assembled bytes.
-    Module::parse(&out)?;
+    VerifiedModule::parse(&out)?;
     Ok(out)
 }
 

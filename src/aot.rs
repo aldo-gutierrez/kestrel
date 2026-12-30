@@ -1,6 +1,6 @@
 use std::fmt::Write as _;
 
-use crate::{Function, KbcError, Module, decode_vector_opcode};
+use crate::{Function, Instruction, KbcError, Module};
 
 const STACK_SIZE: usize = 1024 * 1024;
 
@@ -49,7 +49,7 @@ impl AotCpu {
                     all(target_arch = "aarch64", target_os = "macos")
                 )))]
                 {
-                    Some(Self::Avx2)
+                    None
                 }
             }
             cpu => Some(cpu),
@@ -75,11 +75,10 @@ pub fn generate_c(module: &Module) -> Result<String, KbcError> {
 
 pub fn generate_c_for(module: &Module, cpu: AotCpu) -> Result<String, KbcError> {
     let cpu = cpu.resolve().ok_or_else(|| {
-        KbcError(
-            "AOT auto target requires SSE2 on x86; no compatible x86 target was detected".into(),
-        )
+        KbcError("AOT auto target is not supported on this host; select an explicit target for cross-generation".into())
     })?;
     let entry_func = module
+        .program
         .entry_func
         .ok_or_else(|| KbcError("AOT requires an entry function".into()))?;
     let signature = module
@@ -93,17 +92,17 @@ pub fn generate_c_for(module: &Module, cpu: AotCpu) -> Result<String, KbcError> 
             "AOT currently requires a no-argument entry returning one GPR-class value".into(),
         ));
     }
-    if !module.imports.is_empty() {
+    if !module.program.imports.is_empty() {
         return Err(KbcError(
             "AOT currently does not support imported functions".into(),
         ));
     }
-    if module.has_relocations {
+    if module.program.has_relocations {
         return Err(KbcError(
             "AOT currently does not support modules with relocations".into(),
         ));
     }
-    if module.tags.iter().any(|tag| tag.imported) {
+    if module.program.tags.iter().any(|tag| tag.imported) {
         return Err(KbcError(
             "AOT currently does not support imported exception tags".into(),
         ));
@@ -119,7 +118,11 @@ pub fn generate_c_for(module: &Module, cpu: AotCpu) -> Result<String, KbcError> 
          #include <stdlib.h>\n\
          #include <string.h>\n\n",
     );
-    crate::aot_x86::emit_header(&mut output, cpu);
+    if cpu == AotCpu::Arm64 {
+        crate::aot_arm64::emit_header(&mut output);
+    } else {
+        crate::aot_x86::emit_header(&mut output, cpu);
+    }
 
     writeln!(output, "#define KBC_RODATA_LEN {}", module.rodata.len()).unwrap();
     writeln!(output, "#define KBC_GLOBALS_LEN {}", module.globals.len()).unwrap();
@@ -643,7 +646,7 @@ static inline void kbc_exception_release(kbc_exception *exception) {
 
 ",
     );
-    for index in 0..module.functions.len() {
+    for index in 0..module.program.functions.len() {
         writeln!(
             output,
             "static inline bool kbc_fn{index}(uint64_t r[16], uint8_t vr[16][32], kbc_exception **pending);"
@@ -652,7 +655,7 @@ static inline void kbc_exception_release(kbc_exception *exception) {
     }
     output.push('\n');
 
-    for (function_index, function) in module.functions.iter().enumerate() {
+    for (function_index, function) in module.program.functions.iter().enumerate() {
         emit_function(&mut output, module, function_index, function)?;
     }
 
@@ -748,7 +751,7 @@ fn emit_function(
 ) -> Result<(), KbcError> {
     let start = function.code_word_offset;
     let end = start + function.instruction_count;
-    let words = &module.code[start..end];
+    let words = &module.program.code[start..end];
 
     writeln!(
         output,
@@ -756,7 +759,7 @@ fn emit_function(
              \x20   const uint64_t entry_sp = r[15];"
     )
     .unwrap();
-    let signature = &module.signatures[function.signature_index];
+    let signature = &module.program.signatures[function.signature_index];
     for register in v128_vector_registers(&signature.argument_types, 8) {
         writeln!(output, "    memset(vr[{register}] + 16u, 0, 16u);").unwrap();
     }
@@ -796,6 +799,7 @@ fn emit_exception_dispatch(
     .unwrap();
 
     let mut region_index = module
+        .program
         .eh_regions
         .iter()
         .enumerate()
@@ -808,9 +812,9 @@ fn emit_exception_dispatch(
         .map(|(index, _)| index);
 
     while let Some(index) = region_index {
-        let region = &module.eh_regions[index];
-        for clause in
-            &module.eh_clauses[region.clause_start..region.clause_start + region.clause_count]
+        let region = &module.program.eh_regions[index];
+        for clause in &module.program.eh_clauses
+            [region.clause_start..region.clause_start + region.clause_count]
         {
             let condition = match clause.kind {
                 0 | 1 => format!("(*pending)->tag == {}u", clause.tag_index),
@@ -826,8 +830,8 @@ fn emit_exception_dispatch(
             )
             .unwrap();
             if matches!(clause.kind, 0 | 1) {
-                let tag = &module.tags[clause.tag_index as usize];
-                let signature = &module.signatures[tag.signature_index];
+                let tag = &module.program.tags[clause.tag_index as usize];
+                let signature = &module.program.signatures[tag.signature_index];
                 let gpr_count = signature
                     .argument_types
                     .iter()
@@ -903,12 +907,13 @@ fn emit_instruction(
     pc: usize,
     word: u32,
 ) -> Result<(), KbcError> {
-    let raw_opcode = (word >> 24) as u8;
-    let (opcode, vector_bytes) = decode_vector_opcode(raw_opcode).unwrap_or((raw_opcode, 32));
-    let word = (word & 0x00FF_FFFF) | (u32::from(opcode) << 24);
-    let rd = ((word >> 20) & 0xF) as usize;
-    let ra = ((word >> 16) & 0xF) as usize;
-    let rb = ((word >> 12) & 0xF) as usize;
+    let instruction = Instruction::decode(word);
+    let opcode = instruction.opcode;
+    let vector_bytes = instruction.vector_bytes;
+    let word = instruction.canonical_word();
+    let rd = instruction.rd();
+    let ra = instruction.ra();
+    let rb = instruction.rb();
     let next = pc + 1;
 
     match opcode {
@@ -975,7 +980,7 @@ fn emit_instruction(
         }
         0x07 => {
             let target = (word & 0x00FF_FFFF) as usize;
-            if target >= module.functions.len() {
+            if target >= module.program.functions.len() {
                 return Err(unsupported(
                     function_index,
                     pc,
@@ -983,8 +988,9 @@ fn emit_instruction(
                     "invalid direct call",
                 ));
             }
-            let callee_saved_mask = module.functions[target].callee_saved_mask;
-            let target_signature = &module.signatures[module.functions[target].signature_index];
+            let callee_saved_mask = module.program.functions[target].callee_saved_mask;
+            let target_signature =
+                &module.program.signatures[module.program.functions[target].signature_index];
             writeln!(
                 output,
                 "    if ((r[15] & 31u) != 0) kbc_fail(\"stack pointer is not 32-byte aligned at call\");\n\
@@ -1037,7 +1043,7 @@ fn emit_instruction(
             .unwrap();
         }
         0x0A => {
-            let signature = &module.signatures[function.signature_index];
+            let signature = &module.program.signatures[function.signature_index];
             for register in v128_vector_registers(&signature.return_types, 2) {
                 writeln!(output, "    memset(vr[{register}] + 16u, 0, 16u);").unwrap();
             }
@@ -1945,7 +1951,7 @@ fn emit_instruction(
         }
         0x73 => {
             let target = (word & 0x000F_FFFF) as usize;
-            if target >= module.functions.len() {
+            if target >= module.program.functions.len() {
                 return Err(unsupported(
                     function_index,
                     pc,
@@ -1997,8 +2003,8 @@ fn emit_instruction(
                      \x20   *pending = kbc_exception_create({tag_index}u, r, vr);"
             )
             .unwrap();
-            let tag = &module.tags[tag_index as usize];
-            let signature = &module.signatures[tag.signature_index];
+            let tag = &module.program.tags[tag_index as usize];
+            let signature = &module.program.signatures[tag.signature_index];
             for register in v128_vector_registers(&signature.argument_types, 8) {
                 writeln!(
                     output,
@@ -2169,4 +2175,33 @@ pub(crate) fn unsupported(function: usize, pc: usize, opcode: u8, detail: &str) 
     KbcError(format!(
         "AOT C backend does not support {detail} (function {function}, instruction {pc}, opcode 0x{opcode:02X})"
     ))
+}
+
+#[cfg(all(
+    test,
+    not(any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        all(target_arch = "aarch64", target_os = "macos")
+    ))
+))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_rejects_unsupported_host_but_explicit_targets_remain_available() {
+        let bytes = crate::assemble(
+            ".sig main_sig () -> (u64)\n.entry main\n.func main main_sig\n  ret\n.end\n",
+        )
+        .unwrap();
+        let module = Module::parse(&bytes).unwrap();
+        assert_eq!(AotCpu::Auto.name(), "unsupported");
+        assert!(
+            generate_c_for(&module, AotCpu::Auto)
+                .unwrap_err()
+                .0
+                .contains("select an explicit target")
+        );
+        assert!(generate_c_for(&module, AotCpu::Avx2).is_ok());
+    }
 }

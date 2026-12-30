@@ -1,6 +1,4 @@
-pub(crate) fn emit_compatibility_layer(output: &mut String) {
-    output.push_str(
-        r#"static inline __m128i kbc_sse2_extend128(
+static inline __m128i kbc_sse2_extend128(
         __m128i input, unsigned source_width, unsigned destination_width, bool signed_lanes) {
     uint8_t source[16], destination[16] = {0};
     memcpy(source, &input, sizeof(source));
@@ -89,6 +87,3 @@ static inline __m128i kbc_sse2_mulhrs_epi16(__m128i a, __m128i b) {
 #define _mm_maddubs_epi16(a, b) kbc_sse2_maddubs_epi16((a), (b))
 #define _mm_mulhrs_epi16(a, b) kbc_sse2_mulhrs_epi16((a), (b))
 
-"#,
-    );
-}

@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
-use crate::{KbcError, Module};
+use crate::{KbcError, VerifiedModule};
 
 const HEADER_SIZE: usize = 64;
 const DIRECTORY_ENTRY_SIZE: usize = 16;
@@ -9,7 +9,7 @@ const FUNCTION_RECORD_SIZE: usize = 24;
 
 pub fn disassemble(bytes: &[u8]) -> Result<String, KbcError> {
     // Verify the module before disassembling.
-    let _module = Module::parse(bytes)?;
+    VerifiedModule::parse(bytes)?;
 
     let section_count = read_u32(bytes, 24) as usize;
     let entry_func = read_u32(bytes, 28);
@@ -357,10 +357,9 @@ fn format_mem_imm(ra: u32, imm: i64) -> String {
 }
 
 fn disassemble_instruction(word: u32, pc: usize, import_names: &[String]) -> String {
-    let opcode = (word >> 24) as u8;
-    if let Some((base_opcode, 16)) = crate::decode_vector_opcode(opcode) {
-        let base_word = (word & 0x00FF_FFFF) | (u32::from(base_opcode) << 24);
-        let decoded = disassemble_instruction_base(base_word, pc, import_names);
+    let instruction = crate::Instruction::decode(word);
+    if instruction.vector_bytes == 16 {
+        let decoded = disassemble_instruction_base(instruction.canonical_word(), pc, import_names);
         if let Some((mnemonic, operands)) = decoded.split_once(' ') {
             return format!("{mnemonic}.v128 {operands}");
         }

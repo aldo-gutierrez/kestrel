@@ -71,6 +71,11 @@ portable. The reference interpreter limits global and
 TLS memory to 256 MiB each, each guest stack to 1 MiB, call depth to 1024, and
 execution to 10 million instructions.
 
+For embedding, `VerifiedModule::parse` verifies a program once, and
+`instantiate` creates independent runtime instances with their own globals,
+stack, TLS, and relocations. `Module::parse` remains a shortcut for parsing
+and instantiating one instance.
+
 ```text
 cargo test
 cargo run -- asm path\to\program.kasm -o path\to\module.kbc
@@ -119,6 +124,8 @@ Its CPU target defaults to `auto` (ARM64 on Apple Silicon); use `--cpu arm64`
 for macOS ARM64, `--cpu sse2-32` for 32-bit x86 with SSE2 (compile generated C
 with `-m32 -msse2`), `--cpu sse2` for x86-64 SSE2-baseline CPUs,
 `--cpu sse4.1` for SSE4.1-only CPUs, or `--cpu avx` for AVX-only CPUs.
+On hosts without an auto target, select an explicit target to generate C for
+another architecture.
 The executable is native Rust code. The AOT backend emits direct C control
 flow, scalar operations, vector lowerings for V128 and V256 aliases, and supported
 TLS/exception paths;

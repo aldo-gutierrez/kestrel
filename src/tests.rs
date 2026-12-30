@@ -3035,6 +3035,77 @@ fn build_module_with_sections(
 }
 
 #[test]
+fn verified_program_instances_have_independent_memory_and_relocations() {
+    let rodata = [0u8; 24];
+    let data = 7u64.to_le_bytes();
+    let tdata = [0u8; 8];
+    let mut reloc = [0u8; 64];
+    reloc[0..4].copy_from_slice(&1u32.to_le_bytes());
+    reloc[16..20].copy_from_slice(&1u32.to_le_bytes());
+    reloc[20..24].copy_from_slice(&8u32.to_le_bytes());
+    reloc[24..28].copy_from_slice(&1u32.to_le_bytes());
+    reloc[32..36].copy_from_slice(&1u32.to_le_bytes());
+    reloc[36..40].copy_from_slice(&16u32.to_le_bytes());
+    reloc[40..44].copy_from_slice(&3u32.to_le_bytes());
+    reloc[48..52].copy_from_slice(&12u32.to_le_bytes());
+    reloc[56..60].copy_from_slice(&2u32.to_le_bytes());
+    let sigs = [0, 0, 0, 1, 7, 0, 0, 0];
+    let mut funcs = [0u8; FUNCTION_RECORD_SIZE];
+    funcs[4..8].copy_from_slice(&1u32.to_le_bytes());
+    let code = 0x0A00_0000u32.to_le_bytes();
+    let bytes = build_module_with_sections(
+        &[
+            (1, &rodata, 32),
+            (2, &data, 32),
+            (4, &reloc, 4),
+            (5, &sigs, 4),
+            (8, &funcs, 8),
+            (9, &code, 4),
+            (12, &tdata, 32),
+        ],
+        8,
+        0,
+    );
+    let verified = VerifiedModule::parse(&bytes).unwrap();
+    let mut first = verified.instantiate().unwrap();
+    let mut second = verified.clone().instantiate().unwrap();
+    assert!(Arc::ptr_eq(&first.program, &second.program));
+
+    for instance in [&mut first, &mut second] {
+        let relocated_global = u64::from_le_bytes(instance.rodata[..8].try_into().unwrap());
+        assert_eq!(relocated_global, instance.globals.as_ptr() as usize as u64);
+        let relocated_bss = u64::from_le_bytes(instance.rodata[8..16].try_into().unwrap());
+        assert_eq!(relocated_bss, relocated_global + 8);
+        assert_eq!(
+            u64::from_le_bytes(instance.rodata[16..24].try_into().unwrap()),
+            0
+        );
+        let tls = instance.ensure_current_tls().unwrap();
+        let relocated_rodata = instance.load_scalar(tls, 8, false).unwrap();
+        assert_eq!(relocated_rodata, instance.rodata.as_ptr() as usize as u64);
+    }
+
+    first.globals[0] = 42;
+    assert_eq!(second.globals[0], 7);
+    assert_eq!(verified.instantiate().unwrap().globals[0], 7);
+}
+
+#[test]
+fn verified_program_rejects_invalid_relocations_before_instantiation() {
+    let sigs = [0, 0, 0, 1, 7, 0, 0, 0];
+    let mut funcs = [0u8; FUNCTION_RECORD_SIZE];
+    funcs[4..8].copy_from_slice(&1u32.to_le_bytes());
+    let code = 0x0A00_0000u32.to_le_bytes();
+    let reloc = [0u8; 16];
+    let bytes = build_module_with_sections(
+        &[(4, &reloc, 4), (5, &sigs, 4), (8, &funcs, 8), (9, &code, 4)],
+        0,
+        0,
+    );
+    assert!(VerifiedModule::parse(&bytes).is_err());
+}
+
+#[test]
 fn executes_tls_per_thread_with_relocations_and_tbss() {
     let rodata = 100u64.to_le_bytes();
     let mut tdata = [0u8; 16];

@@ -4,13 +4,6 @@ use crate::KbcError;
 use crate::aot::{sign_extend, unsupported, vector_width};
 
 pub(crate) fn emit_header(output: &mut String, cpu: crate::aot::AotCpu) {
-    if cpu == crate::aot::AotCpu::Arm64 {
-        output.push_str(include_str!("aot_arm64.h"));
-        crate::aot_x86_avx::emit_compatibility_layer(output);
-        crate::aot_x86_sse41::emit_compatibility_layer(output);
-        crate::aot_x86_sse2::emit_compatibility_layer(output);
-        return;
-    }
     output.push_str(
         r#"#include <immintrin.h>
 #if defined(__GNUC__) || defined(__clang__)
@@ -67,9 +60,9 @@ pub(crate) fn emit_header(output: &mut String, cpu: crate::aot::AotCpu) {
 
 "#,
             );
-            crate::aot_x86_avx::emit_compatibility_layer(output);
-            crate::aot_x86_sse41::emit_compatibility_layer(output);
-            crate::aot_x86_sse2::emit_compatibility_layer(output);
+            output.push_str(include_str!("aot_x86_avx_compat.h"));
+            output.push_str(include_str!("aot_x86_sse41_compat.h"));
+            output.push_str(include_str!("aot_x86_sse2_compat.h"));
         }
         crate::aot::AotCpu::Sse2_32 => {
             output.push_str(
@@ -86,9 +79,9 @@ pub(crate) fn emit_header(output: &mut String, cpu: crate::aot::AotCpu) {
 
 "#,
             );
-            crate::aot_x86_avx::emit_compatibility_layer(output);
-            crate::aot_x86_sse41::emit_compatibility_layer(output);
-            crate::aot_x86_sse2::emit_compatibility_layer(output);
+            output.push_str(include_str!("aot_x86_avx_compat.h"));
+            output.push_str(include_str!("aot_x86_sse41_compat.h"));
+            output.push_str(include_str!("aot_x86_sse2_compat.h"));
         }
         crate::aot::AotCpu::Sse41 => {
             output.push_str(
@@ -103,8 +96,8 @@ pub(crate) fn emit_header(output: &mut String, cpu: crate::aot::AotCpu) {
 
 "#,
             );
-            crate::aot_x86_avx::emit_compatibility_layer(output);
-            crate::aot_x86_sse41::emit_compatibility_layer(output);
+            output.push_str(include_str!("aot_x86_avx_compat.h"));
+            output.push_str(include_str!("aot_x86_sse41_compat.h"));
         }
         crate::aot::AotCpu::Avx => {
             output.push_str(
@@ -120,7 +113,7 @@ pub(crate) fn emit_header(output: &mut String, cpu: crate::aot::AotCpu) {
 "#,
             );
             output.push_str("#define KBC_AVX_TARGET 1\n");
-            crate::aot_x86_avx::emit_compatibility_layer(output);
+            output.push_str(include_str!("aot_x86_avx_compat.h"));
         }
         crate::aot::AotCpu::Avx2 => {
             output.push_str(

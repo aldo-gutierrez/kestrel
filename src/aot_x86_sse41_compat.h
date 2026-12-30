@@ -1,6 +1,4 @@
-pub(crate) fn emit_compatibility_layer(output: &mut String) {
-    output.push_str(
-        r#"typedef struct {
+typedef struct {
     float lane[8];
 } kbc_sse41_f32x8;
 
@@ -417,6 +415,3 @@ static inline kbc_avx1_i256 kbc_sse41_to_i_pd(kbc_sse41_f64x4 value) {
 #define _mm256_castsi256_ps(a) kbc_sse41_from_i((a))
 #define _mm256_castsi256_pd(a) kbc_sse41_from_i_pd((a))
 
-"#,
-    );
-}

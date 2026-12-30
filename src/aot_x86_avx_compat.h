@@ -1,6 +1,4 @@
-pub(crate) fn emit_compatibility_layer(output: &mut String) {
-    output.push_str(
-        r#"typedef struct {
+typedef struct {
     uint8_t bytes[32];
 } kbc_avx1_i256;
 
@@ -619,6 +617,3 @@ static inline __m256d kbc_avx1_fma_pd(__m256d a, __m256d b, __m256d c, unsigned 
 #define _mm256_castsi256_pd(a) kbc_avx1_to_pd((a))
 #endif
 
-"#,
-    );
-}

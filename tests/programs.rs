@@ -1,10 +1,38 @@
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use kestrel::{GuestRegisters, HostRegistry, Module};
+use kestrel::{GuestRegisters, HostRegistry, Module, VerifiedModule};
 
 extern "C" fn host_transform(worker_id: u64, job_index: u64) -> u64 {
     (worker_id << 32) | job_index
+}
+
+#[test]
+fn verified_program_instances_execute_with_independent_globals() {
+    let bytes = kestrel::assemble(
+        r#"
+        .sig main_sig () -> (u64)
+        .entry main
+        .data
+        counter:
+          .u64 7
+        .end
+        .func main main_sig
+          lea.global r1, counter
+          ld.u64 r0, [r1]
+          addi r0, r0, 1
+          st.u64 r0, [r1]
+          ret
+        .end
+        "#,
+    )
+    .unwrap();
+    let program = VerifiedModule::parse(&bytes).unwrap();
+    let mut first = program.instantiate().unwrap();
+    let mut second = program.instantiate().unwrap();
+    assert_eq!(first.run().unwrap().r0, 8);
+    assert_eq!(first.run().unwrap().r0, 9);
+    assert_eq!(second.run().unwrap().r0, 8);
 }
 
 #[test]
