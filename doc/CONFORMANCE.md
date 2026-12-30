@@ -18,15 +18,15 @@ The suite currently checks:
   through the AOT C generator. It covers one representative encoding of each
   scalar integer, scalar floating-point, and vector opcode; a MinGW command in
   `examples/programs/README.md` compiles and runs its generated C.
-- The `gpr_type_conformance.kasm` fixture exercises capability-gated i32 and
+- The `gpr_type_conformance.kasm` fixture exercises always-enabled i32 and
   GPR-held f32 selector families and is compared between the interpreter and
   generated AOT C by the cross-language parity script.
-- Interpreter unit tests cover operation semantics, capability-gated features,
+- Interpreter unit tests cover operation semantics, optional capabilities,
   malformed encodings and modules; CLI integration tests cover user-facing
   assembly, verification, disassembly and execution.
-- `CAP_V128` tests cover alias encoding and byte-for-byte round trips, 128-bit
+- V128 tests cover alias encoding and byte-for-byte round trips, 128-bit
   memory widths, active-lane/reduction/permute behavior, upper-half zeroing,
-  internal signatures/calls, exception payloads, and capability/tail-call
+  internal signatures/calls, exception payloads, and tail-call
   validation.
 
 For compiler-backed cross-language checks, run

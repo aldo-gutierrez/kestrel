@@ -6,7 +6,7 @@ The table is a lowering specification, not a claim that every row is implemented
 The initial `kbc aot` C backend lowers scalar integer control flow, arithmetic,
 division/remainder, bit counts, extensions, loads/stores, bitcasts, rotates,
 byte swaps, overflow operations, and address calculations, including the
-capability-gated i32 selectors. Its scalar
+always-enabled i32 selectors. Its scalar
 floating-point lowering covers `f32`/`f64` arithmetic, explicit FMA, square
 root, sign operations, min/max, comparisons, rounding, and integer/float
 conversions, including GPR-held f32 forms implemented by bit-moving between
@@ -19,7 +19,7 @@ complex lane handling. The `cpu_instruction_conformance` program compiles and
 runs a representative encoding of each scalar/FP/vector opcode; it does not
 exhaust all types, flags, or edge cases. Other unsupported opcodes are rejected
 during generation rather than interpreted or silently approximated.
-`CAP_V128` aliases use the low 128 bits of the same `vr` register and clear the
+V128 aliases use the low 128 bits of the same `vr` register and clear the
 upper half of vector results. The generated AOT path uses AVX2 intrinsics over
 the full vector where lane-independent behavior permits it, and scalar
 width-limited paths for operations such as reverse, reduction, and narrowing.
@@ -156,14 +156,14 @@ math-library functions and must be linked accordingly (for GCC, add `-lm`).
 | `tls.addr` | Thread-local model-specific TLS load | 1-4 | 2-12 | ELF `gs:`, Mach-O TLV, or PE TLS callback; a backend-specific relocation is required. |
 | `alu.ovf` | `add/sub/mul` + `seto`/`setc` | 2-5 | 2-15 | Add/sub/signed-multiply overflow flag maps to GPR `rc`; `rd != rc` is required. |
 | `trap.cond` | `cmp` + `jcc` + `ud2` cold stub | 2-3 | 1-3 | The trap code remains imm12; trap branch is cold in hot loops. |
-| `eh.throw` | Side-table unwinder or pending-exception slot | 2-8 | 5-30 | `CAP_EH`; no native exception instruction is implied. |
+| `eh.throw` | Side-table unwinder or pending-exception slot | 2-8 | 5-30 | Always-enabled KBC exception handling; no native exception instruction is implied. |
 | `eh.throw.ref` | Side-table unwind plus opaque `exnref` check | 2-8 | 5-30 | Null reference traps and is not catchable. |
 | `eh.drop` | Host/runtime reference release | 1-4 | 2-12 | Null handle is a no-op. |
 | `pause` | `pause` | 1 | 1-3 | Spin-loop hint only; no observable synchronization. |
-| `vgather` (`0x6D`, `CAP_VGATHER`) | `vpgatherdd/qq`, `vgatherdps/qpd` (copy `vr14`→`vr15` if masked) | 2-8 | 6-32 | AOT retains a checked scalar loop; signed-i32 AVX2 gather was 29/30 paired wins and was reverted. |
+| `vgather` (`0x6D`) | `vpgatherdd/qq`, `vgatherdps/qpd` (copy `vr14`→`vr15` if masked) | 2-8 | 6-32 | Always-enabled KBC operation; AOT retains a checked scalar loop because signed-i32 AVX2 gather was 29/30 paired wins and was reverted. |
 | `vdot4` (`0x6E`, `CAP_AI_ML`) | AVX-VNNI/INT8 `vpdpb{ss,uu,us}d[s]`; AVX2 fallback: widening `vpmovsxbw`/`vpmovzxbw` + `vpmaddwd` + `vpaddd` | 1-14 | 3-42 | Exact 32-bit sum; do not use raw `vpmaddubsw` when `-128 × -128` saturation can occur. |
 | `0x7E-0x7F` | Illegal | 0 | 0 | These are the remaining reserved core opcode slots and must be rejected by the verifier. |
-| `0xAC-0xB2`, `0xCC-0xEF` | V128 aliases with `CAP_V128` | 1-16 | 1-48 | These reserved-bank aliases select 16 logical bytes without changing base opcode meanings. |
+| `0xAC-0xB2`, `0xCC-0xEF` | V128 aliases | 1-16 | 1-48 | These reserved-bank aliases select 16 logical bytes without changing base opcode meanings. |
 | Other `0x80-0xFD` | Dispatch only when the matching capability is supported | 1-16 | 1-48 | Use host feature checks and an allocated extension specification. |
 | `0xFE` / `0xFF` | Illegal in v1.0 | 0 | 0 | Reserved escape encodings; do not emit in v1.0. |
 | **AVX-512 optional: `vload.masked` / `vstore.masked`** | AVX-512BW/F/D/Q masked loads and stores | 1-8 | 1-24 | Accelerates 8/16/32/64-bit masked memory operations; not required for the AVX2 lowering. |
@@ -171,7 +171,7 @@ math-library functions and must be linked accordingly (for GCC, add `-lm`).
 | **AVX-512 optional: `vmul` (`i64`)** | `vpmullq` | 1-8 | 1-24 | Removes the AVX2 unsigned-32x32 plus shifts/add emulation sequence. |
 | **AVX-512 optional: `vshift.gpr` / `vshift.vr` (`i64`, arithmetic)** | `vpsraq` or EVEX variable shifts | 1-8 | 1-24 | Removes AVX2 sign-extension/emulation sequences. |
 | **AVX-512 optional: `vmask.test` / `vselect`** | Native mask (`k`) registers plus masked/merge instructions | 1-8 | 1-24 | One-bit lane masks may replace YMM sign-MSB masks, but must be converted back to the opaque `vr14` contract. |
-| **AVX-512 optional: gathers** | `vgatherdps/pd/qps/qd` / masked gather variants | 1-8 | 3-32 | Used only when `CAP_VGATHER` is enabled and the required gather subset is detected. |
+| **AVX-512 gather acceleration** | `vgatherdps/pd/qps/qd` / masked gather variants | 1-8 | 3-32 | Used only when the required gather subset is detected; scalar lowering remains valid. |
 | **Fusion: `vload` + lane arithmetic** | Memory operand on `vaddps/pd`/`vpadd*`/`vmul*` | 1-6 | 1-18 | Fuse only when no alias, trap, or load-order dependency intervenes. |
 | **Fusion: `vbroadcast` + lane arithmetic** | `vbroadcast*` memory-to-YMM plus memory/register arithmetic | 1-6 | 1-18 | Use when KBC source is a broadcasted constant or scalar loaded at a stable address. |
 | **Fusion: `vcmp` + `vselect`** | Compare mask directly to `vblendv*`/`vpblendvb` | 1-6 | 1-18 | Eliminate mask materialization by keeping AVX2 MSB-mask semantics in YMM. |

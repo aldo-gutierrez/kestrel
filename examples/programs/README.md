@@ -39,7 +39,7 @@ implementations:
 - `cpu_instruction_conformance.c` — scalar C reference for the expected
   VDOT4/GATHER reduction result.
 - `cpu_instruction_conformance.rs` — Rust reference for the same result.
-- `v128_width.kasm` — `CAP_V128` smoke fixture covering a V256 input passed
+- `v128_width.kasm` — always-available V128 smoke fixture covering a V256 input passed
   through a V128 fastcall signature, V128 permute/reduction, and upper-half
   normalization, masked gather, dot product, FMA, and conversion; it returns
   `569`.
@@ -125,7 +125,7 @@ contribute to `result=594`. It checks assembly, AOT generation, compilation,
 and execution; it is not exhaustive coverage of every instruction's lane
 types, flags, or edge cases.
 
-The GPR-type fixture separately exercises capability-gated i32 and GPR-held
+The GPR-type fixture separately exercises always-enabled i32 and GPR-held
 f32 instructions and is compiled and compared by the cross-language parity
 script.
 

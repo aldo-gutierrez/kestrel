@@ -1,10 +1,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
-use crate::{
-    CAP_AI_ML, CAP_AI_TYPES, CAP_ATOMICS, CAP_EH, CAP_FMA_STRICT, CAP_GPR_TYPES, CAP_TLS, CAP_V128,
-    CAP_VGATHER, KbcError, Module,
-};
+use crate::{CAP_AI_ML, CAP_AI_TYPES, KbcError, Module};
 
 const HEADER_SIZE: usize = 64;
 const DIRECTORY_ENTRY_SIZE: usize = 16;
@@ -54,17 +51,7 @@ pub fn disassemble(bytes: &[u8]) -> Result<String, KbcError> {
     writeln!(out, "; KBC v1.0 disassembly").unwrap();
 
     // Capabilities
-    for (bit, name) in [
-        (CAP_ATOMICS, "CAP_ATOMICS"),
-        (CAP_FMA_STRICT, "CAP_FMA_STRICT"),
-        (CAP_AI_TYPES, "CAP_AI_TYPES"),
-        (CAP_TLS, "CAP_TLS"),
-        (CAP_EH, "CAP_EH"),
-        (CAP_VGATHER, "CAP_VGATHER"),
-        (CAP_AI_ML, "CAP_AI_ML"),
-        (CAP_GPR_TYPES, "CAP_GPR_TYPES"),
-        (CAP_V128, "CAP_V128"),
-    ] {
+    for (bit, name) in [(CAP_AI_TYPES, "CAP_AI_TYPES"), (CAP_AI_ML, "CAP_AI_ML")] {
         if required_caps & bit != 0 {
             writeln!(out, ".cap {name}").unwrap();
         }

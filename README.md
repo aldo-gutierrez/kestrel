@@ -7,11 +7,14 @@ The fixed-width instructions and linear-pass verification are intended to make K
 
 The project roadmap includes exploring support for running .NET CLR, Java Virtual Machine bytecode, Python, PHP, WebAssembly, and other bytecode formats on top of KBC, as well as future bytecode-to-bytecode translation. These are planned directions, not capabilities provided by the current implementation.
 
+See [WASM3_PLAN.md](WASM3_PLAN.md) for the proposed WebAssembly Core 3.0
+comparison and bytecode translation roadmap.
+
 See
 
 [SPEC.md](doc/SPEC.md) for more details.
 
-[V128.md](doc/V128.md) for the capability-gated 128-bit vector mode and
+[V128.md](doc/V128.md) for the always-available 128-bit vector mode and
 encoding rules.
 
 [MATRIX.md](doc/MATRIX.md) for a language and runtime matrix.
@@ -22,27 +25,27 @@ workloads and benchmark contract.
 ## Rust reference interpreter
 
 The Rust reference interpreter parses and verifies KBC v1.0 modules before
-execution and implements all 126 allocated v1.0 base opcodes (120 core + 6 optional
-v1.0 capability-gated opcodes for `CAP_TLS`, `CAP_EH`, `CAP_VGATHER`,
-and `CAP_AI_ML`), plus `CAP_AI_TYPES` (`f16`/`bf16` ↔ `f32` via
-`vcvt.widen`/`vcvt.narrow`): scalar integer and control-flow instructions, scalar
-floating-point arithmetic/FMA/rounding/conversions, direct/indirect and tail
+execution and implements all 126 allocated v1.0 base opcodes. TLS, exception
+handling, atomics, strict single-rounded FMA, gather loads, V128 operations,
+and typed GPR selectors are always enabled. The only optional capabilities are
+`CAP_AI_TYPES` (`f16`/`bf16` ↔ `f32` via `vcvt.widen`/`vcvt.narrow`) and
+`CAP_AI_ML` (`vdot4`). The interpreter implements scalar integer and
+control-flow instructions, scalar floating-point arithmetic/FMA/rounding/conversions, direct/indirect and tail
 calls (including typed `call.ind` / `call.ind.tail`), global, fixed-frame
 stack, and per-thread TLS memory (`.tdata`/`.tbss`, `tls.addr`), structured
 exception handling (`.tags`/`.eh`, `exnref`, `eh.throw`/`eh.throw.ref`/
 `eh.drop`, and host-signaled imported tag exceptions), indexed scalar access,
 constants, load-time relocations, library modules (`entry_func = 0xFFFFFFFF`),
-C11 atomics (`CAP_ATOMICS`) backed by synchronized Rust atomic operations,
-strict single-rounded FMA (`CAP_FMA_STRICT`), the full v1.0 vector
-instruction set (arithmetic, memory, masked loads/stores, indexed `vgather`,
-quantized 8-bit `vdot4`, lane-wise `vpopcnt`, masks, conversions, shuffles, permutes,
-widening/narrowing including `f16`/`bf16`, rounding averages, and horizontal
-reductions). `CAP_V128` adds 128-bit aliases for these operations using the
-existing `vr` bank and zeroes the upper half of vector results. Scalar integer
+C11 atomics backed by synchronized Rust atomic operations, strict single-rounded
+FMA, and the full v1.0 vector instruction set (arithmetic, memory, masked
+loads/stores, indexed `vgather`, quantized 8-bit `vdot4`, lane-wise `vpopcnt`,
+masks, conversions, shuffles, permutes, widening/narrowing including
+`f16`/`bf16`, rounding averages, and horizontal reductions). V128 aliases use
+the existing `vr` bank and zero the upper half of vector results. Scalar integer
 instructions include `pext`, `pdep`, and width-selected
-CRC-32C updates. `CAP_GPR_TYPES` adds capability-gated i32 scalar selectors and
-GPR-held f32 scalar instructions plus the internal `f32.gpr` signature type;
-it reuses reserved selectors without allocating opcodes or changing KBC v1.0.
+CRC-32C updates. Typed i32 scalar selectors and GPR-held f32 scalar instructions
+plus the internal `f32.gpr` signature type use reserved selectors without
+allocating opcodes or changing KBC v1.0.
 Unsuffixed integer operations remain 64-bit, and ordinary f32 signatures and
 scalar FP instructions remain routed through `vr`. Modules can resolve imports through the Rust `Host` callback
 interface (with safe `GuestMemory` read/write access to `.rodata`, globals,
@@ -53,11 +56,15 @@ internal calls and `extern c` signatures support stack-overflow arguments,
 while tail calls strictly enforce register-only arguments per the
 specification.
 
+`CAP_AI_TYPES` and `CAP_AI_ML` are the only capability bits. Their `.cap`
+directives are optional unless a module uses the corresponding feature; all
+other v1.0 features are enabled without capability flags.
+
 Known scope boundaries: `f32.gpr` is internal fastcall-only and is rejected
 for `extern c` signatures; vector-by-value `extern c` signatures (`v128` and
 `v256`) remain rejected; raw dynamic `*const c_void` OS C ABI trampolines are
-deferred to the JIT/AOT backend, and v2.0 (`0xFE`/`0xFF`, `CAP_MATH_EXT`)
-extensions are not implemented. i32 and GPR-f32 semantics are architecture
+deferred to the JIT/AOT backend, and v2.0 (`0xFE`/`0xFF`) extensions are not
+implemented. i32 and GPR-f32 semantics are architecture
 portable, but native ARM64 and RISC-V backends are not implemented in this
 repository. The reference interpreter limits global and
 TLS memory to 256 MiB each, each guest stack to 1 MiB, call depth to 1024, and

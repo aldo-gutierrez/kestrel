@@ -21,7 +21,7 @@ KBC implementation and a C/SIMDe AOT result.
   benchmark repetitions with each performance result.
 
 The first four programs are deterministic compute/data workloads. The fifth
-focuses on host integration and capability-gated runtime behavior, so its
+focuses on host integration and always-enabled runtime behavior, so its
 thread count and host callbacks are part of its input contract.
 
 ## Programs

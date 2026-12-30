@@ -228,7 +228,7 @@ fn assembles_verifies_disassembles_and_executes_scalar_vector_corpus() {
 #[test]
 fn roundtrips_control_memory_atomic_and_capability_opcodes() {
     let source = r#"
-        .cap CAP_ATOMICS CAP_TLS CAP_EH CAP_VGATHER CAP_AI_ML
+        .cap CAP_AI_ML
         .sig main_sig () -> (u64)
         .sig host_sig extern_c () -> (u64)
         .sig tag_sig () -> ()

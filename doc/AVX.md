@@ -2,7 +2,7 @@
 
 The mappings below assume AVX1-capable x86-64 with 256-bit YMM state enabled by the OS. AVX1 has no AVX2 256-bit integer instructions; implement integer vectors as independent 128-bit halves or with scalar/SSE fallbacks. Every real-world AVX1 CPU has the x86-64-v2 baseline, including SSE3/SSSE3/SSE4.1/SSE4.2 and POPCNT, but strict runtime dispatch should still verify every CPUID flag actually used.
 
-`CAP_V128` aliases use the low 128-bit XMM view and clear bytes 16–31 of
+V128 aliases use the low 128-bit XMM view and clear bytes 16–31 of
 vector results. V256 operations continue to use the existing full-width
 semantics.
 
@@ -130,11 +130,11 @@ FMA3 is not guaranteed by AVX1. Sandy Bridge and Ivy Bridge have AVX1 but not FM
 | `tls.addr` | Thread-local model-specific TLS load | 1-4 | 2-12 | ELF `fs/gs:`, Mach-O TLV, or PE TLS callback; backend-specific relocation is required. |
 | `alu.ovf` | `add/sub/mul` + `seto`/`setc` | 2-5 | 2-15 | Add/sub/signed-multiply overflow flag maps to GPR `rc`; `rd != rc` is required. |
 | `trap.cond` | `cmp` + `jcc` + `ud2` cold stub | 2-3 | 1-3 | The trap code remains imm12; trap branch is cold in hot loops. |
-| `eh.throw` | Side-table unwinder or pending-exception slot | 2-8 | 5-30 | `CAP_EH`; no native exception instruction is implied. |
+| `eh.throw` | Side-table unwinder or pending-exception slot | 2-8 | 5-30 | Always-enabled KBC exception handling; no native exception instruction is implied. |
 | `eh.throw.ref` | Side-table unwind plus opaque `exnref` check | 2-8 | 5-30 | Null reference traps and is not catchable. |
 | `eh.drop` | Host/runtime reference release | 1-4 | 2-12 | Null handle is a no-op. |
 | `pause` | `pause` | 1 | 1-3 | Spin-loop hint only; no observable synchronization. |
-| `vgather` (`0x6D`, `CAP_VGATHER`) | Extract indices + scalar `mov` + pack low/high XMM | 12-28 | 12-84 | AVX1 has no hardware gather; lower via scalar lane loop while keeping inactive lanes fault-safe. |
+| `vgather` (`0x6D`) | Extract indices + scalar `mov` + pack low/high XMM | 12-28 | 12-84 | AVX1 has no hardware gather; lower via scalar lane loop while keeping inactive lanes fault-safe. |
 | `vdot4` (`0x6E`, `CAP_AI_ML`) | Split XMM widening `vpmov*xbw` + `vpmaddwd` + `vpaddd` | 12-24 | 12-72 | Exact 32-bit accumulation across both 128-bit halves. |
 | `vpopcnt` / `pext` / `pdep` / `crc32c` | Portable scalar or split-XMM software lowering | — | — | Allocated core opcodes; a backend without specialized lowerings must retain exact portable semantics. |
 | `0x7E-0x7F` | Illegal | 0 | 0 | Remaining reserved core opcode slots must be rejected by the verifier. |

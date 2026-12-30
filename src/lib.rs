@@ -21,24 +21,9 @@ const MAX_INSTRUCTIONS: u64 = 10_000_000;
 const MAX_CALL_DEPTH: usize = 1024;
 const MAX_INSTANCE_MEMORY: usize = 256 * 1024 * 1024;
 const STACK_SIZE: usize = 1024 * 1024;
-pub const CAP_ATOMICS: u64 = 1 << 0;
-pub const CAP_FMA_STRICT: u64 = 1 << 1;
 pub const CAP_AI_TYPES: u64 = 1 << 6;
-pub const CAP_TLS: u64 = 1 << 7;
-pub const CAP_EH: u64 = 1 << 8;
-pub const CAP_VGATHER: u64 = 1 << 9;
 pub const CAP_AI_ML: u64 = 1 << 10;
-pub const CAP_GPR_TYPES: u64 = 1 << 11;
-pub const CAP_V128: u64 = 1 << 12;
-pub const SUPPORTED_CAPABILITIES: u64 = CAP_ATOMICS
-    | CAP_FMA_STRICT
-    | CAP_AI_TYPES
-    | CAP_TLS
-    | CAP_EH
-    | CAP_VGATHER
-    | CAP_AI_ML
-    | CAP_GPR_TYPES
-    | CAP_V128;
+pub const SUPPORTED_CAPABILITIES: u64 = CAP_AI_TYPES | CAP_AI_ML;
 
 const I32_SELECTOR: u8 = 4;
 const GPR_F32_SELECTOR: u8 = 12;
@@ -742,16 +727,6 @@ impl Module {
             if kind >= sections.len() || kind == 0 {
                 return Err(error(format!("unknown section type {kind}")));
             }
-            if matches!(kind, 12 | 13) && required_caps & CAP_TLS == 0 {
-                return Err(error(format!(
-                    "section type {kind} requires CAP_TLS in cap_required"
-                )));
-            }
-            if matches!(kind, 14 | 15) && required_caps & CAP_EH == 0 {
-                return Err(error(format!(
-                    "section type {kind} requires CAP_EH in cap_required"
-                )));
-            }
             if flags != 0 && !(kind == 11 && flags == 1) {
                 return Err(error(format!(
                     "section {kind} uses unsupported flags 0x{flags:X}"
@@ -837,7 +812,7 @@ impl Module {
         tls_template_vec.resize(tls_size, 0);
 
         let sigs = section_slice(bytes, &sections, 5, "sigs")?;
-        let signatures = validate_signatures(sigs, required_caps)?;
+        let signatures = validate_signatures(sigs)?;
         let strings = optional_section_slice(bytes, &sections, 10)?;
         let imports = parse_imports(
             optional_section_slice(bytes, &sections, 6)?,
@@ -917,7 +892,6 @@ impl Module {
             bss_size,
             tdata.len(),
             functions.len(),
-            required_caps,
         )?;
 
         Ok(Self {
@@ -2736,7 +2710,6 @@ fn apply_relocations(
     bss_size: usize,
     tdata_size: usize,
     function_count: usize,
-    required_caps: u64,
 ) -> Result<(), KbcError> {
     if !bytes.len().is_multiple_of(16) {
         return Err(error(".reloc must contain complete 16-byte records"));
@@ -2796,12 +2769,12 @@ fn apply_relocations(
                 .get_mut(target_offset..target_end)
                 .ok_or_else(|| error(format!("relocation {index} target is outside .data")))?,
             2 => return Err(error(format!("relocation {index} target is outside .data"))),
-            12 if required_caps & CAP_TLS != 0 && target_end <= tdata_size => tls_template
+            12 if target_end <= tdata_size => tls_template
                 .get_mut(target_offset..target_end)
                 .ok_or_else(|| error(format!("relocation {index} target is outside .tdata")))?,
             12 => {
                 return Err(error(format!(
-                    "relocation {index} targets .tdata without CAP_TLS or out of bounds"
+                    "relocation {index} target is outside .tdata"
                 )));
             }
             _ => {
@@ -4325,36 +4298,6 @@ fn verify_code(
             let type4 = ((word >> 8) & 0xF) as u8;
             let flags = (word & 0xFF) as u8;
 
-            if vector_bytes == 16 && required_caps & CAP_V128 == 0 {
-                return Err(error(format!(
-                    "function {function_index}, instruction {pc}: V128 instruction requires CAP_V128"
-                )));
-            }
-            if matches!(opcode, 0x33..=0x37) && required_caps & CAP_ATOMICS == 0 {
-                return Err(error(format!(
-                    "function {function_index}, instruction {pc}: atomic instruction requires CAP_ATOMICS"
-                )));
-            }
-            let uses_gpr_types = match opcode {
-                0x0B | 0x12..=0x21 | 0x25 | 0x4A | 0x4B => type4 == I32_SELECTOR,
-                0x11 | 0x22..=0x24 => {
-                    word & 0xF == u32::from(I32_SELECTOR)
-                        || (opcode == 0x23 && word & 0xF == 5)
-                        || (opcode == 0x24 && matches!(word & 0xF, 5 | 6))
-                }
-                0x38..=0x3B | 0x3D..=0x3E | 0x3F..=0x43 | 0x45..=0x47 => {
-                    type4 == GPR_F32_SELECTOR || (opcode == 0x47 && type4 == 9 && flags == 1)
-                }
-                0x3C => flags >> 4 == GPR_F32_SELECTOR,
-                0x44 => flags >> 4 == GPR_F32_SELECTOR,
-                _ => false,
-            };
-            if uses_gpr_types && required_caps & CAP_GPR_TYPES == 0 {
-                return Err(error(format!(
-                    "function {function_index}, instruction {pc}: typed GPR instruction requires CAP_GPR_TYPES"
-                )));
-            }
-
             match opcode {
                 0x00 | 0x0A => {
                     if word & 0x00FF_FFFF != 0 {
@@ -5254,11 +5197,6 @@ fn verify_code(
                     check_vr_register(rb, pc)?;
                 }
                 0x6D => {
-                    if required_caps & CAP_VGATHER == 0 {
-                        return Err(error(format!(
-                            "function {function_index}, instruction {pc}: vgather requires CAP_VGATHER"
-                        )));
-                    }
                     if !(4..=9).contains(&type4) || flags & !0xF != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid vgather encoding"
@@ -5351,11 +5289,6 @@ fn verify_code(
                     check_gpr_destination(rd, pc)?;
                 }
                 0x74 => {
-                    if required_caps & CAP_TLS == 0 {
-                        return Err(error(format!(
-                            "function {function_index}, instruction {pc}: tls.addr requires CAP_TLS"
-                        )));
-                    }
                     let offset = (word & 0x000F_FFFF) as usize;
                     if offset >= tls_size {
                         return Err(error(format!(
@@ -5377,11 +5310,6 @@ fn verify_code(
                     check_gpr_register(rc, pc)?;
                 }
                 0x77 => {
-                    if required_caps & CAP_EH == 0 {
-                        return Err(error(format!(
-                            "function {function_index}, instruction {pc}: eh.throw requires CAP_EH"
-                        )));
-                    }
                     let tag_index = (word & 0x000F_FFFF) as usize;
                     if rd != 0 || tag_index >= tags_count {
                         return Err(error(format!(
@@ -5390,11 +5318,6 @@ fn verify_code(
                     }
                 }
                 0x78 | 0x79 => {
-                    if required_caps & CAP_EH == 0 {
-                        return Err(error(format!(
-                            "function {function_index}, instruction {pc}: exception instruction requires CAP_EH"
-                        )));
-                    }
                     if rd != 0 || rb != 0 || type4 != 0 || flags != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid eh.throw.ref/eh.drop encoding"
@@ -5493,7 +5416,7 @@ fn parse_functions(
     Ok(functions)
 }
 
-fn validate_signatures(bytes: &[u8], required_caps: u64) -> Result<Vec<Signature>, KbcError> {
+fn validate_signatures(bytes: &[u8]) -> Result<Vec<Signature>, KbcError> {
     let mut cursor = 0usize;
     let mut signatures = Vec::new();
     while cursor < bytes.len() {
@@ -5522,25 +5445,14 @@ fn validate_signatures(bytes: &[u8], required_caps: u64) -> Result<Vec<Signature
         }
         for ty in &bytes[cursor + 4..cursor + record_len] {
             if *ty == 0x13 {
-                if required_caps & CAP_EH == 0 {
-                    return Err(error("signature type exnref (0x13) requires CAP_EH"));
-                }
                 if cc == 1 {
                     return Err(error("extern c signature cannot use exnref (0x13)"));
                 }
             } else if *ty == 0x14 {
-                if required_caps & CAP_GPR_TYPES == 0 {
-                    return Err(error(
-                        "signature type f32.gpr (0x14) requires CAP_GPR_TYPES",
-                    ));
-                }
                 if cc == 1 {
                     return Err(error("extern c signature cannot use f32.gpr (0x14)"));
                 }
             } else if *ty == 0x15 {
-                if required_caps & CAP_V128 == 0 {
-                    return Err(error("signature type v128 (0x15) requires CAP_V128"));
-                }
                 if cc == 1 {
                     return Err(error("extern c signature cannot use v128 (0x15)"));
                 }

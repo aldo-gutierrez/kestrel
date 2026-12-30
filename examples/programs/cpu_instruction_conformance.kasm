@@ -1,5 +1,5 @@
 .checksum crc32c
-.cap CAP_AI_TYPES CAP_VGATHER CAP_AI_ML
+.cap CAP_AI_TYPES CAP_AI_ML
 .sig main_sig () -> (u64)
 .entry main
 

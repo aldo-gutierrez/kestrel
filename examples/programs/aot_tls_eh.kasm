@@ -1,4 +1,3 @@
-.cap CAP_TLS CAP_EH
 .sig entry_sig () -> (u64)
 .sig void_sig () -> ()
 .sig tag_sig (u64) -> ()

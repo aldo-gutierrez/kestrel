@@ -1,6 +1,6 @@
-# Kestrel Bytecode (KBC) — Optional and Future Capability Extensions
+# Kestrel Bytecode (KBC) — Capability Extensions and Always-Implemented Facilities
 
-This document summarizes optional KBC v1.0 capabilities (`CAP_AI_TYPES`, `CAP_TLS`, `CAP_EH`, `CAP_VGATHER`, `CAP_AI_ML`, `CAP_GPR_TYPES`, `CAP_V128`). The mandatory v1.0 instruction set, including its normative addendum changes, is defined in [SPEC.md](SPEC.md). These extensions are gated by `cap_required`; hosts that do not support a required capability must reject the module. Instructions remain fixed-width 32-bit little-endian.
+This document summarizes the only optional KBC v1.0 capabilities, `CAP_AI_TYPES` and `CAP_AI_ML`, plus always-enabled TLS, exception handling, gather, typed GPR, and V128 facilities. The mandatory v1.0 instruction set, including its normative addendum changes, is defined in [SPEC.md](SPEC.md). Optional conversions and dot-product operations are gated by `cap_required`; all other listed features need no capability bits. Instructions remain fixed-width 32-bit little-endian.
 
 ## v1.0 Core Opcode Allocation
 
@@ -15,19 +15,19 @@ The following instructions are core v1.0 opcodes, not capability-gated additions
 |`0x6C`|`vavg`|Integer vector rounding average.|
 |`0x7A`|`pause`|Spin-loop pause/yield hint.|
 
-The optional v1.0 capability opcodes are `vgather` (`0x6D`, `CAP_VGATHER`), `vdot4` (`0x6E`, `CAP_AI_ML`), `tls.addr` (`0x74`, `CAP_TLS`), and `eh.throw`/`eh.throw.ref`/`eh.drop` (`0x77`–`0x79`, `CAP_EH`). The remaining reserved slots in `0x00`–`0x7F` are `0x7E` and `0x7F`; `0x6F` is `vpopcnt`, `0x7B` is `pext`, `0x7C` is `pdep`, and `0x7D` is `crc32c`. Integer vector division is intentionally not an opcode; use scalar `div.s`/`div.u` in a lane loop or explicit lane-wise lowering. Scalar rotates `rol` and `ror` are core v1.0 opcodes `0x4A` and `0x4B`.
+`vgather` (`0x6D`), `tls.addr` (`0x74`), and `eh.throw`/`eh.throw.ref`/`eh.drop` (`0x77`–`0x79`) are always implemented. `vdot4` (`0x6E`) is optional and uses `CAP_AI_ML`. The remaining reserved slots in `0x00`–`0x7F` are `0x7E` and `0x7F`; `0x6F` is `vpopcnt`, `0x7B` is `pext`, `0x7C` is `pdep`, and `0x7D` is `crc32c`. Integer vector division is intentionally not an opcode; use scalar `div.s`/`div.u` in a lane loop or explicit lane-wise lowering. Scalar rotates `rol` and `ror` are core v1.0 opcodes `0x4A` and `0x4B`.
 
-# Optional Extensions
+# Optional Extensions and Always-Implemented Facilities
 
-These extensions are **strictly optional**, gated by `cap_required` bits, and must be rejected immediately by pure v1.0 hosts that do not advertise support. Every instruction remains strictly **32-bit little-endian**.
+Only `CAP_AI_TYPES` and `CAP_AI_ML` are optional. TLS, exception handling, gather, typed GPR selectors, and V128 aliases are always implemented and are not gated by `cap_required`. Every instruction remains strictly **32-bit little-endian**.
 
-## `CAP_TLS` (Bit `7`) — Native Thread-Local Storage
+## Native Thread-Local Storage (Always Implemented)
 
 Supports CoreCLR (`GetThread()`), JVM thread-state pointers, C `_Thread_local` / `errno`, CPython thread states, and multi-threaded WebAssembly.
 
 ### Capability & Opcode
 
-- **Capability Bit:** Bit **`7`** (`CAP_TLS = 1 << 7`) in `cap_required`.
+- TLS has no capability bit; all v1.0 modules may use it.
     
 - **Opcode:**
     
@@ -52,7 +52,7 @@ Supports CoreCLR (`GetThread()`), JVM thread-state pointers, C `_Thread_local` /
     
 - **Verifier Rules:**
     
-    - Reject `tls.addr` (`0x74`), `.tdata`, or `.tbss` if `CAP_TLS` is not set in `cap_required` (and reject module if host does not support `CAP_TLS`).
+    - Accept `tls.addr` (`0x74`), `.tdata`, and `.tbss`.
         
     - Verify `rd != r15` (`sp`).
         
@@ -67,7 +67,7 @@ Supports CoreCLR (`GetThread()`), JVM thread-state pointers, C `_Thread_local` /
 - **Tail-Call Compatibility:** Fully compatible with `call.tail` / `call.ind.tail`.
     
 
-## `CAP_EH` (Bit `8`) — WebAssembly 3.0-Style Structured Exception Handling (`exnref`)
+## Structured Exception Handling (Always Implemented)
 
 Provides portable, zero-cost-on-happy-path exception unwinding modeled on **WebAssembly 3.0's `try_table` / `exnref` specification**—avoiding DWARF `.eh_frame`, Windows SEH `.pdata`/`.xdata`, and language-specific personality routines. Designed to unlock stock CoreCLR/Mono interpreters, direct WebAssembly 3.0 compilation, Rust `panic = "unwind"`, C++ exceptions, and fast PHP exceptions.
 
@@ -77,7 +77,7 @@ Provides portable, zero-cost-on-happy-path exception unwinding modeled on **WebA
     
 - **`exnref` (`.sigs` type ID `0x13`):** An **opaque 64-bit handle** stored in a GPR representing a live caught exception instance (`0` = null `exnref`). Bytecode may move, store, pass internally, rethrow via `eh.throw.ref`, or release via `eh.drop`. Bytecode must **not** dereference `exnref` as a pointer or pass raw `exnref` across `extern c` boundaries.
     
-- **Zero-GC Deterministic Ownership Model:** Because KBC has no built-in garbage collector, exception object storage is managed by the host runtime's `CAP_EH` support layer using explicit ownership transfer:
+- **Zero-GC Deterministic Ownership Model:** Because KBC has no built-in garbage collector, exception object storage is managed by the host runtime using explicit ownership transfer:
     
     1. `eh.throw` creates a live exception object and transfers ownership to the active unwinder.
         
@@ -92,7 +92,7 @@ Provides portable, zero-cost-on-happy-path exception unwinding modeled on **WebA
 
 ### Capability, `.sigs` Type & Opcodes
 
-- **Capability Bit:** Bit **`8`** (`CAP_EH = 1 << 8`) in `cap_required`.
+- Exception handling has no capability bit; all v1.0 modules may use it.
     
 - **New `.sigs` Type Descriptor:** **`0x13`** = `exnref` (valid in internal `fastcall` signatures and local variables; **illegal** in `extern c` signatures and `.tags` signatures in v1.0).
     
@@ -172,14 +172,14 @@ Consists of an **8-byte header**, followed by `region_count` × **24-byte `try_t
     
 5. **`extern c` Boundary Rule:**
     
-    - **Inbound (`C → KBC`):** An uncaught exception reaching an `extern c` entry trampoline must **never** unwind blindly through native C frames. Either deliver it to a host-registered exception-status channel on the `CAP_EH` runtime interface, or terminate via a deterministic uncaught-exception trap.
+    - **Inbound (`C → KBC`):** An uncaught exception reaching an `extern c` entry trampoline must **never** unwind blindly through native C frames. Either deliver it to a host-registered exception-status channel, or terminate via a deterministic uncaught-exception trap.
         
     - **Outbound (`KBC → C`):** Standard C `extern c` calls do not throw KBC exceptions. A host function may optionally signal a KBC exception via the host runtime API (only for registered/imported tags), which resumes KBC unwinding immediately upon returning to the `call.ffi` trampoline.
         
 
-### `CAP_EH` Static Verifier Rules
+### Exception Static Verifier Rules
 
-- Reject `0x77`–`0x79`, `.tags`, `.eh`, or `.sigs` type `0x13` if `CAP_EH` is absent from `cap_required` (and reject immediately if host lacks `CAP_EH`).
+- Accept `0x77`–`0x79`, `.tags`, `.eh`, and `.sigs` type `0x13`.
     
 - Reject `0x13` (`exnref`) inside any `.sigs` entry referenced by `.imports`, `extern c` exports/callbacks, or `.tags`.
     
@@ -200,13 +200,12 @@ Consists of an **8-byte header**, followed by `region_count` × **24-byte `try_t
     
 - **Optimizing JIT / AOT:** Zero-cost side-table unwinding using internal compact PC-to-region tables (no DWARF/SEH bloat in `.kbc`). Alternatively, on targets lacking custom unwinders (or when compiling to C via `kbc2c`), lower each call inside a `.eh` region to check a per-thread pending-exception slot on return (returning early after restoring frame state) — exact behavioral equivalence without OS unwind libraries.
 
-## `CAP_VGATHER` (Bit `9`) — Optional v1.0 Vector Gather Extension
+## Indexed Vector Gather (Always Implemented)
 
-`CAP_VGATHER` is an optional v1.0 capability for indexed vector loads. Modules using `vgather` must set capability bit `9` (`1 << 9`) in `cap_required`.
+Indexed vector loads are always available in v1.0.
 
 ### Capability & Opcode
 
-- **Capability Bit:** Bit **`9`** (`CAP_VGATHER = 1 << 9`) in `cap_required`.
 - **Opcode:**
 
 |**Op**|**Mnemonic**|**Fmt**|**Operands**|**Encoding & Semantics**|
@@ -219,7 +218,7 @@ Vector gather loads read one element for every active vector lane from addresses
 
 ### Required Semantics
 
-- Each KBC `vr` remains 256 bits; `CAP_V128` adds fixed-width operations on its low 128 bits.
+- Each KBC `vr` remains 256 bits; V128 aliases provide fixed-width operations on its low 128 bits.
 - Element and index widths match: `type4` must be `i32`/`u32`/`f32` (8 lanes of 32-bit indices and elements) or `i64`/`u64`/`f64` (4 lanes of 64-bit indices and elements).
 - Address calculation is `base + (index << scale)` for scale `1`, `2`, `4`, or `8`, where `index` is sign-extended when `flags8[3] == 0` and zero-extended when `flags8[3] == 1`.
 - Masked gathers (`flags8[2] == 1`) use the existing opaque `vr14` mask without modifying `vr14`.
@@ -269,10 +268,10 @@ Vector gather loads read one element for every active vector lane from addresses
 - **`vcvt.narrow` (`0x6B`):** `type4 = 8` (`f32`), `flags8[0]` = `0` (`f32 → f16` RNE) / `1` (`f32 → bf16` RNE) → packs 8 `f32` lanes from `vr[ra]` (low half) and 8 `f32` lanes from `vr[rb]` (high half) into 16 half-precision lanes.
 - **Lowering:** x86-64 F16C (`vcvtph2ps` / `vcvtps2ph`), ARM64 baseline NEON (`fcvtl`/`fcvtl2`, `fcvtn`/`fcvtn2`, and `bfcvtn` on BF16), RISC-V `Zvfhmin` (`vfwcvt.f.f.v` / `vfncvt.f.f.w`), or exact IEEE-754 RNE software fallback.
 
-## `CAP_GPR_TYPES` (Bit `11`) — Typed i32 and GPR-Held f32
+## Typed i32 and GPR-Held f32 (Always Implemented)
 
-This optional v1.0 capability reuses reserved scalar opcode selector fields;
-it adds no opcode IDs and does not change the KBC version. The canonical
+These v1.0 operations reuse reserved scalar opcode selector fields; they add no
+opcode IDs and do not change the KBC version. The canonical
 selector encodings and exact behavior are specified in [SPEC.md](SPEC.md),
 Section 3.4.
 
@@ -293,7 +292,7 @@ Section 3.4.
   them in the reference interpreter and x86-64 AVX2 AOT backend; native ARM64
   and RISC-V backends are not currently implemented or tested.
 
-## `CAP_V128` (Bit `12`) — 128-Bit Vector Aliases
+## 128-Bit Vector Aliases (Always Implemented)
 
 V128 aliases use the existing 256-bit `vr` bank, preserve every base opcode's
 V256 meaning, and zero bytes 16–31 of vector results. Their exact opcode map,

@@ -105,6 +105,7 @@ fn cli_verifies_and_inspects_module() {
     assert!(stdout.contains("entry_func: 0"));
     assert!(stdout.contains("functions: 1"));
     assert!(stdout.contains("instructions: 4"));
+    assert!(stdout.contains("required_caps: 0x0000000000000000"));
 }
 
 #[test]
@@ -127,8 +128,7 @@ fn cli_runs_void_entry_module() {
 #[test]
 fn cli_reports_v10_capabilities_and_runs_vdot4_module() {
     let mut bytes = test_module();
-    let caps =
-        kestrel::CAP_AI_ML | kestrel::CAP_AI_TYPES | kestrel::CAP_GPR_TYPES | kestrel::CAP_V128;
+    let caps = kestrel::CAP_AI_ML | kestrel::CAP_AI_TYPES;
     bytes[8..16].copy_from_slice(&caps.to_le_bytes());
     let path = write_temp_module(&bytes);
     let info = Command::new(env!("CARGO_BIN_EXE_kbc"))
@@ -141,8 +141,6 @@ fn cli_reports_v10_capabilities_and_runs_vdot4_module() {
     let stdout = String::from_utf8_lossy(&info.stdout);
     assert!(stdout.contains("CAP_AI_TYPES"));
     assert!(stdout.contains("CAP_AI_ML"));
-    assert!(stdout.contains("CAP_GPR_TYPES"));
-    assert!(stdout.contains("CAP_V128"));
 }
 
 #[test]
@@ -190,4 +188,5 @@ fn cli_assembles_disassembles_and_runs_kasm() {
     let text = String::from_utf8_lossy(&disasm.stdout);
     assert!(text.contains("mul r0, r0, r1"));
     assert!(text.contains("ret"));
+    assert!(!text.contains(".cap "));
 }
