@@ -3285,10 +3285,8 @@ fn executes_vgather_signed_unsigned_and_masked() {
     let mut module = Module::parse(&bytes).unwrap();
     assert_eq!(module.run().unwrap().r0, 580);
 
-    // Active out-of-bounds lane traps deterministically:
+    // An active lane with zero base and index accesses null, outside all module memory:
     let unmasked_oob = [
-        (0x72 << 24) | (1 << 20) | 16,
-        (0x30 << 24) | (1 << 20),
         (0x6D << 24) | (1 << 20) | (1 << 16) | (1 << 12) | (4 << 8) | 0x02,
         0x0A00_0000,
     ];
