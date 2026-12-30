@@ -1,0 +1,78 @@
+.cap CAP_V128 CAP_VGATHER CAP_AI_ML CAP_FMA_STRICT
+.sig main_sig () -> (u64)
+.sig worker_sig (v128, v128) -> (v128)
+.entry main
+
+.rodata
+.align 32
+values:
+  .u32 1, 2, 3, 4, 100, 200, 300, 400
+indices:
+  .u32 3, 4, 2, 1
+.align 16
+gather_indices:
+  .u32 0, 1, 0xFFFFFFFF, 0xFFFFFFFF
+dot_a:
+  .u8 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
+dot_b:
+  .u8 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2
+.align 16
+float_a:
+  .f32 2.0, 3.0, 4.0, 5.0
+float_b:
+  .f32 4.0, 9.0, 16.0, 25.0
+float_c:
+  .f32 1.0, 1.0, 1.0, 1.0
+.end
+
+.data
+.align 16
+buffer:
+  .u32 100, 200, 33, 44, 55, 66, 77, 88
+.end
+
+.func main main_sig
+  vload.const.v128 vr4, dot_a
+  vcvt.widen.lo.i8.v128 vr10, vr4
+  vcvt.widen.hi.i8.v128 vr11, vr4
+  vcvt.narrow.wrap.i16.v128 vr12, vr10, vr11
+  vreverse.i8.v128 vr13, vr12
+  lea.global r8, buffer
+  vload.v128 vr6, [r8]
+  vstore.v128 vr6, [r8 + 16]
+  addi r9, r0, 3
+  vmask.from_gpr.i32.v128 vr14, r9
+  vload.masked.i32.v128 vr7, [r8]
+  vstore.masked.i32.v128 vr7, [r8 + 16]
+  vtail.mask.i32.v128 vr14, r9
+  vload.const vr0, values
+  vload.const.v128 vr1, indices
+  call worker
+  vreduce.add.i32.v128 vr2, vr0
+  vextract.i32.v128 r0, vr2[0]
+  lea.global r8, buffer
+  addi r9, r0, -6
+  vload.const.v128 vr5, gather_indices
+  vmask.from_gpr.i32.v128 vr14, r9
+  vgather.i32.s.masked.v128 vr5, [r8 + vr5 * 4]
+  vload.const.v128 vr6, dot_a
+  vload.const.v128 vr7, dot_b
+  vdot4.s8s8.wrap.v128 vr8, vr6, vr7, vr5
+  vreduce.add.i32.v128 vr9, vr8
+  vextract.i32.v128 r11, vr9[0]
+  add r0, r0, r11
+  vload.const.v128 vr5, float_a
+  vload.const.v128 vr6, float_b
+  vload.const.v128 vr7, float_c
+  vfmadd.f32.v128 vr8, vr5, vr6, vr7
+  vcvt.f2i.sat.s.f32.v128 vr9, vr8
+  vreduce.add.i32.v128 vr10, vr9
+  vextract.i32.v128 r7, vr10[0]
+  add r0, r0, r7
+  ret
+.end
+
+.func worker worker_sig
+  vpermute.i32.v128 vr0, vr0, vr1
+  ret
+.end

@@ -1,6 +1,6 @@
 use std::fmt::Write as _;
 
-use crate::{Function, KbcError, Module};
+use crate::{Function, KbcError, Module, decode_vector_opcode};
 
 const STACK_SIZE: usize = 1024 * 1024;
 
@@ -634,6 +634,10 @@ fn emit_function(
              \x20   const uint64_t entry_sp = r[15];"
     )
     .unwrap();
+    let signature = &module.signatures[function.signature_index];
+    for register in v128_vector_registers(&signature.argument_types, 8) {
+        writeln!(output, "    memset(vr[{register}] + 16u, 0, 16u);").unwrap();
+    }
     for (pc, word) in words.iter().enumerate() {
         if (*word >> 24) as u8 == 0x07 {
             writeln!(
@@ -710,7 +714,7 @@ fn emit_exception_dispatch(
                 let vector_count = signature
                     .argument_types
                     .iter()
-                    .filter(|ty| matches!(**ty, 8 | 9 | 0x11))
+                    .filter(|ty| matches!(**ty, 8 | 9 | 0x11 | 0x15))
                     .count();
                 if gpr_count != 0 {
                     writeln!(
@@ -725,6 +729,9 @@ fn emit_exception_dispatch(
                         "{indent}    memcpy(vr, (*pending)->vector_payload, {vector_count}u * 32u);"
                     )
                     .unwrap();
+                }
+                for register in v128_vector_registers(&signature.argument_types, 8) {
+                    writeln!(output, "{indent}    memset(vr[{register}] + 16u, 0, 16u);").unwrap();
                 }
             }
             if matches!(clause.kind, 1 | 3) {
@@ -752,6 +759,20 @@ fn emit_exception_dispatch(
     Ok(())
 }
 
+fn v128_vector_registers(value_types: &[u8], limit: usize) -> Vec<usize> {
+    let mut vector_register = 0;
+    let mut registers = Vec::new();
+    for ty in value_types {
+        if matches!(*ty, 8 | 9 | 0x11 | 0x15) {
+            if *ty == 0x15 && vector_register < limit {
+                registers.push(vector_register);
+            }
+            vector_register += 1;
+        }
+    }
+    registers
+}
+
 fn emit_instruction(
     output: &mut String,
     module: &Module,
@@ -760,7 +781,9 @@ fn emit_instruction(
     pc: usize,
     word: u32,
 ) -> Result<(), KbcError> {
-    let opcode = (word >> 24) as u8;
+    let raw_opcode = (word >> 24) as u8;
+    let (opcode, vector_bytes) = decode_vector_opcode(raw_opcode).unwrap_or((raw_opcode, 32));
+    let word = (word & 0x00FF_FFFF) | (u32::from(opcode) << 24);
     let rd = ((word >> 20) & 0xF) as usize;
     let ra = ((word >> 16) & 0xF) as usize;
     let rb = ((word >> 12) & 0xF) as usize;
@@ -839,6 +862,7 @@ fn emit_instruction(
                 ));
             }
             let callee_saved_mask = module.functions[target].callee_saved_mask;
+            let target_signature = &module.signatures[module.functions[target].signature_index];
             writeln!(
                 output,
                 "    if ((r[15] & 31u) != 0) kbc_fail(\"stack pointer is not 32-byte aligned at call\");\n\
@@ -848,8 +872,19 @@ fn emit_instruction(
                      \x20   memcpy(kbc_call_{pc}, r, 8u * sizeof(uint64_t));\n\
                      \x20   memcpy(kbc_call_{pc} + 10, r + 10, 4u * sizeof(uint64_t));\n\
                      \x20   kbc_call_{pc}[15] = r[15];\n\
-                     \x20   memcpy(kbc_call_vr_{pc}, vr, sizeof(kbc_call_vr_{pc}));\n\
-                     \x20   if (!kbc_fn{target}(kbc_call_{pc}, kbc_call_vr_{pc}, pending)) {{"
+                     \x20   memcpy(kbc_call_vr_{pc}, vr, sizeof(kbc_call_vr_{pc}));"
+            )
+            .unwrap();
+            for register in v128_vector_registers(&target_signature.argument_types, 8) {
+                writeln!(
+                    output,
+                    "    memset(kbc_call_vr_{pc}[{register}] + 16u, 0, 16u);"
+                )
+                .unwrap();
+            }
+            writeln!(
+                output,
+                "    if (!kbc_fn{target}(kbc_call_{pc}, kbc_call_vr_{pc}, pending)) {{"
             )
             .unwrap();
             emit_exception_dispatch(output, module, function_index, pc, "        ")?;
@@ -880,6 +915,10 @@ fn emit_instruction(
             .unwrap();
         }
         0x0A => {
+            let signature = &module.signatures[function.signature_index];
+            for register in v128_vector_registers(&signature.return_types, 2) {
+                writeln!(output, "    memset(vr[{register}] + 16u, 0, 16u);").unwrap();
+            }
             writeln!(
                 output,
                 "    if (r[15] != entry_sp) kbc_fail(\"function returned with an unbalanced stack pointer\");\n\
@@ -1268,19 +1307,36 @@ fn emit_instruction(
             )
             .unwrap();
         }
-        0x2C..=0x2F => crate::aot_x86::emit_vector_instruction(output, function_index, pc, word)?,
+        0x2C..=0x2F => {
+            crate::aot_x86::emit_vector_instruction(
+                output,
+                function_index,
+                pc,
+                word,
+                vector_bytes,
+            )?;
+        }
         0x30 => {
             let offset = (word & 0x000F_FFFF) as usize;
-            let bytes = module.rodata.get(offset..offset + 32).ok_or_else(|| {
-                unsupported(
-                    function_index,
-                    pc,
-                    opcode,
-                    "vector constant is out of bounds",
-                )
-            })?;
+            let bytes = module
+                .rodata
+                .get(offset..offset + vector_bytes)
+                .ok_or_else(|| {
+                    unsupported(
+                        function_index,
+                        pc,
+                        opcode,
+                        "vector constant is out of bounds",
+                    )
+                })?;
             let _ = bytes;
-            writeln!(output, "    memcpy(vr[{rd}], kbc_rodata + {offset}u, 32u);").unwrap();
+            writeln!(
+                output,
+                "    memcpy(vr[{rd}], kbc_rodata + {offset}u, {vector_bytes}u);\n\
+                 \x20   memset(vr[{rd}] + {vector_bytes}u, 0, {}u);",
+                32 - vector_bytes
+            )
+            .unwrap();
         }
         0x31 | 0x32 => {
             let displacement = sign_extend((word >> 4) & 0xFFF, 12);
@@ -1298,7 +1354,7 @@ fn emit_instruction(
                 "    uint64_t kbc_addr_{pc} = kbc_addr_add(r[{ra}], ({displacement}LL));\n\
                      \x20   for (unsigned kbc_lane_{pc} = 0; kbc_lane_{pc} < {}u; ++kbc_lane_{pc}) {{\n\
                      \x20       const unsigned kbc_offset_{pc} = kbc_lane_{pc} * {width}u;",
-                32 / width
+                vector_bytes / width
             )
             .unwrap();
             if opcode == 0x31 {
@@ -1323,6 +1379,9 @@ fn emit_instruction(
                 .unwrap();
             }
             output.push_str("    }\n");
+            if opcode == 0x31 && vector_bytes == 16 {
+                writeln!(output, "    memset(vr[{rd}] + 16u, 0, 16u);").unwrap();
+            }
         }
         0x38..=0x3B => {
             let type4 = ((word >> 8) & 0xF) as u8;
@@ -1728,7 +1787,15 @@ fn emit_instruction(
                 .unwrap();
             }
         }
-        0x4C..=0x6F => crate::aot_x86::emit_vector_instruction(output, function_index, pc, word)?,
+        0x4C..=0x6F => {
+            crate::aot_x86::emit_vector_instruction(
+                output,
+                function_index,
+                pc,
+                word,
+                vector_bytes,
+            )?;
+        }
         0x70 | 0x71 => {
             let scale = word & 0x3;
             let type4 = ((word >> 8) & 0xF) as u8;
@@ -1812,6 +1879,15 @@ fn emit_instruction(
                      \x20   *pending = kbc_exception_create({tag_index}u, r, vr);"
             )
             .unwrap();
+            let tag = &module.tags[tag_index as usize];
+            let signature = &module.signatures[tag.signature_index];
+            for register in v128_vector_registers(&signature.argument_types, 8) {
+                writeln!(
+                    output,
+                    "    memset((*pending)->vector_payload[{register}] + 16u, 0, 16u);"
+                )
+                .unwrap();
+            }
             emit_exception_dispatch(output, module, function_index, pc, "    ")?;
         }
         0x78 => {

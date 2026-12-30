@@ -29,6 +29,7 @@ pub const CAP_EH: u64 = 1 << 8;
 pub const CAP_VGATHER: u64 = 1 << 9;
 pub const CAP_AI_ML: u64 = 1 << 10;
 pub const CAP_GPR_TYPES: u64 = 1 << 11;
+pub const CAP_V128: u64 = 1 << 12;
 pub const SUPPORTED_CAPABILITIES: u64 = CAP_ATOMICS
     | CAP_FMA_STRICT
     | CAP_AI_TYPES
@@ -36,10 +37,24 @@ pub const SUPPORTED_CAPABILITIES: u64 = CAP_ATOMICS
     | CAP_EH
     | CAP_VGATHER
     | CAP_AI_ML
-    | CAP_GPR_TYPES;
+    | CAP_GPR_TYPES
+    | CAP_V128;
 
 const I32_SELECTOR: u8 = 4;
 const GPR_F32_SELECTOR: u8 = 12;
+
+pub(crate) fn decode_vector_opcode(opcode: u8) -> Option<(u8, usize)> {
+    let base_opcode = if matches!(opcode, 0xAC..=0xB2 | 0xCC..=0xEF) {
+        opcode & 0x7F
+    } else {
+        opcode
+    };
+    if matches!(base_opcode, 0x2C..=0x32 | 0x4C..=0x6F) {
+        Some((base_opcode, if opcode == base_opcode { 32 } else { 16 }))
+    } else {
+        None
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KbcError(pub String);
@@ -1023,6 +1038,8 @@ impl Module {
         let mut regs = registers.gpr;
         regs[15] = self.stack_base + STACK_SIZE as u64;
         let mut vr = registers.vector;
+        let entry_signature = &self.signatures[self.functions[entry_function].signature_index];
+        normalize_vector_signature(&entry_signature.argument_types, &mut vr, 8);
         let mut function_entry_sp = regs[15];
         let mut max_frame_depth = 0u64;
         let mut pc = 0usize;
@@ -1034,7 +1051,9 @@ impl Module {
             steps += 1;
             let function = &self.functions[function_index];
             let word = self.code[function.code_word_offset + pc];
-            let opcode = (word >> 24) as u8;
+            let raw_opcode = (word >> 24) as u8;
+            let (opcode, vector_bytes) =
+                decode_vector_opcode(raw_opcode).unwrap_or((raw_opcode, 32));
             let next_pc = pc + 1;
             match opcode {
                 0x00 => pc = next_pc,
@@ -1078,6 +1097,9 @@ impl Module {
                     if !regs[15].is_multiple_of(32) {
                         return Err(error("stack pointer is not 32-byte aligned at call"));
                     }
+                    let target = (word & 0x00FF_FFFF) as usize;
+                    let target_signature = &self.signatures[self.functions[target].signature_index];
+                    normalize_vector_signature(&target_signature.argument_types, &mut vr, 8);
                     if call_stack.len() >= MAX_CALL_DEPTH {
                         return Err(error("call stack limit exceeded"));
                     }
@@ -1094,7 +1116,7 @@ impl Module {
                     callee_registers[10..14].copy_from_slice(&regs[10..14]);
                     callee_registers[15] = regs[15];
                     regs = callee_registers;
-                    function_index = (word & 0x00FF_FFFF) as usize;
+                    function_index = target;
                     function_entry_sp = regs[15];
                     max_frame_depth = 0;
                     pc = 0;
@@ -1114,6 +1136,7 @@ impl Module {
                     let target_function = &self.functions[target];
                     let target_signature = &self.signatures[target_function.signature_index];
                     validate_callable_signature(target_signature, false, function_index, pc)?;
+                    normalize_vector_signature(&target_signature.argument_types, &mut vr, 8);
                     if ((word >> 20) & 0xF) == 1 {
                         let expected_index = (word & 0xFFFF) as usize;
                         if target_function.signature_index != expected_index
@@ -1246,6 +1269,11 @@ impl Module {
                     if regs[15] != function_entry_sp {
                         return Err(error("function returned with an unbalanced stack pointer"));
                     }
+                    normalize_vector_signature(
+                        &self.signatures[function.signature_index].return_types,
+                        &mut vr,
+                        2,
+                    );
                     if let Some(frame) = call_stack.pop() {
                         let return_values = [regs[0], regs[1]];
                         let vector_return_values = [vr[0], vr[1]];
@@ -1278,6 +1306,9 @@ impl Module {
                     if !function_entry_sp.is_multiple_of(32) {
                         return Err(error("stack pointer is not 32-byte aligned at call.tail"));
                     }
+                    let target = (word & 0x00FF_FFFF) as usize;
+                    let target_signature = &self.signatures[self.functions[target].signature_index];
+                    normalize_vector_signature(&target_signature.argument_types, &mut vr, 8);
                     restore_tail_callee_saved(
                         &mut regs,
                         &mut vr,
@@ -1290,7 +1321,7 @@ impl Module {
                     callee_registers[10..14].copy_from_slice(&regs[10..14]);
                     callee_registers[15] = regs[15];
                     regs = callee_registers;
-                    function_index = (word & 0x00FF_FFFF) as usize;
+                    function_index = target;
                     function_entry_sp = regs[15];
                     max_frame_depth = 0;
                     pc = 0;
@@ -1311,6 +1342,7 @@ impl Module {
                         &self.signatures[self.functions[function_index].signature_index];
                     let target_signature = &self.signatures[target_function.signature_index];
                     validate_callable_signature(target_signature, true, function_index, pc)?;
+                    normalize_vector_signature(&target_signature.argument_types, &mut vr, 8);
                     if caller_signature.return_types != target_signature.return_types {
                         return Err(error("indirect tail-call return signature mismatch"));
                     }
@@ -1604,20 +1636,25 @@ impl Module {
                     let displacement = sign_extend((word >> 4) & 0xFFF, 12);
                     let address = checked_address(regs[ra], displacement)?;
                     if opcode == 0x2C || opcode == 0x2D {
-                        if opcode == 0x2D && !address.is_multiple_of(32) {
-                            return Err(error(
-                                "aligned vector load address is not 32-byte aligned",
-                            ));
+                        if opcode == 0x2D && !address.is_multiple_of(vector_bytes as u64) {
+                            return Err(error(if vector_bytes == 16 {
+                                "aligned v128 load address is not 16-byte aligned"
+                            } else {
+                                "aligned vector load address is not 32-byte aligned"
+                            }));
                         }
-                        let value = self.memory_slice(address, 32)?;
-                        vr[rd].copy_from_slice(value);
+                        let value = self.memory_slice(address, vector_bytes)?;
+                        vr[rd][..vector_bytes].copy_from_slice(value);
+                        vr[rd][vector_bytes..].fill(0);
                     } else {
-                        if opcode == 0x2F && !address.is_multiple_of(32) {
-                            return Err(error(
-                                "aligned vector store address is not 32-byte aligned",
-                            ));
+                        if opcode == 0x2F && !address.is_multiple_of(vector_bytes as u64) {
+                            return Err(error(if vector_bytes == 16 {
+                                "aligned v128 store address is not 16-byte aligned"
+                            } else {
+                                "aligned vector store address is not 32-byte aligned"
+                            }));
                         }
-                        self.store_vector(address, &vr[rd])?;
+                        self.store_vector(address, &vr[rd], vector_bytes)?;
                     }
                     pc = next_pc;
                 }
@@ -1628,7 +1665,7 @@ impl Module {
                     let address = checked_address(regs[ra], displacement)?;
                     let type4 = (word & 0xF) as u8;
                     let width = lane_width(type4)?;
-                    for lane in 0..32 / width {
+                    for lane in 0..vector_bytes / width {
                         if vr[14][lane * width] == 0 {
                             if opcode == 0x31 {
                                 let start = lane * width;
@@ -1650,6 +1687,9 @@ impl Module {
                                 vector_read_lane(&vr, rd, lane, width),
                             )?;
                         }
+                    }
+                    if opcode == 0x31 {
+                        vr[rd][vector_bytes..].fill(0);
                     }
                     pc = next_pc;
                 }
@@ -1793,14 +1833,24 @@ impl Module {
                 0x4C => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
-                    vr[rd] = vr[ra];
+                    let source = vr[ra];
+                    vr[rd][..vector_bytes].copy_from_slice(&source[..vector_bytes]);
+                    vr[rd][vector_bytes..].fill(0);
                     pc = next_pc;
                 }
                 0x4D..=0x50 => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
-                    execute_vector_binary(&mut vr, opcode, rd, ra, rb, ((word >> 8) & 0xF) as u8)?;
+                    execute_vector_binary(
+                        &mut vr,
+                        opcode,
+                        rd,
+                        ra,
+                        rb,
+                        ((word >> 8) & 0xF) as u8,
+                        vector_bytes,
+                    )?;
                     pc = next_pc;
                 }
                 0x51 => {
@@ -1808,19 +1858,26 @@ impl Module {
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
                     let rc = ((word >> 8) & 0xF) as usize;
-                    execute_vector_fma(&mut vr, rd, ra, rb, rc, word as u8)?;
+                    execute_vector_fma(&mut vr, rd, ra, rb, rc, word as u8, vector_bytes)?;
                     pc = next_pc;
                 }
                 0x52 => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
-                    execute_vector_sqrt(&mut vr, rd, ra, ((word >> 8) & 0xF) as u8)?;
+                    execute_vector_sqrt(&mut vr, rd, ra, ((word >> 8) & 0xF) as u8, vector_bytes)?;
                     pc = next_pc;
                 }
                 0x53 => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
-                    execute_vector_sign(&mut vr, rd, ra, ((word >> 8) & 0xF) as u8, word & 1 != 0)?;
+                    execute_vector_sign(
+                        &mut vr,
+                        rd,
+                        ra,
+                        ((word >> 8) & 0xF) as u8,
+                        word & 1 != 0,
+                        vector_bytes,
+                    )?;
                     pc = next_pc;
                 }
                 0x54 => {
@@ -1830,38 +1887,47 @@ impl Module {
                     let lhs = vr[ra];
                     let rhs = vr[rb];
                     match word & 0x3 {
-                        0 => vr[rd]
+                        0 => vr[rd][..vector_bytes]
                             .iter_mut()
-                            .zip(lhs.iter().zip(rhs.iter()))
+                            .zip(lhs[..vector_bytes].iter().zip(rhs[..vector_bytes].iter()))
                             .for_each(|(dst, (a, b))| *dst = a & b),
-                        1 => vr[rd]
+                        1 => vr[rd][..vector_bytes]
                             .iter_mut()
-                            .zip(lhs.iter().zip(rhs.iter()))
+                            .zip(lhs[..vector_bytes].iter().zip(rhs[..vector_bytes].iter()))
                             .for_each(|(dst, (a, b))| *dst = a | b),
-                        2 => vr[rd]
+                        2 => vr[rd][..vector_bytes]
                             .iter_mut()
-                            .zip(lhs.iter().zip(rhs.iter()))
+                            .zip(lhs[..vector_bytes].iter().zip(rhs[..vector_bytes].iter()))
                             .for_each(|(dst, (a, b))| *dst = a ^ b),
-                        3 => vr[rd]
+                        3 => vr[rd][..vector_bytes]
                             .iter_mut()
-                            .zip(lhs.iter())
+                            .zip(lhs[..vector_bytes].iter())
                             .for_each(|(dst, a)| *dst = !a),
                         _ => unreachable!(),
                     }
+                    vr[rd][vector_bytes..].fill(0);
                     pc = next_pc;
                 }
                 0x55 | 0x56 => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
-                    execute_vector_minmax(&mut vr, opcode, rd, ra, rb, ((word >> 8) & 0xF) as u8)?;
+                    execute_vector_minmax(
+                        &mut vr,
+                        opcode,
+                        rd,
+                        ra,
+                        rb,
+                        ((word >> 8) & 0xF) as u8,
+                        vector_bytes,
+                    )?;
                     pc = next_pc;
                 }
                 0x57 => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let type4 = ((word >> 8) & 0xF) as u8;
-                    execute_vector_round(&mut vr, rd, ra, type4, (word & 0x3) as u8)?;
+                    execute_vector_round(&mut vr, rd, ra, type4, (word & 0x3) as u8, vector_bytes)?;
                     pc = next_pc;
                 }
                 0x58 | 0x59 => {
@@ -1880,13 +1946,21 @@ impl Module {
                         ((word >> 8) & 0xF) as u8,
                         word as u8,
                         count_source,
+                        vector_bytes,
                     )?;
                     pc = next_pc;
                 }
                 0x5A => {
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
-                    execute_vector_compare(&mut vr, ra, rb, ((word >> 8) & 0xF) as u8, word as u8)?;
+                    execute_vector_compare(
+                        &mut vr,
+                        ra,
+                        rb,
+                        ((word >> 8) & 0xF) as u8,
+                        word as u8,
+                        vector_bytes,
+                    )?;
                     pc = next_pc;
                 }
                 0x5B => {
@@ -1894,10 +1968,11 @@ impl Module {
                     let type4 = ((word >> 8) & 0xF) as u8;
                     let width = lane_width(type4)?;
                     vr[14].fill(0);
-                    for lane in 0..remaining.min(32 / width) {
+                    for lane in 0..remaining.min(vector_bytes / width) {
                         let start = lane * width;
                         vr[14][start..start + width].fill(u8::MAX);
                     }
+                    vr[14][vector_bytes..].fill(0);
                     pc = next_pc;
                 }
                 0x5C => {
@@ -1906,14 +1981,15 @@ impl Module {
                     let op = (word & 0xFF) as u8;
                     match op {
                         3 => {
-                            for byte in &mut vr[14] {
+                            for byte in &mut vr[14][..vector_bytes] {
                                 *byte = !*byte;
                             }
+                            vr[14][vector_bytes..].fill(0);
                         }
                         0 | 1 | 2 | 4 => {
                             let width = lane_width(type4)?;
                             let bitmask = regs[rb];
-                            for lane in 0..32 / width {
+                            for lane in 0..vector_bytes / width {
                                 let start = lane * width;
                                 let rhs = (bitmask >> lane) & 1 != 0;
                                 let lhs = vr[14][start] != 0;
@@ -1926,6 +2002,7 @@ impl Module {
                                 };
                                 vr[14][start..start + width].fill(if active { u8::MAX } else { 0 });
                             }
+                            vr[14][vector_bytes..].fill(0);
                         }
                         _ => return Err(error("invalid vector mask operation")),
                     }
@@ -1935,7 +2012,7 @@ impl Module {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let type4 = ((word >> 8) & 0xF) as u8;
                     let width = lane_width(type4)?;
-                    let lane_count = 32 / width;
+                    let lane_count = vector_bytes / width;
                     regs[rd] = match word & 0x3 {
                         0 => u64::from((0..lane_count).any(|lane| vr[14][lane * width] != 0)),
                         1 => u64::from((0..lane_count).all(|lane| vr[14][lane * width] != 0)),
@@ -1952,7 +2029,7 @@ impl Module {
                     let rb = ((word >> 12) & 0xF) as usize;
                     let type4 = ((word >> 8) & 0xF) as u8;
                     let width = lane_width(type4)?;
-                    for lane in 0..(32 / width) {
+                    for lane in 0..(vector_bytes / width) {
                         let start = lane * width;
                         let end = start + width;
                         let source = if vr[14][start] != 0 { ra } else { rb };
@@ -1960,6 +2037,7 @@ impl Module {
                         selected[..width].copy_from_slice(&vr[source][start..end]);
                         vr[rd][start..end].copy_from_slice(&selected[..width]);
                     }
+                    vr[rd][vector_bytes..].fill(0);
                     pc = next_pc;
                 }
                 0x5F => {
@@ -1972,9 +2050,10 @@ impl Module {
                     } else {
                         vector_read_lane(&vr, ra, (word & 0x1F) as usize, width)
                     };
-                    for lane in 0..32 / width {
+                    for lane in 0..vector_bytes / width {
                         vector_write_lane(&mut vr, rd, lane, width, value);
                     }
+                    vr[rd][vector_bytes..].fill(0);
                     pc = next_pc;
                 }
                 0x60 => {
@@ -1987,6 +2066,7 @@ impl Module {
                         regs[rd] = value;
                     } else {
                         vector_write_lane(&mut vr, rd, 0, width, value);
+                        vr[rd][vector_bytes..].fill(0);
                     }
                     pc = next_pc;
                 }
@@ -2003,8 +2083,9 @@ impl Module {
                         vector_read_lane(&vr, rb, 0, width)
                     };
                     let source = vr[ra];
-                    vr[rd] = source;
+                    vr[rd][..vector_bytes].copy_from_slice(&source[..vector_bytes]);
                     vector_write_lane(&mut vr, rd, lane, width, inserted);
+                    vr[rd][vector_bytes..].fill(0);
                     pc = next_pc;
                 }
                 0x64 => {
@@ -2012,8 +2093,8 @@ impl Module {
                     let ra = ((word >> 16) & 0xF) as usize;
                     let width = lane_width(((word >> 8) & 0xF) as u8)?;
                     let source = vr[ra];
-                    for lane in 0..32 / width {
-                        let source_lane = 32 / width - 1 - lane;
+                    for lane in 0..vector_bytes / width {
+                        let source_lane = vector_bytes / width - 1 - lane;
                         let start = source_lane * width;
                         let value = u64::from_le_bytes({
                             let mut bytes = [0; 8];
@@ -2036,6 +2117,7 @@ impl Module {
                         rb,
                         ((word >> 8) & 0xF) as u8,
                         word as u8,
+                        vector_bytes,
                     )?;
                     pc = next_pc;
                 }
@@ -2051,13 +2133,21 @@ impl Module {
                         rb,
                         ((word >> 8) & 0xF) as u8,
                         word as u8,
+                        vector_bytes,
                     )?;
                     pc = next_pc;
                 }
                 0x67 => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
-                    execute_vector_reduce(&mut vr, rd, ra, ((word >> 8) & 0xF) as u8, word as u8)?;
+                    execute_vector_reduce(
+                        &mut vr,
+                        rd,
+                        ra,
+                        ((word >> 8) & 0xF) as u8,
+                        word as u8,
+                        vector_bytes,
+                    )?;
                     pc = next_pc;
                 }
                 0x68 | 0x69 => {
@@ -2070,6 +2160,7 @@ impl Module {
                         ra,
                         ((word >> 8) & 0xF) as u8,
                         word as u8,
+                        vector_bytes,
                     )?;
                     pc = next_pc;
                 }
@@ -2085,6 +2176,7 @@ impl Module {
                         rb,
                         ((word >> 8) & 0xF) as u8,
                         word as u8,
+                        vector_bytes,
                     )?;
                     pc = next_pc;
                 }
@@ -2092,7 +2184,14 @@ impl Module {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
-                    execute_vector_average(&mut vr, rd, ra, rb, ((word >> 8) & 0xF) as u8)?;
+                    execute_vector_average(
+                        &mut vr,
+                        rd,
+                        ra,
+                        rb,
+                        ((word >> 8) & 0xF) as u8,
+                        vector_bytes,
+                    )?;
                     pc = next_pc;
                 }
                 0x6D => {
@@ -2108,7 +2207,7 @@ impl Module {
                     let base = regs[ra];
                     let indices = vr[rb];
                     let mut result = [0u8; 32];
-                    for lane in 0..32 / width {
+                    for lane in 0..vector_bytes / width {
                         let start = lane * width;
                         if masked && vr[14][start] == 0 {
                             continue;
@@ -2140,19 +2239,27 @@ impl Module {
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
                     let rc = ((word >> 8) & 0xF) as usize;
-                    execute_vector_dot4(&mut vr, rd, ra, rb, rc, word as u8)?;
+                    execute_vector_dot4(&mut vr, rd, ra, rb, rc, word as u8, vector_bytes)?;
                     pc = next_pc;
                 }
                 0x6F => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
-                    execute_vector_popcnt(&mut vr, rd, ra, ((word >> 8) & 0xF) as u8)?;
+                    execute_vector_popcnt(
+                        &mut vr,
+                        rd,
+                        ra,
+                        ((word >> 8) & 0xF) as u8,
+                        vector_bytes,
+                    )?;
                     pc = next_pc;
                 }
                 0x30 => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let offset = (word & 0x000F_FFFF) as usize;
-                    vr[rd].copy_from_slice(&self.rodata[offset..offset + 32]);
+                    vr[rd][..vector_bytes]
+                        .copy_from_slice(&self.rodata[offset..offset + vector_bytes]);
+                    vr[rd][vector_bytes..].fill(0);
                     pc = next_pc;
                 }
                 0x49 => {
@@ -2398,10 +2505,11 @@ impl Module {
                             let vr_count = signature
                                 .argument_types
                                 .iter()
-                                .filter(|ty| matches!(**ty, 8 | 9 | 0x11))
+                                .filter(|ty| matches!(**ty, 8 | 9 | 0x11 | 0x15))
                                 .count();
                             regs[..gpr_count].copy_from_slice(&exception.gpr_payload[..gpr_count]);
                             vr[..vr_count].copy_from_slice(&exception.vector_payload[..vr_count]);
+                            normalize_vector_signature(&signature.argument_types, vr, 8);
                         }
                         let target_word = clause.target_word;
                         if matches!(clause.kind, 1 | 3) {
@@ -2477,26 +2585,31 @@ impl Module {
         Err(error("memory store is outside writable module memory"))
     }
 
-    fn store_vector(&mut self, address: u64, value: &[u8; 32]) -> Result<(), KbcError> {
+    fn store_vector(
+        &mut self,
+        address: u64,
+        value: &[u8; 32],
+        vector_bytes: usize,
+    ) -> Result<(), KbcError> {
         let range = memory_range(
             self.globals.as_ptr() as usize as u64,
             self.globals.len(),
             address,
-            value.len(),
+            vector_bytes,
         );
         if let Some(range) = range {
-            self.globals[range].copy_from_slice(value);
+            self.globals[range].copy_from_slice(&value[..vector_bytes]);
             return Ok(());
         }
-        if let Some(range) = self.stack_range(address, value.len()) {
-            self.stack[range].copy_from_slice(value);
+        if let Some(range) = self.stack_range(address, vector_bytes) {
+            self.stack[range].copy_from_slice(&value[..vector_bytes]);
             return Ok(());
         }
         let thread_id = std::thread::current().id();
         if let Some(tls) = self.tls_blocks.get_mut(&thread_id)
-            && let Some(range) = memory_range(tls.address(), tls.len(), address, value.len())
+            && let Some(range) = memory_range(tls.address(), tls.len(), address, vector_bytes)
         {
-            tls[range].copy_from_slice(value);
+            tls[range].copy_from_slice(&value[..vector_bytes]);
             return Ok(());
         }
         Err(error("vector store is outside writable module memory"))
@@ -2575,10 +2688,19 @@ fn capture_exception(
     let vr_count = signature
         .argument_types
         .iter()
-        .filter(|ty| matches!(**ty, 8 | 9 | 0x11))
+        .filter(|ty| matches!(**ty, 8 | 9 | 0x11 | 0x15))
         .count();
     gpr_payload[..gpr_count].copy_from_slice(&regs[..gpr_count]);
     vector_payload[..vr_count].copy_from_slice(&vr[..vr_count]);
+    let mut vector_register = 0;
+    for ty in &signature.argument_types {
+        if matches!(*ty, 8 | 9 | 0x11 | 0x15) {
+            if *ty == 0x15 {
+                vector_payload[vector_register][16..].fill(0);
+            }
+            vector_register += 1;
+        }
+    }
     ExceptionInstance {
         tag_index,
         gpr_payload,
@@ -3287,6 +3409,22 @@ fn vector_write_lane(
     vr[register][start..start + width].copy_from_slice(&value.to_le_bytes()[..width]);
 }
 
+fn clear_vector_upper(vr: &mut [[u8; 32]; 16], register: usize, vector_bytes: usize) {
+    vr[register][vector_bytes..].fill(0);
+}
+
+fn normalize_vector_signature(value_types: &[u8], vr: &mut [[u8; 32]; 16], limit: usize) {
+    let mut vector_register = 0;
+    for ty in value_types {
+        if matches!(*ty, 8 | 9 | 0x11 | 0x15) {
+            if vector_register < limit && *ty == 0x15 {
+                clear_vector_upper(vr, vector_register, 16);
+            }
+            vector_register += 1;
+        }
+    }
+}
+
 fn execute_vector_binary(
     vr: &mut [[u8; 32]; 16],
     opcode: u8,
@@ -3294,12 +3432,13 @@ fn execute_vector_binary(
     ra: usize,
     rb: usize,
     type4: u8,
+    vector_bytes: usize,
 ) -> Result<(), KbcError> {
     let width = lane_width(type4)?;
     if opcode == 0x50 && type4 < 8 {
         return Err(error("invalid vector binary element type"));
     }
-    for lane in 0..32 / width {
+    for lane in 0..vector_bytes / width {
         if type4 == 8 {
             let a = f32::from_bits(vector_read_lane(vr, ra, lane, width) as u32);
             let b = f32::from_bits(vector_read_lane(vr, rb, lane, width) as u32);
@@ -3334,6 +3473,7 @@ fn execute_vector_binary(
             vector_write_lane(vr, rd, lane, width, result);
         }
     }
+    clear_vector_upper(vr, rd, vector_bytes);
     Ok(())
 }
 
@@ -3342,12 +3482,13 @@ fn execute_vector_sqrt(
     rd: usize,
     ra: usize,
     type4: u8,
+    vector_bytes: usize,
 ) -> Result<(), KbcError> {
     if !matches!(type4, 8 | 9) {
         return Err(error("vector square root requires f32 or f64"));
     }
     let width = lane_width(type4)?;
-    for lane in 0..32 / width {
+    for lane in 0..vector_bytes / width {
         let bits = vector_read_lane(vr, ra, lane, width);
         let result = if type4 == 8 {
             u64::from(f32::from_bits(bits as u32).sqrt().to_bits())
@@ -3356,6 +3497,7 @@ fn execute_vector_sqrt(
         };
         vector_write_lane(vr, rd, lane, width, result);
     }
+    clear_vector_upper(vr, rd, vector_bytes);
     Ok(())
 }
 
@@ -3366,13 +3508,14 @@ fn execute_vector_fma(
     rb: usize,
     rc: usize,
     flags: u8,
+    vector_bytes: usize,
 ) -> Result<(), KbcError> {
     let type4 = flags >> 4;
     if !matches!(type4, 8 | 9) || flags & 0xC != 0 {
         return Err(error("invalid vector FMA type or flags"));
     }
     let width = lane_width(type4)?;
-    for lane in 0..32 / width {
+    for lane in 0..vector_bytes / width {
         let a = vector_read_lane(vr, ra, lane, width);
         let b = vector_read_lane(vr, rb, lane, width);
         let c = vector_read_lane(vr, rc, lane, width);
@@ -3403,6 +3546,7 @@ fn execute_vector_fma(
         };
         vector_write_lane(vr, rd, lane, width, result);
     }
+    clear_vector_upper(vr, rd, vector_bytes);
     Ok(())
 }
 
@@ -3413,13 +3557,14 @@ fn execute_vector_conversion(
     ra: usize,
     type4: u8,
     flags: u8,
+    vector_bytes: usize,
 ) -> Result<(), KbcError> {
     if !matches!(type4, 8 | 9) || flags > 1 {
         return Err(error("invalid vector conversion type or signedness"));
     }
     let width = lane_width(type4)?;
     let signed = flags == 0;
-    for lane in 0..32 / width {
+    for lane in 0..vector_bytes / width {
         let value = vector_read_lane(vr, ra, lane, width);
         let converted = if opcode == 0x68 {
             if type4 == 8 {
@@ -3454,6 +3599,7 @@ fn execute_vector_conversion(
         };
         vector_write_lane(vr, rd, lane, width, converted);
     }
+    clear_vector_upper(vr, rd, vector_bytes);
     Ok(())
 }
 
@@ -3464,6 +3610,7 @@ fn execute_vector_dot4(
     rb: usize,
     rc: usize,
     flags: u8,
+    vector_bytes: usize,
 ) -> Result<(), KbcError> {
     let mode = flags & 0x3;
     let saturating = flags & 0x4 != 0;
@@ -3474,7 +3621,7 @@ fn execute_vector_dot4(
     let src_b = vr[rb];
     let src_c = vr[rc];
     let mut result = [0u8; 32];
-    for lane in 0..8 {
+    for lane in 0..vector_bytes / 4 {
         let base = lane * 4;
         let acc_u32 = u32::from_le_bytes(src_c[base..base + 4].try_into().expect("4-byte lane"));
         let out_u32 = match mode {
@@ -3522,6 +3669,7 @@ fn execute_vector_average(
     ra: usize,
     rb: usize,
     type4: u8,
+    vector_bytes: usize,
 ) -> Result<(), KbcError> {
     if type4 > 7 {
         return Err(error("vector average requires an integer element type"));
@@ -3529,7 +3677,7 @@ fn execute_vector_average(
     let width = lane_width(type4)?;
     let bit_width = (width * 8) as u32;
     let mask = integer_width_mask(bit_width);
-    for lane in 0..32 / width {
+    for lane in 0..vector_bytes / width {
         let a = vector_read_lane(vr, ra, lane, width);
         let b = vector_read_lane(vr, rb, lane, width);
         let result = if type4.is_multiple_of(2) {
@@ -3543,6 +3691,7 @@ fn execute_vector_average(
         };
         vector_write_lane(vr, rd, lane, width, result);
     }
+    clear_vector_upper(vr, rd, vector_bytes);
     Ok(())
 }
 
@@ -3554,6 +3703,7 @@ fn execute_vector_zip(
     rb: usize,
     type4: u8,
     half: u8,
+    vector_bytes: usize,
 ) -> Result<(), KbcError> {
     if type4 > 9 || half > 1 {
         return Err(error("invalid vector zip type or half selector"));
@@ -3564,7 +3714,7 @@ fn execute_vector_zip(
     let source_b = vr[rb];
     let mut result = [0u8; 32];
 
-    for half_index in 0..2 {
+    for half_index in 0..vector_bytes / 16 {
         let lane_base = half_index * lanes_per_half;
         for lane in 0..lanes_per_half / 2 {
             if opcode == 0x62 {
@@ -3605,13 +3755,14 @@ fn execute_vector_permute(
     rb: usize,
     type4: u8,
     flags: u8,
+    vector_bytes: usize,
 ) -> Result<(), KbcError> {
     if opcode == 0x65 {
         if !matches!(type4, 4..=9) || flags != 0 {
             return Err(error("invalid vector permute type or flags"));
         }
         let width = lane_width(type4)?;
-        let lane_count = 32 / width;
+        let lane_count = vector_bytes / width;
         let source = vr[ra];
         let indices = vr[rb];
         let mut result = [0u8; 32];
@@ -3634,7 +3785,7 @@ fn execute_vector_permute(
         let source = vr[ra];
         let controls = vr[rb];
         let mut result = [0u8; 32];
-        for index in 0..32 {
+        for index in 0..vector_bytes {
             let control = controls[index];
             if control < 16 {
                 let half_start = (index / 16) * 16;
@@ -3643,6 +3794,7 @@ fn execute_vector_permute(
         }
         vr[rd] = result;
     }
+    clear_vector_upper(vr, rd, vector_bytes);
     Ok(())
 }
 
@@ -3738,6 +3890,7 @@ fn execute_vector_widen_narrow(
     rb: usize,
     type4: u8,
     flags: u8,
+    vector_bytes: usize,
 ) -> Result<(), KbcError> {
     if opcode == 0x6A {
         if !matches!(type4, 0..=5 | 8 | 0xA | 0xB) || flags > 1 || rb != 0 {
@@ -3749,7 +3902,7 @@ fn execute_vector_widen_narrow(
             lane_width(type4)?
         };
         let destination_width = source_width * 2;
-        let source_lane_count = 32 / source_width;
+        let source_lane_count = vector_bytes / source_width;
         let selected_half = usize::from(flags & 1);
         let mut result = [0u8; 32];
         for lane in 0..source_lane_count / 2 {
@@ -3775,7 +3928,7 @@ fn execute_vector_widen_narrow(
         }
         let source_width = lane_width(type4)?;
         let destination_width = source_width / 2;
-        let source_lane_count = 32 / source_width;
+        let source_lane_count = vector_bytes / source_width;
         let source_a = vr[ra];
         let source_b = vr[rb];
         let mut result = [0u8; 32];
@@ -3810,6 +3963,7 @@ fn execute_vector_widen_narrow(
         }
         vr[rd] = result;
     }
+    clear_vector_upper(vr, rd, vector_bytes);
     Ok(())
 }
 
@@ -3842,6 +3996,7 @@ fn execute_vector_reduce(
     ra: usize,
     type4: u8,
     operation: u8,
+    vector_bytes: usize,
 ) -> Result<(), KbcError> {
     if type4 > 9 || operation > 5 || (operation >= 3 && type4 >= 8) {
         return Err(error("invalid vector reduction type or operation"));
@@ -3851,7 +4006,7 @@ fn execute_vector_reduce(
     let bit_width = (width * 8) as u32;
     let mask = integer_width_mask(bit_width);
     let mut result = vector_read_lane(vr, ra, 0, width);
-    for lane in 1..32 / width {
+    for lane in 1..vector_bytes / width {
         let value = vector_read_lane(vr, ra, lane, width);
         result = match operation {
             0 if type4 == 8 => {
@@ -3901,6 +4056,7 @@ fn execute_vector_reduce(
         };
     }
     vector_write_lane(vr, rd, 0, width, result);
+    clear_vector_upper(vr, rd, vector_bytes);
     Ok(())
 }
 
@@ -3909,15 +4065,17 @@ fn execute_vector_popcnt(
     rd: usize,
     ra: usize,
     type4: u8,
+    vector_bytes: usize,
 ) -> Result<(), KbcError> {
     if type4 > 7 {
         return Err(error("invalid vector population-count type"));
     }
     let width = lane_width(type4)?;
-    for lane in 0..32 / width {
+    for lane in 0..vector_bytes / width {
         let count = vector_read_lane(vr, ra, lane, width).count_ones() as u64;
         vector_write_lane(vr, rd, lane, width, count);
     }
+    clear_vector_upper(vr, rd, vector_bytes);
     Ok(())
 }
 
@@ -3927,9 +4085,10 @@ fn execute_vector_sign(
     ra: usize,
     type4: u8,
     negate: bool,
+    vector_bytes: usize,
 ) -> Result<(), KbcError> {
     let width = lane_width(type4)?;
-    for lane in 0..32 / width {
+    for lane in 0..vector_bytes / width {
         let bits = vector_read_lane(vr, ra, lane, width);
         let result = match type4 {
             8 => {
@@ -3953,6 +4112,7 @@ fn execute_vector_sign(
         };
         vector_write_lane(vr, rd, lane, width, result);
     }
+    clear_vector_upper(vr, rd, vector_bytes);
     Ok(())
 }
 
@@ -3969,10 +4129,11 @@ fn execute_vector_shift(
     type4: u8,
     operation: u8,
     count_source: VectorShiftCount,
+    vector_bytes: usize,
 ) -> Result<(), KbcError> {
     let width = lane_width(type4)?;
     let bits_per_lane = (width * 8) as u32;
-    for lane in 0..32 / width {
+    for lane in 0..vector_bytes / width {
         let value = vector_read_lane(vr, ra, lane, width);
         let count = (match count_source {
             VectorShiftCount::Uniform(count) => count,
@@ -3988,6 +4149,7 @@ fn execute_vector_shift(
         };
         vector_write_lane(vr, rd, lane, width, result);
     }
+    clear_vector_upper(vr, rd, vector_bytes);
     Ok(())
 }
 
@@ -3998,9 +4160,10 @@ fn execute_vector_minmax(
     ra: usize,
     rb: usize,
     type4: u8,
+    vector_bytes: usize,
 ) -> Result<(), KbcError> {
     let width = lane_width(type4)?;
-    for lane in 0..32 / width {
+    for lane in 0..vector_bytes / width {
         let a = vector_read_lane(vr, ra, lane, width);
         let b = vector_read_lane(vr, rb, lane, width);
         let result = match type4 {
@@ -4043,6 +4206,7 @@ fn execute_vector_minmax(
         };
         vector_write_lane(vr, rd, lane, width, result);
     }
+    clear_vector_upper(vr, rd, vector_bytes);
     Ok(())
 }
 
@@ -4052,9 +4216,10 @@ fn execute_vector_round(
     ra: usize,
     type4: u8,
     mode: u8,
+    vector_bytes: usize,
 ) -> Result<(), KbcError> {
     let width = lane_width(type4)?;
-    for lane in 0..32 / width {
+    for lane in 0..vector_bytes / width {
         let bits = vector_read_lane(vr, ra, lane, width);
         let result = match type4 {
             8 => u64::from(round_float32(f32::from_bits(bits as u32), mode).to_bits()),
@@ -4063,6 +4228,7 @@ fn execute_vector_round(
         };
         vector_write_lane(vr, rd, lane, width, result);
     }
+    clear_vector_upper(vr, rd, vector_bytes);
     Ok(())
 }
 
@@ -4072,6 +4238,7 @@ fn execute_vector_compare(
     rb: usize,
     type4: u8,
     flags: u8,
+    vector_bytes: usize,
 ) -> Result<(), KbcError> {
     let width = lane_width(type4)?;
     let condition = flags & 0xF;
@@ -4085,7 +4252,7 @@ fn execute_vector_compare(
         return Err(error("invalid vector comparison condition"));
     }
 
-    for lane in 0..32 / width {
+    for lane in 0..vector_bytes / width {
         let a = vector_read_lane(vr, ra, lane, width);
         let b = vector_read_lane(vr, rb, lane, width);
         let matched = if type4 == 8 {
@@ -4116,6 +4283,7 @@ fn execute_vector_compare(
         };
         vr[14][start..start + width].fill(if active { u8::MAX } else { 0 });
     }
+    clear_vector_upper(vr, 14, vector_bytes);
     Ok(())
 }
 
@@ -4148,13 +4316,20 @@ fn verify_code(
         let end = start + function.instruction_count;
         let body = &code[start..end];
         for (pc, word) in body.iter().copied().enumerate() {
-            let opcode = (word >> 24) as u8;
+            let raw_opcode = (word >> 24) as u8;
+            let (opcode, vector_bytes) =
+                decode_vector_opcode(raw_opcode).unwrap_or((raw_opcode, 32));
             let rd = ((word >> 20) & 0xF) as usize;
             let ra = ((word >> 16) & 0xF) as usize;
             let rb = ((word >> 12) & 0xF) as usize;
             let type4 = ((word >> 8) & 0xF) as u8;
             let flags = (word & 0xFF) as u8;
 
+            if vector_bytes == 16 && required_caps & CAP_V128 == 0 {
+                return Err(error(format!(
+                    "function {function_index}, instruction {pc}: V128 instruction requires CAP_V128"
+                )));
+            }
             if matches!(opcode, 0x33..=0x37) && required_caps & CAP_ATOMICS == 0 {
                 return Err(error(format!(
                     "function {function_index}, instruction {pc}: atomic instruction requires CAP_ATOMICS"
@@ -4472,8 +4647,10 @@ fn verify_code(
                 }
                 0x30 => {
                     let offset = (word & 0x000F_FFFF) as usize;
-                    if !offset.is_multiple_of(32)
-                        || offset.checked_add(32).is_none_or(|end| end > rodata.len())
+                    if !offset.is_multiple_of(vector_bytes)
+                        || offset
+                            .checked_add(vector_bytes)
+                            .is_none_or(|end| end > rodata.len())
                     {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: vector constant is out of bounds or misaligned"
@@ -4934,7 +5111,7 @@ fn verify_code(
                         )));
                     }
                     let width = lane_width(type4)?;
-                    if flags & 0x80 != 0 && lane >= 32 / width {
+                    if flags & 0x80 != 0 && lane >= vector_bytes / width {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: broadcast lane is out of range"
                         )));
@@ -4953,7 +5130,7 @@ fn verify_code(
                             "function {function_index}, instruction {pc}: invalid vector extract encoding"
                         )));
                     }
-                    if lane >= 32 / lane_width(type4)? {
+                    if lane >= vector_bytes / lane_width(type4)? {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: extract lane is out of range"
                         )));
@@ -4967,7 +5144,7 @@ fn verify_code(
                 }
                 0x61 => {
                     let lane = (flags & 0x1F) as usize;
-                    if type4 > 9 || flags & 0x60 != 0 || lane >= 32 / lane_width(type4)? {
+                    if type4 > 9 || flags & 0x60 != 0 || lane >= vector_bytes / lane_width(type4)? {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid vector insert encoding"
                         )));
@@ -5360,6 +5537,13 @@ fn validate_signatures(bytes: &[u8], required_caps: u64) -> Result<Vec<Signature
                 if cc == 1 {
                     return Err(error("extern c signature cannot use f32.gpr (0x14)"));
                 }
+            } else if *ty == 0x15 {
+                if required_caps & CAP_V128 == 0 {
+                    return Err(error("signature type v128 (0x15) requires CAP_V128"));
+                }
+                if cc == 1 {
+                    return Err(error("extern c signature cannot use v128 (0x15)"));
+                }
             } else if !matches!(*ty, 0..=9 | 0x10..=0x12) {
                 return Err(error(format!("unsupported signature type 0x{ty:02X}")));
             }
@@ -5742,7 +5926,8 @@ fn validate_internal_signature(
     function_index: usize,
     pc: usize,
 ) -> Result<(), KbcError> {
-    let supported_type = |type_code: &u8| matches!(*type_code, 0..=9 | 0x10 | 0x11 | 0x13 | 0x14);
+    let supported_type =
+        |type_code: &u8| matches!(*type_code, 0..=9 | 0x10 | 0x11 | 0x13 | 0x14 | 0x15);
     let gpr_returns = signature
         .return_types
         .iter()
@@ -5751,7 +5936,7 @@ fn validate_internal_signature(
     let vector_returns = signature
         .return_types
         .iter()
-        .filter(|ty| matches!(**ty, 8 | 9 | 0x11))
+        .filter(|ty| matches!(**ty, 8 | 9 | 0x11 | 0x15))
         .count();
     if gpr_returns > 2
         || vector_returns > 2
@@ -5782,7 +5967,7 @@ fn validate_register_only_signature(
     let vector_args = signature
         .argument_types
         .iter()
-        .filter(|ty| matches!(**ty, 8 | 9 | 0x11))
+        .filter(|ty| matches!(**ty, 8 | 9 | 0x11 | 0x15))
         .count();
     if signature.argument_types.len() > 16 || gpr_args > 8 || vector_args > 8 {
         return Err(error(format!(

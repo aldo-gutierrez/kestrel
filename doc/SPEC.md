@@ -1,6 +1,6 @@
 # Kestrel Bytecode (KBC) v1.0 — Complete Architecture & Binary Specification
 #
-# Normative v1.0 addendum changes and optional v1.0 capabilities (`CAP_AI_TYPES`, `CAP_TLS`, `CAP_EH`, `CAP_VGATHER`, `CAP_AI_ML`, `CAP_GPR_TYPES`) are incorporated below.
+# Normative v1.0 addendum changes and optional v1.0 capabilities (`CAP_AI_TYPES`, `CAP_TLS`, `CAP_EH`, `CAP_VGATHER`, `CAP_AI_ML`, `CAP_GPR_TYPES`, `CAP_V128`) are incorporated below.
 
 This document is the self-contained, authoritative reference specification for **Kestrel Bytecode (KBC) v1.0** (`.kbc` container format). It is designed as a portable, predictable, low-level CPU assembly and bytecode target—conceptually analogous to Vulkan / SPIR-V for CPUs—compiling cleanly to **x86-64**, **ARM64**, and **RISC-V** via a reference interpreter, JIT compiler, or AOT compiler.
 
@@ -10,9 +10,9 @@ This document is the self-contained, authoritative reference specification for *
 
 - **x86-64:** Baseline AVX2 + FMA3 recommended for optimal v1.0 execution; older AVX1 and SSE2 tiers supported via documented fallbacks (see Sections 5.2, 5.3, and 7.4).
     
-- **ARM64 (AArch64):** Baseline NEON (each 256-bit `vr` maps to a pair of 128-bit NEON registers). SVE/SVE2 compatible in backend lowering.
+- **ARM64 (AArch64):** Baseline NEON (V256 operations on each `vr` use a pair of 128-bit NEON registers; V128 operations use one). SVE/SVE2 compatible in backend lowering.
     
-- **RISC-V:** RV64GC with RVV 1.0 and `VLEN >= 128` bits. KBC vectors are always 256 bits: use `LMUL=2` (or two 128-bit groups) at `VLEN=128`; `VLEN=256` with `LMUL=1` is the preferred direct mapping. Wider VLEN implementations must preserve the same 256-bit KBC vector semantics.
+- **RISC-V:** RV64GC with RVV 1.0 and `VLEN >= 128` bits. KBC vector registers are always 256 bits; operations select 128 or 256 logical bits. Use `LMUL=1` for V128 and `LMUL=2` (or two 128-bit groups) for V256 at `VLEN=128`; `VLEN=256` with `LMUL=1` is the preferred V256 mapping. Wider VLEN implementations must preserve each selected logical width.
 
 The bytecode semantics are portable across these architectures. In this repository, the reference interpreter and x86-64 AVX2 AOT-to-C backend are implemented; native ARM64 and RISC-V backends are not currently implemented or tested.
     
@@ -23,10 +23,10 @@ KBC v1.0 trades peak single-microarchitecture specialization (e.g., hand-tuned A
 
 |**Dimension**|**KBC v1.0**|**x86-64 (AVX2)**|**ARM64 (NEON)**|**RISC-V (RV64GC + RVV)**|
 |---|---|---|---|---|
-|**Allocated Opcodes**|**126** (`0x00`–`0x7F`: 120 core + 6 capability-gated; 2 unallocated reserved slots)|1,500+|~400+|~150+ (plus RVV)|
+|**Allocated Opcodes**|**126 base opcode IDs** plus 43 `CAP_V128` aliases in the extension bank|1,500+|~400+|~150+ (plus RVV)|
 |**Instruction Width**|Fixed 32-bit (v1.0)|Variable (1–15 bytes)|Fixed 32-bit|Fixed 32-bit (or 16-bit C)|
 |**Condition Flags Register**|None (flagless)|`RFLAGS` (implicit clobbers)|`NZCV`|None (flagless)|
-|**SIMD Width & Predication**|Uniform 256-bit + opaque `vr14`|128/256-bit, MSB masks, 128-bit lane boundaries|128-bit, per-bit masks|Vector-length agnostic, low-bit masks; map each fixed 256-bit KBC vector using one or more RVV groups|
+|**SIMD Width & Predication**|256-bit `vr` bank; operations select V128 or V256, with opaque `vr14`|128/256-bit, MSB masks, 128-bit lane boundaries|128-bit, per-bit masks|Vector-length agnostic, low-bit masks; map each selected fixed KBC width to RVV groups|
 |**Calling Conventions**|1 internal `fastcall` + `extern c`|Win64 vs. SysV (incompatible)|AAPCS64 (macOS quirks)|LP64D|
 |**Load-Time Verification**|Single-pass O(N) static verifier|None|None|None|
 
@@ -107,7 +107,7 @@ fastcall type whose value is the low 32-bit IEEE-754 bit pattern in a GPR.
 
 |**Register(s)**|**Count**|**Internal fastcall Role**|**Preserved Across Calls?**|**Notes**|
 |---|---|---|---|---|
-|`vr0`–`vr1`|2|Arguments 0–1 & Return Values 0–1|No (Caller-saved / Volatile)|Up to 2 scalars or 2 × 256-bit vectors returned directly.|
+|`vr0`–`vr1`|2|Arguments 0–1 & Return Values 0–1|No (Caller-saved / Volatile)|Up to 2 scalars or 2 vector values (V128/V256) returned directly.|
 |`vr2`–`vr7`|6|Arguments 2–7|No (Caller-saved / Volatile)|Total of 8 register args in FP/vector bank.|
 |`vr8`–`vr9`|2|General Scratch|No (Caller-saved / Volatile)|10 volatile `vr` registers total (`vr0`–`vr9`).|
 |`vr10`–`vr13`|4|General Preserved|**Yes (Callee-saved)**|4 callee-saved `vr` registers total.|
@@ -141,7 +141,16 @@ _Note: AVX-512 `k` registers and ARM SVE `P` predicate registers behave like RVV
     
 - No variable-length instructions exist in v1.0, eliminating hot-loop decoder branching and instruction-boundary bitmaps in the verifier. Every 4-byte-aligned offset inside a function is automatically a valid instruction boundary.
     
-- **Wide Constants in v1.0:** All integer constants that do not fit in signed `imm12`, all `f32`/`f64`/`i64` constants, and all 256-bit vector constants are stored in the 32-byte-aligned `.rodata` section and loaded via `ld.const` / `vload.const` (or materialized from a scalar and replicated via `vbroadcast`).
+- **Wide Constants in v1.0:** All integer constants that do not fit in signed `imm12`, all `f32`/`f64`/`i64` constants, and vector constants are stored in `.rodata`. V256 constants use 32-byte alignment and V128 constants use 16-byte alignment; `vload.const` selects the matching size. Scalars may also be replicated via `vbroadcast`.
+
+- **V128 Opcode Aliases (`CAP_V128`):** The 32-bit formats have no selector field shared safely by all vector instructions: I12 and K20 vector memory forms use every immediate bit. `CAP_V128` therefore assigns explicit aliases in the previously reserved extension bank. For vector opcodes `0x2C`–`0x32` and `0x4C`–`0x6F`, the V128 opcode is `base_opcode | 0x80` (`0xAC`–`0xB2` and `0xCC`–`0xEF`). The alias keeps the original operand layout and selects the low 128 bits of the same `vr` register. Base opcodes retain their v1.0 V256 meanings; all aliases require `CAP_V128`. No instruction grows beyond 32 bits and no existing encoding is reinterpreted.
+
+| Logical width | Opcode encoding | Capability |
+|---|---|---|
+| V256 | Existing base vector opcode | None |
+| V128 | `base_opcode | 0x80` for only the vector opcode ranges above | `CAP_V128` |
+
+- **Assembler Width Spelling:** Append `.v128` to the canonical base mnemonic, after its element/operation qualifiers (for example, `vadd.i32.v128`, `vload.a.v128`, and `vload.const.v128`). Unsuffixed vector instructions remain V256.
     
 - **Reserved v2.0 Escapes (Illegal in v1.0):**
     
@@ -507,7 +516,7 @@ f64 (`type4=0x9`, `flags8=1`).
 |`0x6E`|`vdot4`|`R4`|`vr[rd], vr[ra], vr[rb], vr[rc], flags8`|Non-destructive 4-operand 8-bit 4-way dot-product accumulate into 8 × 32-bit lanes (`flags8[1:0]`: `0`=`i8×i8→i32`, `1`=`u8×u8→u32`, `2`=`u8×i8→i32`; `flags8[2]`: `0`=wrap / `1`=sat). Requires `CAP_AI_ML`.|
 |`0x6F`|`vpopcnt`|`R3`|`vr[rd], vr[ra], type4`|Lane-wise population count for integer types `i8`–`u64`; result is the set-bit count of each source lane. `rb` and `flags8` must be `0`.|
 
-### 4.6 `0x70`–`0xFF` · C/Rust Additions, Core Reserved & Extension/Escape Space (14 active in v1.0)
+### 4.6 `0x70`–`0xFF` · C/Rust Additions, Core Reserved & Extension/Escape Space (14 allocated base opcodes plus 43 `CAP_V128` aliases)
 
 |**Op / Range**|**Mnemonic**|**Fmt**|**Operands**|**Semantics**|
 |---|---|---|---|---|
@@ -526,7 +535,11 @@ f64 (`type4=0x9`, `flags8=1`).
 |`0x7C`|`pdep`|`R3`|`rd, ra, rb`|Parallel bit deposit: distribute low bits of `ra` to positions selected by `rb`; unused fields must be zero.|
 |`0x7D`|`crc32c`|`R3`|`rd, ra, rb, type4`|Update raw CRC-32C accumulator `ra` with the low 8/16/32/64 bits of `rb` (least-significant byte first), selected by integer `type4`; return zero-extended 32-bit state. `flags8` must be zero.|
 |`0x7E`–`0x7F`|_(reserved)_|—|—|Reserved core expansion slots (illegal unless explicitly allocated by a later approved specification).|
-|`0x80`–`0xFD`|_(extensions)_|—|—|Optional extension banks (e.g., `CAP_MATH_EXT`, `CAP_AI_TYPES`). Illegal unless host + `cap_required` match.|
+|`0x80`–`0xAB`|_(extensions)_|—|—|Optional extension bank. Illegal unless explicitly allocated and the required capability is present.|
+|`0xAC`–`0xB2`|`CAP_V128` vector-memory aliases|I12/K20|same fields as `0x2C`–`0x32`|V128 aliases; decode as `opcode & 0x7F`, require `CAP_V128`.|
+|`0xB3`–`0xCB`|_(extensions)_|—|—|Optional extension bank. Illegal unless explicitly allocated and the required capability is present.|
+|`0xCC`–`0xEF`|`CAP_V128` vector-operation aliases|R3/R4|same fields as `0x4C`–`0x6F`|V128 aliases; decode as `opcode & 0x7F`, require `CAP_V128`.|
+|`0xF0`–`0xFD`|_(extensions)_|—|—|Optional extension bank. Illegal unless explicitly allocated and the required capability is present.|
 |`0xFE`|_(v2.0 escape)_|—|—|**Reserved (illegal in v1.0):** Next 32-bit word is inline `imm32` / `f32` constant payload.|
 |`0xFF`|_(v2.0 escape)_|—|—|**Reserved (illegal in v1.0):** Next 32-bit word carries extended sub-opcode, flags, or extra parameters.|
 
@@ -563,7 +576,7 @@ Traps from `trap`, `trap.cond`, division/remainder by zero, `INT64_MIN / -1`, mi
 
 - **Endianness:** Strictly **little-endian**.
     
-- **Vector Alignment Standard:** **32-byte alignment**. Every 32-byte-aligned address satisfies ARM64 NEON (16-byte) and AVX1/AVX2 (32-byte) alignment rules—and guarantees a 256-bit vector access never splits across a 64-byte cache-line boundary.
+- **Vector Alignment Standard:** V256 aligned forms require **32-byte alignment**; V128 aligned forms require **16-byte alignment**. Unaligned forms remain valid for either width.
     
 - **Explicit `align(N)` Keyword:** Source/assembler level keyword for records, structs, static data (`.data`/`.bss`/`.rodata`), and stack slots. Valid powers of two: **`1`, `2`, `4`, `8`, `16`, `32`, `64`** (`64` is used to isolate hot atomics onto distinct cache lines to prevent false sharing).
     
@@ -611,15 +624,15 @@ This guarantee applies only to inactive lanes. It does not validate the base poi
 
 ### 6.1 Internal Calling Convention (`fastcall` — Default)
 
-- **Register Args:** `r0`–`r7` (first 8 integer/pointer or `f32.gpr` arguments) and `vr0`–`vr7` (first 8 ordinary scalar FP or 256-bit vector arguments).
+- **Register Args:** `r0`–`r7` (first 8 integer/pointer or `f32.gpr` arguments) and `vr0`–`vr7` (first 8 ordinary scalar FP, V128, or V256 arguments). V128 and V256 share the same vector-register argument sequence; V128 arguments have bytes 16–31 zero on entry.
     
-- **Register Returns:** `r0`–`r1` (up to 2 integers/pointers or `f32.gpr` values) and `vr0`–`vr1` (up to 2 ordinary scalars or 2 × 256-bit vectors).
+- **Register Returns:** `r0`–`r1` (up to 2 integers/pointers or `f32.gpr` values) and `vr0`–`vr1` (up to 2 ordinary scalars or V128/V256 vectors). A V128 return has bytes 16–31 zero.
     
 - **Caller-Saved (Volatile):** `r0`–`r9`, `vr0`–`vr9`, `vr14` (mask), `vr15` (scratch).
     
 - **Callee-Saved (Preserved):** `r10`–`r13`, `vr10`–`vr13`, and `sp` (`r15`).
     
-- **Overflow Stack Arguments:** Passed right-to-left on the stack, 8-byte aligned for GPR-class values (including `f32.gpr`) and 32-byte aligned for 256-bit vectors. `f32.gpr` consumes a GPR argument slot; ordinary `f32` continues to consume a `vr` slot.
+- **Overflow Stack Arguments:** Passed right-to-left on the stack, 8-byte aligned for GPR-class values (including `f32.gpr`), 16-byte aligned and 16 bytes in size for V128, and 32-byte aligned and 32 bytes in size for V256. `f32.gpr` consumes a GPR argument slot; ordinary `f32`, V128, and V256 consume vector slots.
     
 - **No Shadow Space & No Red Zone:** Callers never allocate Windows-style 32-byte shadow space, and leaf functions do not rely on a red zone below `sp` (keeping them signal-safe).
     
@@ -629,7 +642,8 @@ This guarantee applies only to inactive lanes. It does not validate the base poi
 
 Internal exception payloads use the same bank classification: `f32.gpr`
 payload fields are captured/restored in the GPR payload sequence, while
-ordinary `f32` payload fields remain in the vector-register payload sequence.
+ordinary `f32`, V128, and V256 payload fields remain in the vector-register
+payload sequence. V128 payloads have their upper halves zeroed.
     
 
 ### 6.2 Boundary Calling Convention (`extern c`)
@@ -652,7 +666,7 @@ The `extern c` marker instructs the compiler/JIT to insert ABI adapters between 
     
     - **Supported by-value arguments and returns:** scalar integer types (`i8`–`u64`), ordinary `f32`, `f64`, and pointers. A signature may return at most one such value; a zero-result signature is `void`. Adapters must apply the host ABI's rules for scalar argument classification, extension, register assignment, stack placement, and return values.
     - `f32.gpr` is internal fastcall-only. It is illegal in `extern c` signatures until explicit host-ABI floating-point register marshalling is implemented; it must never be passed as an integer GPR merely because its internal representation uses a GPR.
-    - **Aggregates and vectors:** no struct/union/array or `v256` values by value, including aggregate returns. The `.sigs` `struct` descriptor does not define a v1.0 C aggregate layout or ABI classification and must not be used to imply such support. Pass aggregate or SIMD data through pointers instead; the caller and callee must agree on the pointed-to memory layout.
+    - **Aggregates and vectors:** no struct/union/array or `v128`/`v256` values by value, including aggregate returns. The `.sigs` `struct` descriptor does not define a v1.0 C aggregate layout or ABI classification and must not be used to imply such support. Pass aggregate or SIMD data through pointers instead; the caller and callee must agree on the pointed-to memory layout.
     - **Non-variadic by default** in v1.0 (any future variadic `extern c` import must carry an explicit signature flag).
         
 
@@ -723,6 +737,10 @@ Matches **C, Rust, and RISC-V**:
 
 ### 8.1 Core vs. Deferred Vector Element Types
 
+The element-type lane counts in Section 3.4 are for the default V256 form.
+The capability-gated V128 aliases use half as many lanes, always in the low
+half of the same `vr` register.
+
 - **v1.0 Core (Mandatory):** `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `f32`, `f64` (32, 16, 8, or 4 lanes per 256-bit `vr`).
     
 - **v1.0 Optional (`CAP_AI_TYPES`):** `f16` (`0xA`) and `bf16` (`0xB`) conversions via `vcvt.widen` / `vcvt.narrow`.
@@ -780,13 +798,14 @@ Because v1.0 instructions are fixed 32-bit, the verifier validates an entire mod
         
 2. **Opcode & Encoding Validity:**
     
-    - Every 32-bit word must decode to an allocated v1.0 opcode (`0x00`–`0x4B`, `0x4C`–`0x6F`, `0x70`–`0x7D`).
+    - Every 32-bit word must decode to an allocated v1.0 opcode (`0x00`–`0x4B`, `0x4C`–`0x6F`, `0x70`–`0x7D`) or an explicitly capability-allocated alias.
         
-    - Reject unallocated opcodes (`0x7E`–`0x7F`, and `0x6D`/`0x6E`/`0x74`/`0x77`–`0x79` unless their corresponding v1.0 capability is present), extension banks (`0x80`–`0xFD`) unless explicitly supported, and v2.0 escapes (`0xFE`, `0xFF`).
+    - Reject unallocated opcodes (`0x7E`–`0x7F`, and `0x6D`/`0x6E`/`0x74`/`0x77`–`0x79` unless their corresponding v1.0 capability is present), extension-bank opcodes (`0x80`–`0xFD`) unless explicitly supported, and v2.0 escapes (`0xFE`, `0xFF`). `0xAC`–`0xB2` and `0xCC`–`0xEF` are allocated only as the `CAP_V128` aliases defined in Section 3.1; reject them without `CAP_V128`.
         
     - Reject unknown `type4`, `cond4`, `flags8` bits, or non-zero unused fields/operands.
         
     - Require `CAP_GPR_TYPES` for every selector listed in Section 3.4 and for `.sigs` type `0x14`; reject type `0x14` in any `extern c` signature.
+    - Require `CAP_V128` for aliases and `.sigs` type `0x15`; reject type `0x15` in any `extern c` signature.
 
 3. **Register & Mask Discipline:**
     
@@ -891,7 +910,7 @@ Because v1.0 instructions are fixed 32-bit, the verifier validates an entire mod
 |---|---|---|---|---|
 |`0x00`|4|`magic`|`u32`|`"KBC\0"` (`0x0043424B` little-endian)|
 |`0x04`|2|`version_major`|`u16`|`1` (breaking revisions)|
-|`0x06`|2|`version_minor`|`u16`|`0` for KBC v1.0 modules (including capability-gated `CAP_TLS`, `CAP_EH`, `CAP_VGATHER`, `CAP_AI_ML`, and `CAP_GPR_TYPES`)|
+|`0x06`|2|`version_minor`|`u16`|`0` for KBC v1.0 modules (including capability-gated `CAP_TLS`, `CAP_EH`, `CAP_VGATHER`, `CAP_AI_ML`, `CAP_GPR_TYPES`, and `CAP_V128`)|
 |`0x08`|8|`cap_required`|`u64`|Bitmask of features host **must** support|
 |`0x10`|8|`cap_optional`|`u64`|Bitmask of optimization hints host may ignore|
 |`0x18`|4|`section_count`|`u32`|Number of 16-byte section directory entries immediately following header at `0x40`|
@@ -915,13 +934,13 @@ Order hot runtime sections first and cold metadata last so release loaders can a
 
 |**Order**|**Section**|**File Alignment**|**Contents & Canonical Wire Record Layout**|
 |---|---|---|---|
-|1|**`.rodata`**|**32-byte**|Constant pool (`i32`, `f32`, `i64`, `f64`, 256-bit vectors, lookup tables) and `br.table` descriptors. Each `br.table` descriptor: `entry_count: u32`, `default_target_word: u32`, followed by `entry_count` entries of `target_word: u32` (function-relative instruction indices). 32-byte alignment allows direct `vload.a` on `mmap`'d memory.|
+|1|**`.rodata`**|**32-byte**|Constant pool (`i32`, `f32`, `i64`, `f64`, V128/V256 vectors, lookup tables) and `br.table` descriptors. Each `br.table` descriptor: `entry_count: u32`, `default_target_word: u32`, followed by `entry_count` entries of `target_word: u32` (function-relative instruction indices). The section alignment is 32 bytes; V128 constants within it require only 16-byte alignment.|
 |2|**`.data`**|**32-byte**|Initialized mutable globals (`static` / `static mut`). Treated at runtime as the lower portion of the contiguous mutable global region (`[0 .. data_size)`).|
 |3|**`.bss`**|**32-byte** _(runtime)_|Zero-initialized mutable globals. Occupies `0` bytes on disk; runtime allocates zeroed memory immediately following `.data` (`[data_size .. data_size + bss_size)`).|
 |**12**|**`.tdata`**|**32-byte**|`CAP_TLS` (v1.0). Initialized TLS template bytes copied into each thread's private TLS block.|
 |**13**|**`.tbss`**|**32-byte** _(runtime)_|`CAP_TLS` (v1.0). Zero-initialized TLS byte count immediately following `.tdata`; 0 bytes are stored on disk.|
 |4|**`.reloc`**|4-byte|Load-time pointer fixups for `.data`, `.rodata`, and `.tdata` (vtables, function pointer arrays, global pointers). Canonical 16-byte record: `target_section: u32`, `target_offset: u32`, `kind: u32` (`0`=`addr_data`, `1`=`addr_bss`, `2`=`addr_rodata`, `3`=`addr_func`), `source_ref: u32` (byte offset or `.funcs` index).|
-|5|**`.sigs`**|4-byte|Deduplicated function signatures: `cc: u8` (`0`=`fastcall`, `1`=`extern c`), `flags: u8` (`0` in v1.x), `arg_count: u8`, `ret_count: u8`, followed by `arg_count` + `ret_count` 1-byte type descriptors (`0x0`–`0x9`, `0x10`=`ptr`, `0x11`=`v256`, `0x12`=`struct`, `CAP_EH` `0x13`=`exnref`, `CAP_GPR_TYPES` `0x14`=`f32.gpr`), padded to 4-byte alignment. Type `0x14` is internal fastcall-only and is invalid with `cc=1`.|
+|5|**`.sigs`**|4-byte|Deduplicated function signatures: `cc: u8` (`0`=`fastcall`, `1`=`extern c`), `flags: u8` (`0` in v1.x), `arg_count: u8`, `ret_count: u8`, followed by `arg_count` + `ret_count` 1-byte type descriptors (`0x0`–`0x9`, `0x10`=`ptr`, `0x11`=`v256`, `0x12`=`struct`, `CAP_EH` `0x13`=`exnref`, `CAP_GPR_TYPES` `0x14`=`f32.gpr`, `CAP_V128` `0x15`=`v128`), padded to 4-byte alignment. Types `0x14` and `0x15` are internal fastcall-only and invalid with `cc=1`.|
 |6|**`.imports`**|4-byte|External `extern c` functions resolved by host at load time. 8-byte record: `name_offset: u32` (into `.strings`), `sig_idx: u32` (into `.sigs`).|
 |7|**`.exports`**|4-byte|Functions callable by host. 8-byte record: `name_offset: u32` (into `.strings`), `func_idx: u32` (into `.funcs`).|
 |8|**`.funcs`**|8-byte|One 24-byte record per internal function: `code_word_offset: u32`, `insn_count: u32`, `sig_idx: u32`, `frame_bytes: u32` (multiple of 32), `callee_saved_mask: u32` (bits `10`–`13` = `r10`–`r13`, bits `26`–`29` = `vr10`–`vr13`), `flags: u32` (bit `0` = `extern c` callback/export trampoline required).|
@@ -949,11 +968,17 @@ _(Section IDs and wire layouts for `.reloc`, `.sigs`, `.imports`, `.exports`, `.
 |`9`|`CAP_VGATHER`|Optional v1.0 indexed vector gather loads (`vgather` `0x6D`)|`cap_required`|
 |`10`|`CAP_AI_ML`|Optional v1.0 quantized AI/ML dot-product (`vdot4` `0x6E`)|`cap_required`|
 |`11`|`CAP_GPR_TYPES`|Optional v1.0 typed i32 scalar selectors and GPR-held f32 scalar selectors/signature type `0x14`|`cap_required`|
-|`12`–`63`|_(reserved)_|Must be `0`|—|
+|`12`|`CAP_V128`|Optional v1.0 128-bit operation aliases and fastcall signature type `0x15`|`cap_required`|
+|`13`–`63`|_(reserved)_|Must be `0`|—|
 
 `CAP_GPR_TYPES` does not allocate opcodes or change the KBC v1.0 version.
 Modules using it are rejected by hosts that do not advertise this required
 capability.
+
+`CAP_V128` assigns explicit opcodes in the reserved extension bank and
+signature type `0x15`; it does not change the KBC v1.0 version or any existing
+instruction encoding. Modules using it are rejected by hosts that do not
+advertise this required capability.
 
 ### 10.4.1 x86-64 Runtime Feature Dispatch
 
@@ -1096,6 +1121,63 @@ Backends may use AVX-VNNI or AVX-VNNI-INT8 on x86-64, NEON DOTPROD/I8MM on ARM64
 
 The capability is required whenever either conversion form is used, and hosts must reject modules requiring an unsupported capability. Lowering may use F16C on x86-64, NEON conversions on ARM64, `Zvfhmin` on RISC-V, or an exact IEEE-754 RNE software implementation.
 
+### 10.6.10 `CAP_V128`: Fixed 128-Bit Vector Operations
+
+`CAP_V128` (bit `12`) enables the V128 opcode aliases listed in Section 3.1
+and signature descriptor `0x15` (`v128`). Every `vr` register remains 256 bits.
+A V128 instruction reads its vector operands only from bytes `0..15` and uses
+`16 / lane_width` lanes. A vector destination result has bytes `16..31` set to
+zero. Instructions with partial-result semantics retain their existing
+low-half behavior: `vreduce` writes only its low result lane, and
+`vextract`-to-`vr` writes only its low result lane; these forms still zero
+bytes `16..31`. GPR destinations and stores do not modify vector-register
+contents.
+
+The rule applies to every alias family:
+
+- `vmov`, arithmetic, bitwise, sign, min/max, shifts, FMA, rounding, and
+  population count operate lane-wise over the low 128 bits.
+- `vcmp`, `vtail.mask`, `vmask.op`, `vmask.test`, and `vselect` use only the
+  low-half lane count. A vector mask result in `vr14` has its upper half
+  cleared; a mask test ignores mask bits above the V128 lane count.
+- `vbroadcast` fills the low 128 bits. `vextract`/`vinsert` lane indexes are
+  checked against the V128 lane count. `vzip`/`vunzip` operate on the one
+  selected 128-bit block; `vreverse` reverses lanes within that block;
+  `vshuffle128.b` is the low block's byte shuffle; and `vpermute` treats an
+  index greater than or equal to the V128 lane count as out of range and
+  produces a zero lane.
+- `vreduce` reduces only low-half lanes. `vcvt.i2f` and `vcvt.f2i.sat`
+  convert only those lanes. `vcvt.widen` chooses its low/high source half
+  within the low 128 bits and writes a 128-bit result. `vcvt.narrow` reads
+  only the low 128 bits of each source and concatenates their narrowed lanes
+  into a 128-bit result.
+- `vdot4` uses the low 16 input bytes and produces four 32-bit result lanes.
+  `vgather` uses only low-half index/mask lanes; inactive lanes are zero and
+  must not access memory. If `rd` aliases the index register, indices are
+  captured before any destination write.
+- `vload` and `vload.const` read 16 bytes and zero the destination upper
+  half. `vstore` writes 16 bytes. `vload.a`/`vstore.a` require 16-byte
+  alignment. Masked memory operations consider only V128 lanes:
+  `vload.masked` zeroes inactive low-half lanes and the full upper half;
+  `vstore.masked` leaves inactive memory untouched. Inactive masked lanes
+  must not access memory or fault.
+
+When an internal fastcall signature contains `v128`, it uses the same vector
+argument and return bank as `v256`; no second register bank is introduced.
+The upper half of a V128 argument is zero on callee entry, and the upper half
+of a V128 return is zero. Overflow stack values occupy 16 bytes with 16-byte
+alignment; V256 values occupy 32 bytes with 32-byte alignment. `sp` remains
+32-byte aligned at call boundaries. Tail calls remain register-only, so a
+tail-call signature may have at most eight vector-bank arguments (including
+V128/V256 values) and may not spill any arguments. V128 exception payloads
+use the vector payload sequence and have their upper half zeroed.
+
+Descriptor `0x15` and V128 opcode aliases are fastcall-only. Vector-by-value
+`extern c` arguments or returns, including both `v128` and `v256`, remain
+rejected until explicit host-ABI marshalling is implemented. V128 aliases of
+`vgather`, `vdot4`, or `f16`/`bf16` conversions also require their existing
+`CAP_VGATHER`, `CAP_AI_ML`, or `CAP_AI_TYPES` capability, respectively.
+
 ## 11. Backend Lowering Reference Matrix (x86-64 / ARM64 / RISC-V)
 
 |**KBC v1.0 Construct**|**x86-64 (AVX2 + FMA3)**|**ARM64 (NEON 2×128-bit Split)**|**RISC-V (RV64GC + RVV 1.0)**|
@@ -1116,6 +1198,7 @@ The capability is required whenever either conversion form is used, and hosts mu
 |**`ld.idx` / `st.idx`**|Native SIB (`[ra + rb*scale]`)|Native shifted-register (`[ra, rb, lsl #s]`)|`sh*add` (`Zba`) + `ld`/`st`, or `slli` + `add` + `ld`/`st`|
 |**`vload` / `vstore`**|`vmovups` / `vmovdqu`|Pair of `ldp` / `stp` (`q` registers)|`vsetivli` + `vle*` / `vse*`|
 |**`vload.a` / `vstore.a`**|`vmovaps` / `vmovdqa`|Pair of `ldp` / `stp`|`vsetivli` + `vle*` / `vse*`|
+|**`CAP_V128` aliases**|Use the low XMM-width result and clear bytes 16–31; AOT is AVX2-targeted|One NEON register; V256 remains a pair|Set `vl`/`LMUL` for the active width and explicitly handle tail state|
 |**`vtail.mask` + `vload.masked`**|LUT MSB mask → `vmaskmovps`/`vpmaskmovd`/`q` (scalar loop for `i8`/`i16`)|Compact scalar loop over remaining `1..lanes-1` elements|`vsetvli zero, ra, ..., tu, ma` + hardware-predicated `vle*.v`|
 |**`vfma` (4-op)**|`vfmadd213`/`132`/`231` (0 copies if `rd` matches source; 1 `vmovaps` otherwise)|2 × `fmla` (copy if `rd != rc`)|`vfmacc.vv` / `vfmadd.vv` (copy if `rd != rc`)|
 |**`fma` (scalar 4-op)**|`vfmadd213`/`132`/`231ss`/`sd`|Native 4-op `fmadd`|Native 4-op `fmadd.s`/`.d`|

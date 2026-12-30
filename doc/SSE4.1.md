@@ -1,6 +1,6 @@
 # KBC to SSE4.1 Mapping
 
-The mappings below assume 64-bit x86 with SSE4.1, XMM0-XMM15, SSE2, SSE3, and SSSE3 available. SSE4.1 uses the existing XMM register state; XSAVE, OSXSAVE, XCR0, YMM, AVX, AVX2, FMA3, and AVX-512 are not required and must not be assumed. The SSE4.1 target represents the fixed 256-bit KBC vector as one or more 128-bit XMM halves.
+The mappings below assume 64-bit x86 with SSE4.1, XMM0-XMM15, SSE2, SSE3, and SSSE3 available. SSE4.1 uses the existing XMM register state; XSAVE, OSXSAVE, XCR0, YMM, AVX, AVX2, FMA3, and AVX-512 are not required and must not be assumed. V128 aliases use one XMM half; V256 operations represent a KBC vector as two 128-bit XMM halves.
 
 SSE4.2 and POPCNT are not guaranteed by SSE4.1. LZCNT/ABM, BMI1/BMI2, MOVBE, AES-NI, PCLMULQDQ, RDTSCP, and CX16 should be checked separately or avoided. Real-world SSE4.1 CPUs normally include SSE3, SSSE3, and CMPXCHG16B, but strict VM dispatch may verify CPUID flags individually.
 

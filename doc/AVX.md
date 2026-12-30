@@ -2,6 +2,10 @@
 
 The mappings below assume AVX1-capable x86-64 with 256-bit YMM state enabled by the OS. AVX1 has no AVX2 256-bit integer instructions; implement integer vectors as independent 128-bit halves or with scalar/SSE fallbacks. Every real-world AVX1 CPU has the x86-64-v2 baseline, including SSE3/SSSE3/SSE4.1/SSE4.2 and POPCNT, but strict runtime dispatch should still verify every CPUID flag actually used.
 
+`CAP_V128` aliases use the low 128-bit XMM view and clear bytes 16–31 of
+vector results. V256 operations continue to use the existing full-width
+semantics.
+
 FMA3 is not guaranteed by AVX1. Sandy Bridge and Ivy Bridge have AVX1 but not FMA3 or AVX2. BMI1/BMI2, MOVBE, LZCNT, F16C, AES-NI, PCLMULQDQ, RDRAND, AVX2-only integer instructions, and AVX-512 must not be assumed. OS support for AVX state must be verified with XSAVE/XGETBV before emitting VEX/YMM instructions.
 
 | KBC instruction | AVX1 mapping | Count | Cycles (est.) | Notes |

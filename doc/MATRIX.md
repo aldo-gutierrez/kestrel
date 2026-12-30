@@ -2,7 +2,7 @@
 
 Status reflects the requirements in `SPEC.md`, `ADDENDUM.md`, and `README.md`:
 
-- **Supported**: specified directly by the v1.0 architecture (including optional v1.0 capabilities `CAP_TLS`, `CAP_EH`, `CAP_VGATHER`, `CAP_AI_TYPES`, `CAP_AI_ML`, and `CAP_GPR_TYPES`).
+- **Supported**: specified directly by the v1.0 architecture (including optional v1.0 capabilities `CAP_TLS`, `CAP_EH`, `CAP_VGATHER`, `CAP_AI_TYPES`, `CAP_AI_ML`, `CAP_GPR_TYPES`, and `CAP_V128`).
 - **Planned**: identified in the project description or intended by a capability, but no implementation is specified.
 - **Not specified**: no current specification or implementation claim found.
 - **N/A**: not applicable to that integration model.
@@ -43,7 +43,7 @@ These features are independent runtime dispatch inputs, not reasons to select SS
 
 ### AVX-2 (`CAP_AVX2`) v1.0
 
-**Nuance:** AVX2 maps the fixed 256-bit KBC vector width directly; FMA3 is separately relevant to the spec's fast path for `fma`/`vfma`. CPU and OS support for AVX state must both be checked before dispatching to this backend.
+**Nuance:** AVX2 maps V256 operations directly and V128 aliases to the low 128 bits of the same KBC vector register. FMA3 is separately relevant to the spec's fast path for `fma`/`vfma`. CPU and OS support for AVX state must both be checked before dispatching to this backend.
 
 **Tradeoff:** This is the best fit among the listed x86 tiers for core vector operations, but it excludes older x86-64 CPUs. KBC's fault-safe masked tails still need scalar handling for 8-/16-bit lanes, and some operations require multi-instruction sequences. AVX-512-only instructions are intentionally unavailable.
 
@@ -51,7 +51,7 @@ These features are independent runtime dispatch inputs, not reasons to select SS
 
 ### AVX (`CAP_AVX`) v1.1
 
-**Nuance:** AVX provides 256-bit floating-point vectors, but not AVX2's 256-bit integer operations. Integer vectors therefore need 128-bit halves, scalar lowering, or multi-instruction sequences; FMA also requires the separate FMA3 feature.
+**Nuance:** AVX provides 256-bit floating-point vectors, but not AVX2's 256-bit integer operations. V128 integer aliases fit XMM; V256 integer operations need 128-bit halves, scalar lowering, or multi-instruction sequences. FMA also requires the separate FMA3 feature.
 
 **Tradeoff:** It broadens coverage beyond AVX2 systems but can substantially slow integer-heavy code and complicate lowering. The wider register encoding also requires OS-enabled AVX state.
 
@@ -59,7 +59,7 @@ These features are independent runtime dispatch inputs, not reasons to select SS
 
 ### SSE-4.1 (`CAP_SSE41`) v1.2
 
-**Nuance:** SSE4.1 operates on 128-bit vectors, so each 256-bit KBC vector must be represented as two halves. It has useful integer operations beyond SSE2, but no native KBC-width vector operations; strict fault-safe tails still require scalar work where the ISA cannot guarantee them.
+**Nuance:** SSE4.1 operates on 128-bit vectors, so V128 aliases fit one XMM register and V256 operations use two halves. It has useful integer operations beyond SSE2; strict fault-safe tails still require scalar work where the ISA cannot guarantee them.
 
 **Tradeoff:** This tier can reach older machines, at the cost of more instructions, cross-half coordination, and register pressure. It is not a drop-in performance equivalent to AVX2.
 
@@ -67,7 +67,7 @@ These features are independent runtime dispatch inputs, not reasons to select SS
 
 ### SSE2 (`CAP_SSE2`) v1.2
 
-**Nuance:** SSE2 is a 128-bit baseline with limited integer-vector operations compared with later tiers. Implementing KBC's 256-bit vectors requires paired halves, and many operations need emulation or scalar sequences.
+**Nuance:** SSE2 is a 128-bit baseline with limited integer-vector operations compared with later tiers. V128 aliases fit one XMM register; V256 operations require paired halves, and many operations need emulation or scalar sequences.
 
 **Tradeoff:** It offers the widest legacy x86 reach but is likely the slowest listed x86 tier for vector-heavy programs. Preserving exact rounding, saturation, masks, and trap behavior can cost more than a direct native mapping.
 
@@ -86,7 +86,7 @@ These features are independent runtime dispatch inputs, not reasons to select SS
 
 ### NEON (`CAP_NEON`) v1.0
 
-**Nuance:** NEON is 128-bit, so each 256-bit KBC vector maps to a pair of registers. SVE/SVE2 may offer a faster implementation on some hosts, but it is not the NEON baseline and must preserve KBC's fixed 256-bit semantics. NEON does not provide the spec's strict fault-safe masked loads/stores, so those tails use scalar checks.
+**Nuance:** NEON is 128-bit, so V128 aliases map to one register and V256 operations to a pair. SVE/SVE2 may offer a faster implementation on some hosts, but it is not the NEON baseline and must preserve the selected fixed KBC width. NEON does not provide the spec's strict fault-safe masked loads/stores, so those tails use scalar checks.
 
 **Tradeoff:** Broad ARM64 availability comes with split-vector overhead for cross-half shuffles, reductions, and some lane operations. Platform ABI differences also need to be handled at `extern c` boundaries.
 
@@ -96,7 +96,7 @@ These features are independent runtime dispatch inputs, not reasons to select SS
 
 ### RV64GC + RVV 1.0 (v1.0 target)
 
-**Nuance:** The intended target is RV64GC with the RVV 1.0 vector extension; scalar RV64GC without `V` is not sufficient for this vector backend. RVV implementations must provide at least 128-bit VLEN. KBC vectors remain exactly 256 bits: at VLEN=128, represent each KBC vector with LMUL=2 or two 128-bit chunks; VLEN=256 with LMUL=1 is the preferred direct mapping. For wider VLEN, operate on the KBC-defined 256-bit portion rather than changing the bytecode vector width. `Zba` and `Zabha` remain optional extensions that can improve indexed addressing and subword atomics, respectively.
+**Nuance:** The intended target is RV64GC with the RVV 1.0 vector extension; scalar RV64GC without `V` is not sufficient for this vector backend. RVV implementations must provide at least 128-bit VLEN. V128 aliases use the 128-bit active width; V256 operations use LMUL=2 or two 128-bit chunks at VLEN=128 and LMUL=1 at VLEN=256. For wider VLEN, operate on the selected KBC logical width rather than changing bytecode semantics. `Zba` and `Zabha` remain optional extensions that can improve indexed addressing and subword atomics, respectively.
 
 **Tradeoff:** RVV's vector-length agnostic design supports a range of hardware, but mapping a fixed-width KBC operation requires more setup or multiple groups when VLEN is only 128 bits. RVV predication provides native fault-safe masked tails. Without optional `Zba` or `Zabha`, indexed addressing and i8/i16 atomic lowering may need extra instructions or CAS loops; deterministic divide traps also require checks where native divide behavior differs.
 

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::{
-    CAP_AI_ML, CAP_AI_TYPES, CAP_ATOMICS, CAP_EH, CAP_FMA_STRICT, CAP_GPR_TYPES, CAP_TLS,
+    CAP_AI_ML, CAP_AI_TYPES, CAP_ATOMICS, CAP_EH, CAP_FMA_STRICT, CAP_GPR_TYPES, CAP_TLS, CAP_V128,
     CAP_VGATHER, KbcError, Module,
 };
 
@@ -762,6 +762,7 @@ fn parse_capability(token: &str, line_no: usize) -> Result<u64, KbcError> {
         "CAP_VGATHER" => Ok(CAP_VGATHER),
         "CAP_AI_ML" => Ok(CAP_AI_ML),
         "CAP_GPR_TYPES" => Ok(CAP_GPR_TYPES),
+        "CAP_V128" => Ok(CAP_V128),
         _ => parse_u64(token, line_no),
     }
 }
@@ -781,6 +782,7 @@ fn parse_sig_type(token: &str, line_no: usize) -> Result<u8, KbcError> {
         "f64" => Ok(9),
         "ptr" => Ok(0x10),
         "v256" => Ok(0x11),
+        "v128" => Ok(0x15),
         "struct" => Ok(0x12),
         "exnref" => Ok(0x13),
         _ => Err(err(line_no, format!("unknown signature type {token}"))),
@@ -1368,6 +1370,36 @@ fn require_ops<'a>(
 }
 
 fn assemble_instruction(
+    text: &str,
+    pc: usize,
+    labels: &HashMap<String, usize>,
+    ctx: &AsmContext<'_>,
+    line_no: usize,
+) -> Result<u32, KbcError> {
+    let (mnemonic, operands) = match text.split_once(char::is_whitespace) {
+        Some((mnemonic, rest)) => (mnemonic.trim(), rest.trim()),
+        None => (text.trim(), ""),
+    };
+    let Some(base_mnemonic) = mnemonic.strip_suffix(".v128") else {
+        return assemble_instruction_base(text, pc, labels, ctx, line_no);
+    };
+    let base_text = if operands.is_empty() {
+        base_mnemonic.to_owned()
+    } else {
+        format!("{base_mnemonic} {operands}")
+    };
+    let word = assemble_instruction_base(&base_text, pc, labels, ctx, line_no)?;
+    let opcode = (word >> 24) as u8;
+    let Some((base_opcode, 32)) = crate::decode_vector_opcode(opcode) else {
+        return Err(err(
+            line_no,
+            format!("{base_mnemonic}.v128 is not a vector instruction"),
+        ));
+    };
+    Ok((word & 0x00FF_FFFF) | (u32::from(base_opcode | 0x80) << 24))
+}
+
+fn assemble_instruction_base(
     text: &str,
     pc: usize,
     labels: &HashMap<String, usize>,

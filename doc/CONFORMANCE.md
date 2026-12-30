@@ -24,6 +24,10 @@ The suite currently checks:
 - Interpreter unit tests cover operation semantics, capability-gated features,
   malformed encodings and modules; CLI integration tests cover user-facing
   assembly, verification, disassembly and execution.
+- `CAP_V128` tests cover alias encoding and byte-for-byte round trips, 128-bit
+  memory widths, active-lane/reduction/permute behavior, upper-half zeroing,
+  internal signatures/calls, exception payloads, and capability/tail-call
+  validation.
 
 For compiler-backed cross-language checks, run
 `.\tests\run-cross-language-parity.ps1` from PowerShell. It requires a C11

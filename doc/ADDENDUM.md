@@ -1,6 +1,6 @@
 # Kestrel Bytecode (KBC) — Optional and Future Capability Extensions
 
-This document specifies optional KBC v1.0 capabilities (`CAP_AI_TYPES`, `CAP_TLS`, `CAP_EH`, `CAP_VGATHER`, `CAP_AI_ML`, `CAP_GPR_TYPES`). The mandatory v1.0 instruction set, including its normative addendum changes, is defined in [SPEC.md](SPEC.md). These extensions are gated by `cap_required`; hosts that do not support a required capability must reject the module. Instructions remain fixed-width 32-bit little-endian.
+This document summarizes optional KBC v1.0 capabilities (`CAP_AI_TYPES`, `CAP_TLS`, `CAP_EH`, `CAP_VGATHER`, `CAP_AI_ML`, `CAP_GPR_TYPES`, `CAP_V128`). The mandatory v1.0 instruction set, including its normative addendum changes, is defined in [SPEC.md](SPEC.md). These extensions are gated by `cap_required`; hosts that do not support a required capability must reject the module. Instructions remain fixed-width 32-bit little-endian.
 
 ## v1.0 Core Opcode Allocation
 
@@ -219,7 +219,7 @@ Vector gather loads read one element for every active vector lane from addresses
 
 ### Required Semantics
 
-- Fixed KBC vector width remains 256 bits.
+- Each KBC `vr` remains 256 bits; `CAP_V128` adds fixed-width operations on its low 128 bits.
 - Element and index widths match: `type4` must be `i32`/`u32`/`f32` (8 lanes of 32-bit indices and elements) or `i64`/`u64`/`f64` (4 lanes of 64-bit indices and elements).
 - Address calculation is `base + (index << scale)` for scale `1`, `2`, `4`, or `8`, where `index` is sign-extended when `flags8[3] == 0` and zero-extended when `flags8[3] == 1`.
 - Masked gathers (`flags8[2] == 1`) use the existing opaque `vr14` mask without modifying `vr14`.
@@ -292,3 +292,11 @@ Section 3.4.
 - **Backend status:** These semantics are portable. This repository implements
   them in the reference interpreter and x86-64 AVX2 AOT backend; native ARM64
   and RISC-V backends are not currently implemented or tested.
+
+## `CAP_V128` (Bit `12`) — 128-Bit Vector Aliases
+
+V128 aliases use the existing 256-bit `vr` bank, preserve every base opcode's
+V256 meaning, and zero bytes 16–31 of vector results. Their exact opcode map,
+lane semantics, memory rules, fastcall signature type `0x15`, and backend
+requirements are defined in [SPEC.md](SPEC.md), Sections 3.1 and 10.6.10, and
+summarized in [V128.md](V128.md).

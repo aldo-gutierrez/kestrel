@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write;
 
 use crate::{
-    CAP_AI_ML, CAP_AI_TYPES, CAP_ATOMICS, CAP_EH, CAP_FMA_STRICT, CAP_GPR_TYPES, CAP_TLS,
+    CAP_AI_ML, CAP_AI_TYPES, CAP_ATOMICS, CAP_EH, CAP_FMA_STRICT, CAP_GPR_TYPES, CAP_TLS, CAP_V128,
     CAP_VGATHER, KbcError, Module,
 };
 
@@ -63,6 +63,7 @@ pub fn disassemble(bytes: &[u8]) -> Result<String, KbcError> {
         (CAP_VGATHER, "CAP_VGATHER"),
         (CAP_AI_ML, "CAP_AI_ML"),
         (CAP_GPR_TYPES, "CAP_GPR_TYPES"),
+        (CAP_V128, "CAP_V128"),
     ] {
         if required_caps & bit != 0 {
             writeln!(out, ".cap {name}").unwrap();
@@ -377,6 +378,19 @@ fn format_mem_imm(ra: u32, imm: i64) -> String {
 }
 
 fn disassemble_instruction(word: u32, pc: usize, import_names: &[String]) -> String {
+    let opcode = (word >> 24) as u8;
+    if let Some((base_opcode, 16)) = crate::decode_vector_opcode(opcode) {
+        let base_word = (word & 0x00FF_FFFF) | (u32::from(base_opcode) << 24);
+        let decoded = disassemble_instruction_base(base_word, pc, import_names);
+        if let Some((mnemonic, operands)) = decoded.split_once(' ') {
+            return format!("{mnemonic}.v128 {operands}");
+        }
+        return format!("{decoded}.v128");
+    }
+    disassemble_instruction_base(word, pc, import_names)
+}
+
+fn disassemble_instruction_base(word: u32, pc: usize, import_names: &[String]) -> String {
     let op = (word >> 24) as u8;
     let rd = (word >> 20) & 0xF;
     let ra = (word >> 16) & 0xF;
@@ -1090,6 +1104,7 @@ fn sig_type_name(t: u8) -> &'static str {
         0x12 => "struct",
         0x13 => "exnref",
         0x14 => "f32.gpr",
+        0x15 => "v128",
         _ => "?",
     }
 }

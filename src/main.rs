@@ -155,6 +155,7 @@ fn main() -> ExitCode {
                 (kestrel::CAP_VGATHER, "CAP_VGATHER"),
                 (kestrel::CAP_AI_ML, "CAP_AI_ML"),
                 (kestrel::CAP_GPR_TYPES, "CAP_GPR_TYPES"),
+                (kestrel::CAP_V128, "CAP_V128"),
             ]
             .into_iter()
             .filter_map(|(bit, name)| (caps & bit != 0).then_some(name))

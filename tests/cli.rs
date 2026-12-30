@@ -127,7 +127,8 @@ fn cli_runs_void_entry_module() {
 #[test]
 fn cli_reports_v10_capabilities_and_runs_vdot4_module() {
     let mut bytes = test_module();
-    let caps = kestrel::CAP_AI_ML | kestrel::CAP_AI_TYPES | kestrel::CAP_GPR_TYPES;
+    let caps =
+        kestrel::CAP_AI_ML | kestrel::CAP_AI_TYPES | kestrel::CAP_GPR_TYPES | kestrel::CAP_V128;
     bytes[8..16].copy_from_slice(&caps.to_le_bytes());
     let path = write_temp_module(&bytes);
     let info = Command::new(env!("CARGO_BIN_EXE_kbc"))
@@ -141,6 +142,7 @@ fn cli_reports_v10_capabilities_and_runs_vdot4_module() {
     assert!(stdout.contains("CAP_AI_TYPES"));
     assert!(stdout.contains("CAP_AI_ML"));
     assert!(stdout.contains("CAP_GPR_TYPES"));
+    assert!(stdout.contains("CAP_V128"));
 }
 
 #[test]

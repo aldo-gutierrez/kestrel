@@ -170,6 +170,28 @@ buffer:
 }
 
 #[test]
+fn v128_width_fixture_matches_interpreter_and_generates_width_limited_aot() {
+    let source = include_str!("../examples/programs/v128_width.kasm");
+    let bytes = kestrel::assemble(source).unwrap();
+    let mut module = kestrel::Module::parse(&bytes).unwrap();
+    assert_eq!(module.run().unwrap().r0, 569);
+
+    let module = kestrel::Module::parse(&bytes).unwrap();
+    let generated = kestrel::aot::generate_c(&module).unwrap();
+    assert!(generated.contains("memcpy(vr[1], kbc_rodata + 32u, 16u)"));
+    assert!(generated.contains("memcpy(kbc_ptr_7, vr[6], 16u)"));
+    assert!(generated.contains("memset(vr[7] + 16u, 0, 16u)"));
+    assert!(generated.contains("_mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7)"));
+    assert!(generated.contains("kbc_lane_16 < 4u"));
+    assert!(generated.contains("kbc_call_vr_15[0] + 16u"));
+    assert!(generated.contains("kbc_call_vr_15[1] + 16u"));
+    assert!(generated.contains("_mm256_set1_epi32((int)~3u)"));
+    assert!(generated.contains("kbc_gather_indices_22"));
+    assert!(generated.contains("kbc_dot_a_25"));
+    assert!(generated.contains("_mm256_fmadd_ps"));
+}
+
+#[test]
 fn aot_lowers_i64_minmax_and_abs_with_avx2() {
     let source = "\
 .sig main_sig () -> (u64)

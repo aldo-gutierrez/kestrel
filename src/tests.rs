@@ -282,6 +282,475 @@ fn executes_unaligned_vector_load_and_store() {
 }
 
 #[test]
+fn v128_loads_stores_and_round_trips_with_zeroed_upper_halves() {
+    let source = r#"
+        .cap CAP_V128
+        .sig main_sig () -> (u64)
+        .entry main
+        .data
+        .align 16
+        buffer:
+          .u8 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+          .u8 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+        .end
+        .func main main_sig
+          lea.global r1, buffer
+          vload.v128 vr0, [r1]
+          vstore.v128 vr0, [r1 + 16]
+          vextract.u8.v128 r0, vr0[15]
+          ret
+        .end
+    "#;
+    let binary = assemble(source).unwrap();
+    let disassembly = disassemble(&binary).unwrap();
+    assert!(disassembly.contains("vload.v128"));
+    assert_eq!(binary, assemble(&disassembly).unwrap());
+
+    let mut module = Module::parse(&binary).unwrap();
+    let result = module
+        .run_with_registers(GuestRegisters::default())
+        .unwrap();
+    assert_eq!(result.gpr[0], 15);
+    assert_eq!(&module.globals[..16], &(0u8..16).collect::<Vec<_>>());
+    assert_eq!(&module.globals[16..32], &(0u8..16).collect::<Vec<_>>());
+    assert!(result.vector[0][16..].iter().all(|byte| *byte == 0));
+}
+
+#[test]
+fn v128_masked_load_skips_inactive_lanes_and_aligned_access_requires_16_bytes() {
+    let masked_source = r#"
+        .cap CAP_V128
+        .sig main_sig () -> (u64)
+        .entry main
+        .data
+        buffer:
+          .u32 0x11223344, 0x55667788
+        .end
+        .func main main_sig
+          lea.global r1, buffer
+          addi r0, r0, 3
+          vmask.from_gpr.i32.v128 vr14, r0
+          vload.masked.i32.v128 vr1, [r1]
+          vextract.i32.v128 r0, vr1[1]
+          ret
+        .end
+    "#;
+    let mut module = Module::parse(&assemble(masked_source).unwrap()).unwrap();
+    let result = module
+        .run_with_registers(GuestRegisters::default())
+        .unwrap();
+    assert_eq!(result.gpr[0], 0x5566_7788);
+    assert_eq!(vector_read_lane(&result.vector, 1, 2, 4), 0);
+    assert_eq!(vector_read_lane(&result.vector, 1, 3, 4), 0);
+    assert!(result.vector[1][16..].iter().all(|byte| *byte == 0));
+
+    let misaligned_source = r#"
+        .cap CAP_V128
+        .sig main_sig () -> (u64)
+        .entry main
+        .data
+        .align 16
+        buffer:
+          .zero 32
+        .end
+        .func main main_sig
+          lea.global r1, buffer
+          addi r1, r1, 1
+          vload.a.v128 vr0, [r1]
+          ret
+        .end
+    "#;
+    let mut module = Module::parse(&assemble(misaligned_source).unwrap()).unwrap();
+    assert!(
+        module
+            .run()
+            .unwrap_err()
+            .0
+            .contains("aligned v128 load address is not 16-byte aligned")
+    );
+
+    let misaligned_store = misaligned_source.replace("vload.a.v128", "vstore.a.v128");
+    let mut module = Module::parse(&assemble(&misaligned_store).unwrap()).unwrap();
+    assert!(
+        module
+            .run()
+            .unwrap_err()
+            .0
+            .contains("aligned v128 store address is not 16-byte aligned")
+    );
+}
+
+#[test]
+fn v128_arithmetic_reduction_and_permute_use_only_low_128_bits() {
+    let source = r#"
+        .cap CAP_V128
+        .sig main_sig () -> (u64)
+        .entry main
+        .func main main_sig
+          vadd.i32.v128 vr2, vr0, vr1
+          vreduce.add.i32.v128 vr3, vr0
+          vpermute.i32.v128 vr4, vr0, vr5
+          vextract.i32.v128 r0, vr2[3]
+          ret
+        .end
+    "#;
+    let mut registers = GuestRegisters::default();
+    for (lane, value) in [1u64, 2, 3, 4, 100, 200, 300, 400].into_iter().enumerate() {
+        vector_write_lane(&mut registers.vector, 0, lane, 4, value);
+    }
+    for (lane, value) in [10u64, 20, 30, 40, 0, 0, 0, 0].into_iter().enumerate() {
+        vector_write_lane(&mut registers.vector, 1, lane, 4, value);
+    }
+    for (lane, value) in [3u64, 4, 0, 0, 0, 0, 0, 0].into_iter().enumerate() {
+        vector_write_lane(&mut registers.vector, 5, lane, 4, value);
+    }
+
+    let mut module = Module::parse(&assemble(source).unwrap()).unwrap();
+    let result = module.run_with_registers(registers).unwrap();
+    assert_eq!(result.gpr[0], 44);
+    assert_eq!(vector_read_lane(&result.vector, 2, 0, 4), 11);
+    assert_eq!(vector_read_lane(&result.vector, 2, 3, 4), 44);
+    assert!(result.vector[2][16..].iter().all(|byte| *byte == 0));
+    assert_eq!(vector_read_lane(&result.vector, 3, 0, 4), 10);
+    assert!(result.vector[3][16..].iter().all(|byte| *byte == 0));
+    assert_eq!(vector_read_lane(&result.vector, 4, 0, 4), 4);
+    assert_eq!(vector_read_lane(&result.vector, 4, 1, 4), 0);
+    assert!(result.vector[4][16..].iter().all(|byte| *byte == 0));
+}
+
+#[test]
+fn v128_masks_shifts_shuffles_and_conversions_use_low_lanes() {
+    let source = r#"
+        .cap CAP_V128
+        .sig main_sig () -> (u64)
+        .entry main
+        .func main main_sig
+          vshift.gpr.sll.i32.v128 vr2, vr0, r6
+          vcmp.lt.s.i32.v128 vr14, vr0, vr1
+          vselect.i32.v128 vr3, vr0, vr1
+          vmask.to_gpr.i32.v128 r7
+          vzip.lo.i32.v128 vr4, vr0, vr1
+          vreverse.i32.v128 vr5, vr0
+          vcvt.i2f.s.f32.v128 vr8, vr0
+          vcvt.f2i.sat.s.f32.v128 vr9, vr8
+          vcvt.widen.lo.i8.v128 vr10, vr7
+          vcvt.widen.hi.i8.v128 vr11, vr7
+          vcvt.narrow.wrap.i16.v128 vr12, vr10, vr11
+          vpopcnt.i8.v128 vr13, vr7
+          ret
+        .end
+    "#;
+    let mut registers = GuestRegisters::default();
+    for (lane, value) in [1u64, 2, 3, 4, 100, 200, 300, 400].into_iter().enumerate() {
+        vector_write_lane(&mut registers.vector, 0, lane, 4, value);
+    }
+    for (lane, value) in [2u64, 1, 4, 3, 0, 0, 0, 0].into_iter().enumerate() {
+        vector_write_lane(&mut registers.vector, 1, lane, 4, value);
+    }
+    registers.gpr[6] = 1;
+    for (index, byte) in (1u8..=16).enumerate() {
+        registers.vector[7][index] = byte;
+    }
+    registers.vector[7][16..].fill(0xFF);
+
+    let mut module = Module::parse(&assemble(source).unwrap()).unwrap();
+    let result = module.run_with_registers(registers).unwrap();
+    assert_eq!(result.gpr[7], 0b0101);
+    assert_eq!(vector_read_lane(&result.vector, 2, 3, 4), 8);
+    assert_eq!(vector_read_lane(&result.vector, 3, 0, 4), 1);
+    assert_eq!(vector_read_lane(&result.vector, 3, 1, 4), 1);
+    assert_eq!(vector_read_lane(&result.vector, 3, 2, 4), 3);
+    assert_eq!(vector_read_lane(&result.vector, 3, 3, 4), 3);
+    assert_eq!(
+        (0..4)
+            .map(|lane| vector_read_lane(&result.vector, 4, lane, 4))
+            .collect::<Vec<_>>(),
+        vec![1, 2, 2, 1]
+    );
+    assert_eq!(
+        (0..4)
+            .map(|lane| vector_read_lane(&result.vector, 5, lane, 4))
+            .collect::<Vec<_>>(),
+        vec![4, 3, 2, 1]
+    );
+    assert_eq!(
+        (0..4)
+            .map(|lane| vector_read_lane(&result.vector, 9, lane, 4))
+            .collect::<Vec<_>>(),
+        vec![1, 2, 3, 4]
+    );
+    assert_eq!(&result.vector[12][..16], &(1u8..=16).collect::<Vec<_>>());
+    assert_eq!(vector_read_lane(&result.vector, 13, 0, 1), 1);
+    assert_eq!(vector_read_lane(&result.vector, 13, 2, 1), 2);
+    for register in [2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14] {
+        assert!(
+            result.vector[register][16..].iter().all(|byte| *byte == 0),
+            "V128 result in vr{register} must clear its upper half"
+        );
+    }
+}
+
+#[test]
+fn v128_fma_sqrt_sign_average_and_byte_shuffle_clear_upper_halves() {
+    let source = r#"
+        .cap CAP_V128
+        .sig main_sig () -> (u64)
+        .entry main
+        .func main main_sig
+          vfmadd.f32.v128 vr3, vr0, vr1, vr2
+          vfsqrt.f32.v128 vr4, vr1
+          vabs.i32.v128 vr7, vr5
+          vneg.i32.v128 vr8, vr5
+          vavg.i32.v128 vr9, vr5, vr6
+          vshuffle128.b.v128 vr12, vr10, vr11
+          vextract.f32.v128 r0, vr3[3]
+          ret
+        .end
+    "#;
+    let mut registers = GuestRegisters::default();
+    for (register, values) in [
+        (0, [2.0f32, 3.0, 4.0, 5.0]),
+        (1, [4.0f32, 9.0, 16.0, 25.0]),
+        (2, [1.0f32, 1.0, 1.0, 1.0]),
+    ] {
+        for (lane, value) in values.into_iter().enumerate() {
+            vector_write_lane(
+                &mut registers.vector,
+                register,
+                lane,
+                4,
+                u64::from(value.to_bits()),
+            );
+        }
+        registers.vector[register][16..].fill(0xFF);
+    }
+    for (lane, value) in [-2i32, -3, -4, -5, -100, -100, -100, -100]
+        .into_iter()
+        .enumerate()
+    {
+        vector_write_lane(&mut registers.vector, 5, lane, 4, value as u32 as u64);
+    }
+    for (lane, value) in [0i32, 8, 10, 12, 100, 100, 100, 100]
+        .into_iter()
+        .enumerate()
+    {
+        vector_write_lane(&mut registers.vector, 6, lane, 4, value as u32 as u64);
+    }
+    for index in 0..32 {
+        registers.vector[10][index] = index as u8;
+        registers.vector[11][index] = (15 - index % 16) as u8;
+    }
+
+    let mut module = Module::parse(&assemble(source).unwrap()).unwrap();
+    let result = module.run_with_registers(registers).unwrap();
+    assert_eq!(result.gpr[0], u64::from(126.0f32.to_bits()));
+    assert_eq!(
+        (0..4)
+            .map(|lane| f32::from_bits(vector_read_lane(&result.vector, 3, lane, 4) as u32))
+            .collect::<Vec<_>>(),
+        vec![9.0, 28.0, 65.0, 126.0]
+    );
+    assert_eq!(
+        (0..4)
+            .map(|lane| f32::from_bits(vector_read_lane(&result.vector, 4, lane, 4) as u32))
+            .collect::<Vec<_>>(),
+        vec![2.0, 3.0, 4.0, 5.0]
+    );
+    assert_eq!(vector_read_lane(&result.vector, 7, 0, 4), 2);
+    assert_eq!(vector_read_lane(&result.vector, 8, 0, 4), 2);
+    assert_eq!(
+        vector_read_lane(&result.vector, 9, 0, 4),
+        (-1i32) as u32 as u64
+    );
+    assert_eq!(
+        &result.vector[12][..16],
+        &(0u8..16).rev().collect::<Vec<_>>()
+    );
+    for register in [3, 4, 7, 8, 9, 12] {
+        assert!(result.vector[register][16..].iter().all(|byte| *byte == 0));
+    }
+}
+
+#[test]
+fn v128_masked_gather_aliasing_and_dot4_use_four_active_result_lanes() {
+    let source = r#"
+        .cap CAP_V128 CAP_VGATHER CAP_AI_ML
+        .sig main_sig () -> (u64)
+        .entry main
+        .data
+        buffer:
+          .u32 100, 200
+        .end
+        .func main main_sig
+          lea.global r1, buffer
+          addi r0, r0, 3
+          vmask.from_gpr.i32.v128 vr14, r0
+          vgather.i32.s.masked.v128 vr1, [r1 + vr1 * 4]
+          vdot4.s8s8.wrap.v128 vr4, vr0, vr3, vr1
+          vextract.i32.v128 r0, vr4[0]
+          ret
+        .end
+    "#;
+    let mut registers = GuestRegisters::default();
+    for lane in 0..16 {
+        registers.vector[0][lane] = 1;
+        registers.vector[3][lane] = 2;
+    }
+    registers.vector[0][16..].fill(0xFF);
+    registers.vector[3][16..].fill(0xFF);
+    for (lane, index) in [0u64, 1, 0xFFFF, 0xFFFF].into_iter().enumerate() {
+        vector_write_lane(&mut registers.vector, 1, lane, 4, index);
+    }
+    registers.vector[1][16..].fill(0xFF);
+
+    let mut module = Module::parse(&assemble(source).unwrap()).unwrap();
+    let result = module.run_with_registers(registers).unwrap();
+    assert_eq!(result.gpr[0], 108);
+    assert_eq!(vector_read_lane(&result.vector, 4, 0, 4), 108);
+    assert_eq!(vector_read_lane(&result.vector, 4, 1, 4), 208);
+    assert_eq!(vector_read_lane(&result.vector, 4, 2, 4), 8);
+    assert_eq!(vector_read_lane(&result.vector, 4, 3, 4), 8);
+    assert!(result.vector[4][16..].iter().all(|byte| *byte == 0));
+}
+
+#[test]
+fn v128_call_arguments_returns_and_exception_payloads_zero_upper_halves() {
+    let call_source = r#"
+        .cap CAP_V128
+        .sig main_sig () -> (u64)
+        .sig vector_sig (v128) -> (v128)
+        .entry main
+        .func main main_sig
+          call worker
+          ret
+        .end
+        .func worker vector_sig
+          ret
+        .end
+    "#;
+    let call_binary = assemble(call_source).unwrap();
+    let call_disassembly = disassemble(&call_binary).unwrap();
+    assert_eq!(call_binary, assemble(&call_disassembly).unwrap());
+    let mut registers = GuestRegisters::default();
+    registers.vector[0][..16].copy_from_slice(&[0x5A; 16]);
+    registers.vector[0][16..].copy_from_slice(&[0xA5; 16]);
+    let mut module = Module::parse(&call_binary).unwrap();
+    let result = module.run_with_registers(registers).unwrap();
+    assert_eq!(&result.vector[0][..16], &[0x5A; 16]);
+    assert!(result.vector[0][16..].iter().all(|byte| *byte == 0));
+
+    let exception_source = r#"
+        .cap CAP_V128 CAP_EH
+        .sig main_sig () -> (u64)
+        .sig payload_sig (v128) -> ()
+        .tag payload payload_sig local
+        .entry main
+        .func main main_sig
+          .eh_region try_start try_end { catch payload -> caught }
+        try_start:
+          eh.throw payload
+        try_end:
+          ret
+        caught:
+          ret
+        .end
+    "#;
+    let mut registers = GuestRegisters::default();
+    registers.vector[0][16..].copy_from_slice(&[0xA5; 16]);
+    let mut module = Module::parse(&assemble(exception_source).unwrap()).unwrap();
+    let result = module.run_with_registers(registers).unwrap();
+    assert!(result.vector[0][16..].iter().all(|byte| *byte == 0));
+}
+
+#[test]
+fn v128_capability_and_signature_rules_are_enforced() {
+    let source = r#"
+        .cap CAP_V128
+        .sig main_sig () -> (u64)
+        .entry main
+        .func main main_sig
+          vadd.i32.v128 vr0, vr1, vr2
+          ret
+        .end
+    "#;
+    let mut binary = assemble(source).unwrap();
+    binary[8..16].copy_from_slice(&0u64.to_le_bytes());
+    assert!(
+        Module::parse(&binary)
+            .unwrap_err()
+            .0
+            .contains("V128 instruction requires CAP_V128")
+    );
+
+    let signature_source = r#"
+        .cap CAP_V128
+        .sig main_sig () -> (v128)
+        .entry main
+        .func main main_sig
+          ret
+        .end
+    "#;
+    let mut binary = assemble(signature_source).unwrap();
+    binary[8..16].copy_from_slice(&0u64.to_le_bytes());
+    assert!(
+        Module::parse(&binary)
+            .unwrap_err()
+            .0
+            .contains("signature type v128 (0x15) requires CAP_V128")
+    );
+
+    let extern_vector = r#"
+        .cap CAP_V128
+        .sig callback extern_c (v128) -> ()
+        .entry none
+        .func callback callback extern_c
+          ret
+        .end
+    "#;
+    assert!(
+        assemble(extern_vector)
+            .unwrap_err()
+            .0
+            .contains("extern c signature cannot use v128")
+    );
+
+    let tail_with_stack_vector_args = r#"
+        .cap CAP_V128
+        .sig main_sig () -> ()
+        .sig target_sig (v128, v128, v128, v128, v128, v128, v128, v128, v128) -> ()
+        .entry main
+        .func main main_sig
+          call.tail target
+        .end
+        .func target target_sig
+          ret
+        .end
+    "#;
+    assert!(
+        assemble(tail_with_stack_vector_args)
+            .unwrap_err()
+            .0
+            .contains("unsupported signature")
+    );
+
+    let invalid_v128_lane = r#"
+        .cap CAP_V128
+        .sig main_sig () -> (u64)
+        .entry main
+        .func main main_sig
+          vextract.i32.v128 r0, vr1[4]
+          ret
+        .end
+    "#;
+    assert!(
+        assemble(invalid_v128_lane)
+            .unwrap_err()
+            .0
+            .contains("extract lane is out of range")
+    );
+}
+
+#[test]
 fn executes_vector_f32_arithmetic() {
     let mut constants = Vec::new();
     for _ in 0..8 {
@@ -578,28 +1047,28 @@ fn executes_vector_zip_unzip_per_128_bit_half() {
         vector_write_lane(&mut vr, 2, lane, 4, (10 + lane) as u64);
     }
 
-    execute_vector_zip(&mut vr, 0x62, 0, 1, 2, 4, 0).unwrap();
+    execute_vector_zip(&mut vr, 0x62, 0, 1, 2, 4, 0, 32).unwrap();
     assert_eq!(
         (0..8)
             .map(|lane| vector_read_lane(&vr, 0, lane, 4))
             .collect::<Vec<_>>(),
         vec![0, 10, 1, 11, 4, 14, 5, 15]
     );
-    execute_vector_zip(&mut vr, 0x62, 0, 1, 2, 4, 1).unwrap();
+    execute_vector_zip(&mut vr, 0x62, 0, 1, 2, 4, 1, 32).unwrap();
     assert_eq!(
         (0..8)
             .map(|lane| vector_read_lane(&vr, 0, lane, 4))
             .collect::<Vec<_>>(),
         vec![2, 12, 3, 13, 6, 16, 7, 17]
     );
-    execute_vector_zip(&mut vr, 0x63, 0, 1, 2, 4, 0).unwrap();
+    execute_vector_zip(&mut vr, 0x63, 0, 1, 2, 4, 0, 32).unwrap();
     assert_eq!(
         (0..8)
             .map(|lane| vector_read_lane(&vr, 0, lane, 4))
             .collect::<Vec<_>>(),
         vec![0, 2, 10, 12, 4, 6, 14, 16]
     );
-    execute_vector_zip(&mut vr, 0x63, 0, 1, 2, 4, 1).unwrap();
+    execute_vector_zip(&mut vr, 0x63, 0, 1, 2, 4, 1, 32).unwrap();
     assert_eq!(
         (0..8)
             .map(|lane| vector_read_lane(&vr, 0, lane, 4))
@@ -616,7 +1085,7 @@ fn executes_vector_permute_and_byte_shuffle() {
         vector_write_lane(&mut vr, 2, lane, 4, (7 - lane) as u64);
     }
     vector_write_lane(&mut vr, 2, 0, 4, 8);
-    execute_vector_permute(&mut vr, 0x65, 0, 1, 2, 4, 0).unwrap();
+    execute_vector_permute(&mut vr, 0x65, 0, 1, 2, 4, 0, 32).unwrap();
     assert_eq!(vector_read_lane(&vr, 0, 0, 4), 0);
     assert_eq!(
         (1..8)
@@ -629,7 +1098,7 @@ fn executes_vector_permute_and_byte_shuffle() {
         *byte = (index % 16) as u8;
     }
     vr[2][16] = 0x80;
-    execute_vector_permute(&mut vr, 0x66, 0, 1, 2, 0, 0).unwrap();
+    execute_vector_permute(&mut vr, 0x66, 0, 1, 2, 0, 0, 32).unwrap();
     for index in 0..16 {
         assert_eq!(vr[0][index], vr[1][(index / 16) * 16 + index % 16]);
     }
@@ -643,10 +1112,10 @@ fn executes_vector_widening_and_narrowing() {
     for lane in 0..32 {
         vector_write_lane(&mut vr, 1, lane, 1, lane as u64);
     }
-    execute_vector_widen_narrow(&mut vr, 0x6A, 0, 1, 0, 1, 0).unwrap();
+    execute_vector_widen_narrow(&mut vr, 0x6A, 0, 1, 0, 1, 0, 32).unwrap();
     assert_eq!(vector_read_lane(&vr, 0, 0, 2), 0);
     assert_eq!(vector_read_lane(&vr, 0, 15, 2), 15);
-    execute_vector_widen_narrow(&mut vr, 0x6A, 0, 1, 0, 1, 1).unwrap();
+    execute_vector_widen_narrow(&mut vr, 0x6A, 0, 1, 0, 1, 1, 32).unwrap();
     assert_eq!(vector_read_lane(&vr, 0, 0, 2), 16);
     assert_eq!(vector_read_lane(&vr, 0, 15, 2), 31);
 
@@ -656,7 +1125,7 @@ fn executes_vector_widening_and_narrowing() {
     vector_write_lane(&mut vr, 1, 1, 2, 0x8000);
     vector_write_lane(&mut vr, 1, 2, 2, 0xFFFF);
     vector_write_lane(&mut vr, 2, 0, 2, 0x1234);
-    execute_vector_widen_narrow(&mut vr, 0x6B, 0, 1, 2, 2, 1).unwrap();
+    execute_vector_widen_narrow(&mut vr, 0x6B, 0, 1, 2, 2, 1, 32).unwrap();
     assert_eq!(vector_read_lane(&vr, 0, 0, 1), 0x7F);
     assert_eq!(vector_read_lane(&vr, 0, 1, 1), 0x80);
     assert_eq!(vector_read_lane(&vr, 0, 2, 1), 0xFF);
@@ -666,7 +1135,7 @@ fn executes_vector_widening_and_narrowing() {
     vector_write_lane(&mut vr, 1, 0, 2, 0xFFFF);
     vector_write_lane(&mut vr, 1, 1, 2, 0x8000);
     vector_write_lane(&mut vr, 1, 2, 2, 0x7FFF);
-    execute_vector_widen_narrow(&mut vr, 0x6A, 0, 1, 0, 2, 0).unwrap();
+    execute_vector_widen_narrow(&mut vr, 0x6A, 0, 1, 0, 2, 0, 32).unwrap();
     assert_eq!(vector_read_lane(&vr, 0, 0, 4), u32::MAX as u64);
     assert_eq!(vector_read_lane(&vr, 0, 1, 4), 0xFFFF_8000);
     assert_eq!(vector_read_lane(&vr, 0, 2, 4), 0x7FFF);

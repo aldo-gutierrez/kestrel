@@ -179,6 +179,7 @@ pub(crate) fn emit_vector_instruction(
     function_index: usize,
     pc: usize,
     word: u32,
+    vector_bytes: usize,
 ) -> Result<(), KbcError> {
     let opcode = (word >> 24) as u8;
     let rd = ((word >> 20) & 0xF) as usize;
@@ -194,6 +195,34 @@ pub(crate) fn emit_vector_instruction(
                 "    uint64_t {address} = kbc_addr_add(r[{ra}], ({displacement}LL));"
             )
             .unwrap();
+            if vector_bytes == 16 {
+                let is_load = matches!(opcode, 0x2C | 0x2D);
+                if opcode == 0x2D || opcode == 0x2F {
+                    writeln!(
+                        output,
+                        "    if (((uintptr_t){address} & 15u) != 0) kbc_fail(\"aligned v128 access address is not 16-byte aligned\");"
+                    )
+                    .unwrap();
+                }
+                writeln!(
+                    output,
+                    "    {} *kbc_ptr_{pc} = kbc_{}_ptr({address}, 16u);",
+                    if is_load { "const uint8_t" } else { "uint8_t" },
+                    if is_load { "read" } else { "write" }
+                )
+                .unwrap();
+                if is_load {
+                    writeln!(
+                        output,
+                        "    memcpy(vr[{rd}], kbc_ptr_{pc}, 16u);\n\
+                         \x20   memset(vr[{rd}] + 16u, 0, 16u);"
+                    )
+                    .unwrap();
+                } else {
+                    writeln!(output, "    memcpy(kbc_ptr_{pc}, vr[{rd}], 16u);").unwrap();
+                }
+                return Ok(());
+            }
             if opcode == 0x2C || opcode == 0x2D {
                 if opcode == 0x2D {
                     writeln!(
@@ -379,7 +408,8 @@ pub(crate) fn emit_vector_instruction(
             let width = vector_width(type4)
                 .ok_or_else(|| unsupported(function_index, pc, opcode, "invalid tail-mask type"))?;
             let lanes = 32 / width;
-            let lanes_expression = format!("{lanes}u");
+            let active_lanes = vector_bytes / width;
+            let lanes_expression = format!("{active_lanes}u");
             let (setr, set1) = match width {
                 1 => ("_mm256_setr_epi8", "_mm256_set1_epi8"),
                 2 => ("_mm256_setr_epi16", "_mm256_set1_epi16"),
@@ -415,19 +445,21 @@ pub(crate) fn emit_vector_instruction(
             let width = vector_width(type4)
                 .ok_or_else(|| unsupported(function_index, pc, opcode, "invalid mask-test type"))?;
             let mode = (word & 0x3) as u8;
+            let lanes = vector_bytes / width;
+            let lane_mask = if lanes == 32 {
+                u32::MAX
+            } else {
+                (1u32 << lanes) - 1
+            };
             writeln!(
                 output,
-                "    uint32_t kbc_maskbits_{pc} = kbc_mask_bits(vr[14], {width}u);\n\
+                "    uint32_t kbc_maskbits_{pc} = kbc_mask_bits(vr[14], {width}u) & 0x{lane_mask:X}u;\n\
                      \x20   r[{rd}] = {};\n",
                 match mode {
                     0 => format!("(uint64_t)(kbc_maskbits_{pc} != 0)"),
                     1 => format!(
                         "(uint64_t)(kbc_maskbits_{pc} == 0x{:08X}u)",
-                        if width == 8 {
-                            0xFu32
-                        } else {
-                            (1u32 << (32 / width)) - 1
-                        }
+                        lane_mask
                     ),
                     2 => format!("(uint64_t)kbc_maskbits_{pc}"),
                     _ => unreachable!(),
@@ -454,7 +486,7 @@ pub(crate) fn emit_vector_instruction(
             if word & 0x80 == 0 {
                 emit_broadcast_gpr(output, rd, ra, type4, width);
             } else {
-                let lanes = 32 / width;
+                let lanes = vector_bytes / width;
                 if lane >= lanes {
                     return Err(unsupported(
                         function_index,
@@ -473,7 +505,7 @@ pub(crate) fn emit_vector_instruction(
                 unsupported(function_index, pc, opcode, "invalid vector extract type")
             })?;
             let lane = (word & 0x1F) as usize;
-            if lane >= 32 / width {
+            if lane >= vector_bytes / width {
                 return Err(unsupported(
                     function_index,
                     pc,
@@ -498,7 +530,7 @@ pub(crate) fn emit_vector_instruction(
                 unsupported(function_index, pc, opcode, "invalid vector insert type")
             })?;
             let lane = (word & 0x1F) as usize;
-            if lane >= 32 / width {
+            if lane >= vector_bytes / width {
                 return Err(unsupported(
                     function_index,
                     pc,
@@ -531,8 +563,16 @@ pub(crate) fn emit_vector_instruction(
                 (word & 0xFF) as u8,
             )?;
         }
-        0x64 => emit_vector_reverse(output, pc, rd, ra, ((word >> 8) & 0xF) as u8)?,
-        0x65 => emit_vector_permute(output, pc, rd, ra, rb, ((word >> 8) & 0xF) as u8)?,
+        0x64 => emit_vector_reverse(output, pc, rd, ra, ((word >> 8) & 0xF) as u8, vector_bytes)?,
+        0x65 => emit_vector_permute(
+            output,
+            pc,
+            rd,
+            ra,
+            rb,
+            ((word >> 8) & 0xF) as u8,
+            vector_bytes,
+        )?,
         0x66 => {
             let controls = format!("_mm256_loadu_si256((const __m256i *)(const void *)vr[{rb}])");
             let too_large = format!(
@@ -556,6 +596,7 @@ pub(crate) fn emit_vector_instruction(
                 ra,
                 ((word >> 8) & 0xF) as u8,
                 (word & 0xFF) as u8,
+                vector_bytes,
             )?;
         }
         0x68 | 0x69 => {
@@ -579,6 +620,7 @@ pub(crate) fn emit_vector_instruction(
                 rb,
                 ((word >> 8) & 0xF) as u8,
                 (word & 0xFF) as u8,
+                vector_bytes,
             )?;
         }
         0x6C => {
@@ -609,6 +651,7 @@ pub(crate) fn emit_vector_instruction(
             rb,
             ((word >> 8) & 0xF) as u8,
             (word & 0xFF) as u8,
+            vector_bytes,
         )?,
         0x6E => emit_vector_dot4(
             output,
@@ -673,6 +716,18 @@ pub(crate) fn emit_vector_instruction(
             emit_vector_store(output, rd, result);
         }
         _ => unreachable!("non-vector opcode routed to the x86 backend"),
+    }
+    if vector_bytes == 16 {
+        let result_register = match opcode {
+            0x2C | 0x2D => Some(rd),
+            0x2E | 0x2F | 0x5D => None,
+            0x5A..=0x5C => Some(14),
+            0x60 if word & 0x80 == 0 => None,
+            _ => Some(rd),
+        };
+        if let Some(register) = result_register {
+            writeln!(output, "    memset(vr[{register}] + 16u, 0, 16u);").unwrap();
+        }
     }
     Ok(())
 }
@@ -1642,9 +1697,14 @@ fn emit_vector_reverse(
     rd: usize,
     ra: usize,
     type4: u8,
+    vector_bytes: usize,
 ) -> Result<(), KbcError> {
     let width =
         vector_width(type4).ok_or_else(|| KbcError("invalid vector reverse type".into()))?;
+    if vector_bytes == 16 {
+        emit_vector_reverse_scalar(output, pc, rd, ra, width, vector_bytes);
+        return Ok(());
+    }
     match width {
         4 => {
             emit_vector_store(
@@ -1666,7 +1726,7 @@ fn emit_vector_reverse(
         ),
         1 | 2 => {
             let mut scalar = String::new();
-            emit_vector_reverse_scalar(&mut scalar, pc, rd, ra, width);
+            emit_vector_reverse_scalar(&mut scalar, pc, rd, ra, width, vector_bytes);
             emit_commented_scalar(output, &scalar);
             let mask = vector_reverse_shuffle_mask(width);
             writeln!(
@@ -1684,21 +1744,28 @@ fn emit_vector_reverse(
             );
         }
         _ => {
-            emit_vector_reverse_scalar(output, pc, rd, ra, width);
+            emit_vector_reverse_scalar(output, pc, rd, ra, width, vector_bytes);
         }
     }
     Ok(())
 }
 
-fn emit_vector_reverse_scalar(output: &mut String, pc: usize, rd: usize, ra: usize, width: usize) {
+fn emit_vector_reverse_scalar(
+    output: &mut String,
+    pc: usize,
+    rd: usize,
+    ra: usize,
+    width: usize,
+    vector_bytes: usize,
+) {
     writeln!(
         output,
         "    uint8_t kbc_reverse_{pc}[32]; memcpy(kbc_reverse_{pc}, vr[{ra}], 32u);\n\
              \x20   for (unsigned kbc_lane_{pc} = 0; kbc_lane_{pc} < {}u; ++kbc_lane_{pc}) {{\n\
              \x20       memcpy(vr[{rd}] + kbc_lane_{pc} * {width}u, kbc_reverse_{pc} + ({}u - 1u - kbc_lane_{pc}) * {width}u, {width}u);\n\
              \x20   }}",
-        32 / width,
-        32 / width,
+        vector_bytes / width,
+        vector_bytes / width,
     )
     .unwrap();
 }
@@ -1723,13 +1790,16 @@ fn emit_vector_permute(
     ra: usize,
     rb: usize,
     type4: u8,
+    vector_bytes: usize,
 ) -> Result<(), KbcError> {
     let width =
         vector_width(type4).ok_or_else(|| KbcError("invalid vector permute type".into()))?;
+    let lane_count = vector_bytes / width;
     if width == 4 {
         let indices = emit_vector_load(rb);
         let valid = format!(
-            "_mm256_cmpeq_epi32(_mm256_and_si256({indices}, _mm256_set1_epi32((int)~7u)), _mm256_setzero_si256())"
+            "_mm256_cmpeq_epi32(_mm256_and_si256({indices}, _mm256_set1_epi32((int)~{}u)), _mm256_setzero_si256())",
+            lane_count - 1
         );
         let permuted = format!(
             "_mm256_permutevar8x32_epi32({}, {indices})",
@@ -1744,15 +1814,23 @@ fn emit_vector_permute(
                  \x20   const uint64_t kbc_index2_{pc} = kbc_vread(vr[{rb}], 2u, 8u);\n\
                  \x20   const uint64_t kbc_index3_{pc} = kbc_vread(vr[{rb}], 3u, 8u);\n\
                  \x20   const __m256i kbc_perm_control_{pc} = _mm256_setr_epi32(\n\
-                 \x20       (int)((kbc_index0_{pc} & 3u) * 2u), (int)((kbc_index0_{pc} & 3u) * 2u + 1u),\n\
-                 \x20       (int)((kbc_index1_{pc} & 3u) * 2u), (int)((kbc_index1_{pc} & 3u) * 2u + 1u),\n\
-                 \x20       (int)((kbc_index2_{pc} & 3u) * 2u), (int)((kbc_index2_{pc} & 3u) * 2u + 1u),\n\
-                 \x20       (int)((kbc_index3_{pc} & 3u) * 2u), (int)((kbc_index3_{pc} & 3u) * 2u + 1u));\n\
+                 \x20       (int)((kbc_index0_{pc} & {}u) * 2u), (int)((kbc_index0_{pc} & {}u) * 2u + 1u),\n\
+                 \x20       (int)((kbc_index1_{pc} & {}u) * 2u), (int)((kbc_index1_{pc} & {}u) * 2u + 1u),\n\
+                 \x20       (int)((kbc_index2_{pc} & {}u) * 2u), (int)((kbc_index2_{pc} & {}u) * 2u + 1u),\n\
+                 \x20       (int)((kbc_index3_{pc} & {}u) * 2u), (int)((kbc_index3_{pc} & {}u) * 2u + 1u));\n\
                  \x20   const __m256i kbc_perm_valid_{pc} = _mm256_setr_epi64x(\n\
-                 \x20       kbc_index0_{pc} < 4u ? -1LL : 0LL, kbc_index1_{pc} < 4u ? -1LL : 0LL,\n\
-                 \x20       kbc_index2_{pc} < 4u ? -1LL : 0LL, kbc_index3_{pc} < 4u ? -1LL : 0LL);\n\
+                 \x20       kbc_index0_{pc} < {lane_count}u ? -1LL : 0LL, kbc_index1_{pc} < {lane_count}u ? -1LL : 0LL,\n\
+                 \x20       kbc_index2_{pc} < {lane_count}u ? -1LL : 0LL, kbc_index3_{pc} < {lane_count}u ? -1LL : 0LL);\n\
                  \x20   const __m256i kbc_permuted_{pc} = _mm256_permutevar8x32_epi32({}, kbc_perm_control_{pc});\n\
                  \x20   _mm256_storeu_si256((__m256i *)(void *)vr[{rd}], _mm256_and_si256(kbc_permuted_{pc}, kbc_perm_valid_{pc}));",
+            lane_count - 1,
+            lane_count - 1,
+            lane_count - 1,
+            lane_count - 1,
+            lane_count - 1,
+            lane_count - 1,
+            lane_count - 1,
+            lane_count - 1,
             emit_vector_load(ra)
         )
         .unwrap();
@@ -1767,19 +1845,22 @@ fn emit_vector_reduce(
     ra: usize,
     type4: u8,
     operation: u8,
+    vector_bytes: usize,
 ) -> Result<(), KbcError> {
     let width =
         vector_width(type4).ok_or_else(|| KbcError("invalid vector reduction type".into()))?;
     if operation > 5 || (operation >= 3 && type4 >= 8) {
         return Err(KbcError("invalid vector reduction operation".into()));
     }
-    if type4 < 8 {
+    if vector_bytes == 16 {
+        emit_vector_reduce_scalar(output, pc, rd, ra, type4, operation, vector_bytes)?;
+    } else if type4 < 8 {
         let mut scalar = String::new();
-        emit_vector_reduce_scalar(&mut scalar, pc, rd, ra, type4, operation)?;
+        emit_vector_reduce_scalar(&mut scalar, pc, rd, ra, type4, operation, vector_bytes)?;
         emit_commented_scalar(output, &scalar);
         emit_vector_reduce_avx2(output, pc, rd, ra, type4, operation, width);
     } else {
-        emit_vector_reduce_scalar(output, pc, rd, ra, type4, operation)?;
+        emit_vector_reduce_scalar(output, pc, rd, ra, type4, operation, vector_bytes)?;
     }
     Ok(())
 }
@@ -1927,6 +2008,7 @@ fn emit_vector_reduce_scalar(
     ra: usize,
     type4: u8,
     operation: u8,
+    vector_bytes: usize,
 ) -> Result<(), KbcError> {
     let width =
         vector_width(type4).ok_or_else(|| KbcError("invalid vector reduction type".into()))?;
@@ -1938,7 +2020,7 @@ fn emit_vector_reduce_scalar(
         "    uint64_t kbc_reduce_{pc} = kbc_vread(vr[{ra}], 0u, {width}u);\n\
              \x20   for (unsigned kbc_lane_{pc} = 1u; kbc_lane_{pc} < {}u; ++kbc_lane_{pc}) {{\n\
              \x20       const uint64_t kbc_value_{pc} = kbc_vread(vr[{ra}], kbc_lane_{pc}, {width}u);",
-        32 / width
+        vector_bytes / width
     )
     .unwrap();
     let expression = match operation {
@@ -2350,6 +2432,7 @@ fn emit_vector_widen_narrow(
     rb: usize,
     type4: u8,
     flags: u8,
+    vector_bytes: usize,
 ) -> Result<(), KbcError> {
     if opcode == 0x6A {
         if matches!(type4, 0..=5) {
@@ -2371,14 +2454,14 @@ fn emit_vector_widen_narrow(
             };
             let source = format!(
                 "_mm_loadu_si128((const __m128i *)(const void *)(vr[{ra}] + {}u))",
-                flags as usize * 16
+                flags as usize * (vector_bytes / 2)
             );
             emit_vector_store(output, rd, format!("{intrinsic}({source})"));
             let _ = source_width;
         } else if type4 == 8 {
             let source = format!(
                 "_mm_loadu_ps((const float *)(const void *)(vr[{ra}] + {}u))",
-                flags as usize * 16
+                flags as usize * (vector_bytes / 2)
             );
             writeln!(
                 output,
@@ -2387,12 +2470,12 @@ fn emit_vector_widen_narrow(
             .unwrap();
         } else {
             let mut scalar = String::new();
-            emit_vector_widen_fp16_scalar(&mut scalar, pc, rd, ra, type4, flags);
+            emit_vector_widen_fp16_scalar(&mut scalar, pc, rd, ra, type4, flags, vector_bytes);
             if matches!(type4, 0xA | 0xB) {
                 emit_commented_scalar(output, &scalar);
                 let source = format!(
                     "_mm_loadu_si128((const __m128i *)(const void *)(vr[{ra}] + {}u))",
-                    flags as usize * 16
+                    flags as usize * (vector_bytes / 2)
                 );
                 let widened = if type4 == 0xA {
                     format!("_mm256_castps_si256(_mm256_cvtph_ps({source}))")
@@ -2407,7 +2490,9 @@ fn emit_vector_widen_narrow(
     } else {
         let width =
             vector_width(type4).ok_or_else(|| KbcError("invalid vector narrowing type".into()))?;
-        if type4 == 9 {
+        if vector_bytes == 16 {
+            emit_vector_narrow_scalar(output, pc, rd, ra, rb, type4, flags, width, vector_bytes);
+        } else if type4 == 9 {
             writeln!(
                 output,
                 "    const __m128 kbc_narrow_a_{pc} = _mm256_cvtpd_ps(_mm256_loadu_pd((const double *)(const void *)vr[{ra}]));\n\
@@ -2436,7 +2521,7 @@ fn emit_vector_widen_narrow(
         } else if type4 == 8 && flags == 1 {
             emit_vector_narrow_bf16(output, pc, rd, ra, rb);
         } else {
-            emit_vector_narrow_scalar(output, pc, rd, ra, rb, type4, flags, width);
+            emit_vector_narrow_scalar(output, pc, rd, ra, rb, type4, flags, width, vector_bytes);
         }
     }
     Ok(())
@@ -2451,8 +2536,9 @@ fn emit_vector_narrow_scalar(
     type4: u8,
     flags: u8,
     width: usize,
+    vector_bytes: usize,
 ) {
-    let source_lanes = 32 / width;
+    let source_lanes = vector_bytes / width;
     let dest_width = width / 2;
     let type_signed = type4 % 2 == 0;
     writeln!(
@@ -2524,7 +2610,7 @@ fn emit_vector_narrow_integer_avx2(
     width: usize,
 ) {
     let mut scalar = String::new();
-    emit_vector_narrow_scalar(&mut scalar, pc, rd, ra, rb, type4, flags, width);
+    emit_vector_narrow_scalar(&mut scalar, pc, rd, ra, rb, type4, flags, width, 32);
     emit_commented_scalar(output, &scalar);
     writeln!(
         output,
@@ -2718,18 +2804,21 @@ fn emit_vector_widen_fp16_scalar(
     ra: usize,
     type4: u8,
     flags: u8,
+    vector_bytes: usize,
 ) {
     writeln!(
         output,
         "    uint8_t kbc_widen_source_{pc}[32]; memcpy(kbc_widen_source_{pc}, vr[{ra}], 32u);\n\
-             \x20   for (unsigned kbc_lane_{pc} = 0; kbc_lane_{pc} < 8u; ++kbc_lane_{pc}) {{\n\
-             \x20       const unsigned kbc_source_lane_{pc} = {}u * 8u + kbc_lane_{pc};\n\
+             \x20   for (unsigned kbc_lane_{pc} = 0; kbc_lane_{pc} < {}u; ++kbc_lane_{pc}) {{\n\
+             \x20       const unsigned kbc_source_lane_{pc} = {}u * {}u + kbc_lane_{pc};\n\
              \x20       const uint16_t kbc_half_{pc} = (uint16_t)kbc_vread(kbc_widen_source_{pc}, kbc_source_lane_{pc}, 2u);\n\
              \x20       const float kbc_float_{pc} = {};\n\
              \x20       uint32_t kbc_bits_{pc}; memcpy(&kbc_bits_{pc}, &kbc_float_{pc}, sizeof(kbc_bits_{pc}));\n\
              \x20       kbc_vwrite(vr[{rd}], kbc_lane_{pc}, 4u, kbc_bits_{pc});\n\
              \x20   }}",
+        vector_bytes / 4,
         flags,
+        vector_bytes / 4,
         if type4 == 0xA {
             format!("kbc_f16_to_f32(kbc_half_{pc})")
         } else {
@@ -2834,9 +2923,10 @@ fn emit_vector_gather(
     index_reg: usize,
     type4: u8,
     flags: u8,
+    vector_bytes: usize,
 ) -> Result<(), KbcError> {
     let width = vector_width(type4).ok_or_else(|| KbcError("invalid vector gather type".into()))?;
-    let lanes = 32 / width;
+    let lanes = vector_bytes / width;
     let scale = flags & 3;
     let masked = flags & 4 != 0;
     let unsigned_index = flags & 8 != 0;

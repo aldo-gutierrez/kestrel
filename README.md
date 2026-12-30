@@ -11,6 +11,9 @@ See
 
 [SPEC.md](doc/SPEC.md) for more details.
 
+[V128.md](doc/V128.md) for the capability-gated 128-bit vector mode and
+encoding rules.
+
 [MATRIX.md](doc/MATRIX.md) for a language and runtime matrix.
 
 [programs/README.md](doc/programs/README.md) for the planned cross-language
@@ -19,10 +22,10 @@ workloads and benchmark contract.
 ## Rust reference interpreter
 
 The Rust reference interpreter parses and verifies KBC v1.0 modules before
-execution and implements all 126 allocated v1.0 opcodes (120 core + 6 optional
-v1.0 capability-gated opcodes for `CAP_TLS`, `CAP_EH`, `CAP_VGATHER`, and
-`CAP_AI_ML`) plus `CAP_AI_TYPES` (`f16`/`bf16` ↔ `f32` via `vcvt.widen`/
-`vcvt.narrow`): scalar integer and control-flow instructions, scalar
+execution and implements all 126 allocated v1.0 base opcodes (120 core + 6 optional
+v1.0 capability-gated opcodes for `CAP_TLS`, `CAP_EH`, `CAP_VGATHER`,
+and `CAP_AI_ML`), plus `CAP_AI_TYPES` (`f16`/`bf16` ↔ `f32` via
+`vcvt.widen`/`vcvt.narrow`): scalar integer and control-flow instructions, scalar
 floating-point arithmetic/FMA/rounding/conversions, direct/indirect and tail
 calls (including typed `call.ind` / `call.ind.tail`), global, fixed-frame
 stack, and per-thread TLS memory (`.tdata`/`.tbss`, `tls.addr`), structured
@@ -30,11 +33,13 @@ exception handling (`.tags`/`.eh`, `exnref`, `eh.throw`/`eh.throw.ref`/
 `eh.drop`, and host-signaled imported tag exceptions), indexed scalar access,
 constants, load-time relocations, library modules (`entry_func = 0xFFFFFFFF`),
 C11 atomics (`CAP_ATOMICS`) backed by synchronized Rust atomic operations,
-strict single-rounded FMA (`CAP_FMA_STRICT`), and the full v1.0 vector
+strict single-rounded FMA (`CAP_FMA_STRICT`), the full v1.0 vector
 instruction set (arithmetic, memory, masked loads/stores, indexed `vgather`,
 quantized 8-bit `vdot4`, lane-wise `vpopcnt`, masks, conversions, shuffles, permutes,
 widening/narrowing including `f16`/`bf16`, rounding averages, and horizontal
-reductions). Scalar integer instructions include `pext`, `pdep`, and width-selected
+reductions). `CAP_V128` adds 128-bit aliases for these operations using the
+existing `vr` bank and zeroes the upper half of vector results. Scalar integer
+instructions include `pext`, `pdep`, and width-selected
 CRC-32C updates. `CAP_GPR_TYPES` adds capability-gated i32 scalar selectors and
 GPR-held f32 scalar instructions plus the internal `f32.gpr` signature type;
 it reuses reserved selectors without allocating opcodes or changing KBC v1.0.
@@ -49,7 +54,8 @@ while tail calls strictly enforce register-only arguments per the
 specification.
 
 Known scope boundaries: `f32.gpr` is internal fastcall-only and is rejected
-for `extern c` signatures; raw dynamic `*const c_void` OS C ABI trampolines are
+for `extern c` signatures; vector-by-value `extern c` signatures (`v128` and
+`v256`) remain rejected; raw dynamic `*const c_void` OS C ABI trampolines are
 deferred to the JIT/AOT backend, and v2.0 (`0xFE`/`0xFF`, `CAP_MATH_EXT`)
 extensions are not implemented. i32 and GPR-f32 semantics are architecture
 portable, but native ARM64 and RISC-V backends are not implemented in this
@@ -74,7 +80,8 @@ The CLI includes a full KBC v1.0 assembler (`kbc asm`), disassembler
 (`kbc disasm`), verifier (`kbc verify`), inspector (`kbc info`), interpreter
 runner (`kbc run`), and an AVX2 AOT-to-C backend (`kbc aot`). The executable is
 native Rust code. The AOT backend emits direct C control flow, scalar
-operations, AVX2 vector lowerings, and supported TLS/exception paths;
+operations, AVX2 vector lowerings for V128 and V256 aliases, and supported
+TLS/exception paths;
 unsupported instructions are reported during generation. See
 [AVX2.md](doc/AVX2.md) for its current limits and lowering coverage.
 

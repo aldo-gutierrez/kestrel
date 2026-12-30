@@ -186,6 +186,29 @@ try {
     }
     Write-Host "  matched result=$typedKbcResult (KBC interpreter, AOT C)"
 
+    Write-Host 'Building and comparing V128 width-mode lowerings...'
+    $v128Asm = Join-Path $programDir 'v128_width.kasm'
+    $v128Kbc = Join-Path $buildDir 'v128_width.kbc'
+    $v128C = Join-Path $buildDir 'v128_width_aot.c'
+    $v128Exe = Join-Path $buildDir 'v128_width_aot.exe'
+    $null = Invoke-Checked -FilePath $kbcExe `
+        -ArgumentList @('asm', $v128Asm, '-o', $v128Kbc) `
+        -Label 'Assembling V128 width-mode fixture'
+    $null = Invoke-Checked -FilePath $kbcExe `
+        -ArgumentList @('aot', $v128Asm, '-o', $v128C) `
+        -Label 'Generating V128 width-mode AOT C'
+    $null = Invoke-Checked -FilePath $GccPath `
+        -ArgumentList @('-std=c11', '-O2', '-mavx2', '-mfma', '-mf16c', $v128C, '-lm', '-o', $v128Exe) `
+        -Label 'Compiling V128 width-mode AOT C'
+    $v128KbcResult = Get-KbcFingerprint (Invoke-Checked -FilePath $kbcExe `
+        -ArgumentList @('run', $v128Kbc) -Label 'Running V128 width-mode interpreter fixture')
+    $v128AotResult = Get-ResultFingerprint (Invoke-Checked -FilePath $v128Exe `
+        -Label 'Running V128 width-mode AOT fixture') 'V128 width-mode AOT'
+    if ($v128KbcResult -cne '0000000000000239' -or $v128AotResult -cne $v128KbcResult) {
+        throw "V128 width-mode result mismatch: KBC=$v128KbcResult AOT=$v128AotResult"
+    }
+    Write-Host "  matched result=$v128KbcResult (KBC interpreter, AOT C)"
+
     Write-Host 'Building and comparing the TLS/EH AOT regression...'
     $capAsm = Join-Path $programDir 'aot_tls_eh.kasm'
     $capKbc = Join-Path $buildDir 'aot_tls_eh.kbc'

@@ -83,3 +83,9 @@ signed zero, and half/bfloat rounding boundaries.
 - Scalar paths retained after unsuccessful or inapplicable attempts:
   [`vgather`](vgather.md), [`vload.masked`](vload-masked.md),
   [`vstore.masked`](vstore-masked.md)
+
+Width-sensitive V128 AVX2 lowering notes are in
+[`vpermute`](vpermute.md), [`vreduce`](vreduce.md),
+[`vreverse`](vreverse.md), [`vgather`](vgather.md), [`vdot4`](vdot4.md),
+[`vcvt.widen`](vcvt-widen.md), [`vcvt.narrow`](vcvt-narrow.md), and the
+masked-memory notes above.

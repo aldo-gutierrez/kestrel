@@ -39,6 +39,10 @@ implementations:
 - `cpu_instruction_conformance.c` — scalar C reference for the expected
   VDOT4/GATHER reduction result.
 - `cpu_instruction_conformance.rs` — Rust reference for the same result.
+- `v128_width.kasm` — `CAP_V128` smoke fixture covering a V256 input passed
+  through a V128 fastcall signature, V128 permute/reduction, and upper-half
+  normalization, masked gather, dot product, FMA, and conversion; it returns
+  `569`.
 - `gpr_type_conformance.kasm` — representative portable i32 and GPR-held f32
   arithmetic, comparison, and conversion workload used for interpreter/AOT
   parity.
@@ -124,6 +128,17 @@ types, flags, or edge cases.
 The GPR-type fixture separately exercises capability-gated i32 and GPR-held
 f32 instructions and is compiled and compared by the cross-language parity
 script.
+
+The V128 fixture is compiled and compared between the interpreter and AVX2 AOT
+by the cross-language parity script. It can also be run manually with:
+
+```powershell
+cargo run -- asm examples\programs\v128_width.kasm -o target\debug\v128_width.kbc
+cargo run -- run target\debug\v128_width.kbc
+cargo run -- aot examples\programs\v128_width.kasm -o target\debug\v128_width_aot.c
+gcc -std=c11 -O2 -mavx2 -mfma -mf16c target\debug\v128_width_aot.c -lm -o target\debug\v128_width_aot.exe
+target\debug\v128_width_aot.exe
+```
 
 The references print their detailed byte output, summaries, and checksums. Each
 KBC entry returns the same 64-bit result fingerprint as `result=` in its

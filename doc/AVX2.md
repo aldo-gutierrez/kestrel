@@ -19,6 +19,10 @@ complex lane handling. The `cpu_instruction_conformance` program compiles and
 runs a representative encoding of each scalar/FP/vector opcode; it does not
 exhaust all types, flags, or edge cases. Other unsupported opcodes are rejected
 during generation rather than interpreted or silently approximated.
+`CAP_V128` aliases use the low 128 bits of the same `vr` register and clear the
+upper half of vector results. The generated AOT path uses AVX2 intrinsics over
+the full vector where lane-independent behavior permits it, and scalar
+width-limited paths for operations such as reverse, reduction, and narrowing.
 It currently requires an entry function with no arguments and one GPR-class
 result (an integer or `f32.gpr` bit pattern). It lowers TLS and local-tag exception handling, but rejects imports,
 relocations, and imported exception tags.
@@ -79,13 +83,13 @@ math-library functions and must be linked accordingly (for GCC, add `-lm`).
 | `st` | `mov r/m8/r/m16/r/m32/r/m64,r64` | 1 | 1-3 | Store the low source width only. |
 | `ld.const` | `mov r64,[rip+offset]` or `movabs r64,imm64` | 1-2 | 2-6 | Prefer a literal pool entry for multi-register or repeated constants. |
 | `lea` | `lea r64,[ra+imm32]` | 1 | 1-3 | Address result, with wrapping integer semantics if used as arithmetic. |
-| `vload` | `vmovdqu ymm,[mem]` | 1 | 3-8 | Unaligned 32-byte load. |
-| `vload.a` | `vmovdqa ymm,[mem]` | 1 | 3-8 | 32-byte aligned load; trap or reject misalignment. |
-| `vstore` | `vmovdqu [mem],ymm` | 1 | 3-8 | Unaligned 32-byte store. |
-| `vstore.a` | `vmovdqa [mem],ymm` | 1 | 3-8 | 32-byte aligned store; trap or reject misalignment. |
-| `vload.const` | `vmovdqa/vmovdqu ymm,[rip+32-byte pool]` | 1 | 3-8 | Constants are in 32-byte-aligned `.rodata`; a zero can use `vpxor ymm,ymm,ymm`. |
-| `vload.masked` | `vpmaskmovd`/`q` or `vmaskmovps`/`pd` | 1-32 | 3-128 | AOT currently uses a checked scalar loop. AVX2 has no fault-safe byte/word masked load; inactive lanes must not be read. |
-| `vstore.masked` | `vpmaskmovd`/`q` or `vmaskmovps`/`pd` | 1-32 | 3-128 | AOT currently uses a checked scalar loop. An i8/i16 `maskmovdqu` prototype was much slower; see `doc/x86/vstore-masked.md`. |
+| `vload` / `vload.v128` | `vmovdqu ymm/xmm,[mem]` | 1 | 3-8 | V256 reads 32 bytes; V128 reads 16 and zeroes the upper half. |
+| `vload.a` / `vload.a.v128` | `vmovdqa ymm/xmm,[mem]` | 1 | 3-8 | Requires 32-byte alignment for V256, 16-byte alignment for V128. |
+| `vstore` / `vstore.v128` | `vmovdqu [mem],ymm/xmm` | 1 | 3-8 | V256 writes 32 bytes; V128 writes 16. |
+| `vstore.a` / `vstore.a.v128` | `vmovdqa [mem],ymm/xmm` | 1 | 3-8 | Requires 32-byte alignment for V256, 16-byte alignment for V128. |
+| `vload.const` / `vload.const.v128` | `vmovdqa/vmovdqu ymm/xmm,[rip+pool]` | 1 | 3-8 | V256 constants use 32-byte alignment; V128 constants use 16-byte alignment. |
+| `vload.masked` / `.v128` | `vpmaskmovd`/`q` or `vmaskmovps`/`pd` | 1-32 | 3-128 | AOT uses a checked scalar loop; it visits only the selected width's lanes and never reads inactive lanes. |
+| `vstore.masked` / `.v128` | `vpmaskmovd`/`q` or `vmaskmovps`/`pd` | 1-32 | 3-128 | AOT uses a checked scalar loop; inactive lanes are skipped. See `doc/x86/vstore-masked.md`. |
 | `atomic.load` | Plain `mov` or `lock` form as ordered | 1-2 | 2-6 | Relaxed/acquire use plain aligned `mov`; seq-cst load may use plain load plus ordering barriers. |
 | `atomic.store` | Plain `mov`, `xchg`, or `mov+mfence` | 1-3 | 10-40 | Preserve C11 ordering: seq-cst store use `lock xchg` or an approved barrier sequence. |
 | `atomic.cas` | `lock cmpxchg r/m,w` | 1-2 | 2-20 | Width and failure ordering are encoded in flags; natural alignment is required. |
@@ -159,7 +163,8 @@ math-library functions and must be linked accordingly (for GCC, add `-lm`).
 | `vgather` (`0x6D`, `CAP_VGATHER`) | `vpgatherdd/qq`, `vgatherdps/qpd` (copy `vr14`→`vr15` if masked) | 2-8 | 6-32 | AOT retains a checked scalar loop; signed-i32 AVX2 gather was 29/30 paired wins and was reverted. |
 | `vdot4` (`0x6E`, `CAP_AI_ML`) | AVX-VNNI/INT8 `vpdpb{ss,uu,us}d[s]`; AVX2 fallback: widening `vpmovsxbw`/`vpmovzxbw` + `vpmaddwd` + `vpaddd` | 1-14 | 3-42 | Exact 32-bit sum; do not use raw `vpmaddubsw` when `-128 × -128` saturation can occur. |
 | `0x7E-0x7F` | Illegal | 0 | 0 | These are the remaining reserved core opcode slots and must be rejected by the verifier. |
-| `0x80-0xFD` | Dispatch only when the matching capability is supported | 1-16 | 1-48 | Use host feature checks and the later extension specification. |
+| `0xAC-0xB2`, `0xCC-0xEF` | V128 aliases with `CAP_V128` | 1-16 | 1-48 | These reserved-bank aliases select 16 logical bytes without changing base opcode meanings. |
+| Other `0x80-0xFD` | Dispatch only when the matching capability is supported | 1-16 | 1-48 | Use host feature checks and an allocated extension specification. |
 | `0xFE` / `0xFF` | Illegal in v1.0 | 0 | 0 | Reserved escape encodings; do not emit in v1.0. |
 | **AVX-512 optional: `vload.masked` / `vstore.masked`** | AVX-512BW/F/D/Q masked loads and stores | 1-8 | 1-24 | Accelerates 8/16/32/64-bit masked memory operations; not required for the AVX2 lowering. |
 | **AVX-512 optional: `vload` / `vstore`** | 256-bit EVEX `vmovdqa32/64`/`vmovdqu*` | 1-8 | 3-32 | Retains KBC 256-bit width; wider ZMM registers are not used unless a separate optimization pass elects to combine KBC vectors. |

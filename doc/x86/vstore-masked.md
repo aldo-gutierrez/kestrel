@@ -10,3 +10,7 @@ both cases. The prototype was removed.
 Keep the fault-safe scalar implementation until a faster store can preserve
 inactive-lane non-writes and the required memory ordering. The 32/64-bit
 masked-store paths were not benchmarked in this pass.
+
+V128 aliases visit only the low-half lane count. Inactive lanes are still
+skipped before address validation, so no inactive V128 lane can fault or
+write memory.

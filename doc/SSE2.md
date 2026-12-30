@@ -2,7 +2,12 @@
 
 The mappings below assume 64-bit x86-64-v1 with SSE and SSE2, XMM0-XMM15, FXSAVE/FXRSTOR, and the existing OS-managed 128-bit XMM state. SSE2 does not provide AVX, AVX2, SSSE3, SSE3, SSE4.1, SSE4.2, POPCNT, FMA, BMI, or AVX-512. Optional SSE3/SSSE3/SSE4a features must be queried and used if available.
 
-SSE2 represents a fixed 256-bit KBC vector as two 128-bit XMM halves. Integer vector operations use two XMM operands and frequently require scalar lane loops or wider-width emulation. The baseline has no variable blend, byte shuffle, packed min/max for every integer width, packed 32-bit multiply, packed 64-bit arithmetic, or fault-safe masked load/store instruction.
+SSE2 represents a V256 operation as two 128-bit XMM halves; a `CAP_V128`
+alias uses the low XMM half and clears the upper result half. Integer vector
+operations frequently require scalar lane loops or wider-width emulation. The
+baseline has no variable blend, byte shuffle, packed min/max for every integer
+width, packed 32-bit multiply, packed 64-bit arithmetic, or fault-safe masked
+load/store instruction.
 
 | KBC instruction | SSE2 mapping | Count | Cycles (est.) | Notes |
 |---|---|---|---|---|
