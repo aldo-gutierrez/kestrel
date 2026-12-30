@@ -2465,55 +2465,102 @@ fn emit_vector_minmax(
             format!("_mm256_blendv_epi8({lhs}, {rhs}, {comparison})"),
         );
     } else {
-        let operation = if opcode == 0x55 { "min" } else { "max" };
-        writeln!(
-            output,
-            "    for (unsigned kbc_lane_{pc} = 0; kbc_lane_{pc} < {}u; ++kbc_lane_{pc}) {{\n\
-                 \x20       const uint64_t kbc_a_{pc} = kbc_vread(vr[{ra}], kbc_lane_{pc}, {width}u);\n\
-                 \x20       const uint64_t kbc_b_{pc} = kbc_vread(vr[{rb}], kbc_lane_{pc}, {width}u);",
-            32 / width
-        )
-        .unwrap();
-        if type4 == 8 {
-            writeln!(
-                output,
-                "        const float kbc_result_{pc} = kbc_{operation}_f32(kbc_bits_f32((uint32_t)kbc_a_{pc}), kbc_bits_f32((uint32_t)kbc_b_{pc}));\n\
-                     \x20       uint32_t kbc_bits_{pc}; memcpy(&kbc_bits_{pc}, &kbc_result_{pc}, sizeof(kbc_bits_{pc}));\n\
-                     \x20       kbc_vwrite(vr[{rd}], kbc_lane_{pc}, {width}u, kbc_bits_{pc});"
-            )
-            .unwrap();
-        } else if type4 == 9 {
-            writeln!(
-                output,
-                "        const double kbc_result_{pc} = kbc_{operation}_f64(kbc_bits_f64(kbc_a_{pc}), kbc_bits_f64(kbc_b_{pc}));\n\
-                     \x20       uint64_t kbc_bits_{pc}; memcpy(&kbc_bits_{pc}, &kbc_result_{pc}, sizeof(kbc_bits_{pc}));\n\
-                     \x20       kbc_vwrite(vr[{rd}], kbc_lane_{pc}, {width}u, kbc_bits_{pc});"
-            )
-            .unwrap();
-        } else {
-            let signed = type4 % 2 == 0;
-            let condition = if signed {
-                format!(
-                    "kbc_vsign(kbc_a_{pc}, {}u) {} kbc_vsign(kbc_b_{pc}, {}u)",
-                    width * 8,
-                    if opcode == 0x55 { "<=" } else { ">=" },
-                    width * 8
-                )
-            } else {
-                format!(
-                    "kbc_a_{pc} {} kbc_b_{pc}",
-                    if opcode == 0x55 { "<=" } else { ">=" }
-                )
-            };
-            writeln!(
-                output,
-                "        kbc_vwrite(vr[{rd}], kbc_lane_{pc}, {width}u, ({condition}) ? kbc_a_{pc} : kbc_b_{pc});"
-            )
-            .unwrap();
-        }
-        output.push_str("    }\n");
+        let mut scalar = String::new();
+        emit_vector_minmax_scalar(&mut scalar, pc, rd, ra, rb, opcode, type4, width);
+        emit_commented_scalar(output, &scalar);
+        emit_vector_fp_minmax(output, pc, rd, ra, rb, opcode, type4);
     }
     Ok(())
+}
+
+fn emit_vector_minmax_scalar(
+    output: &mut String,
+    pc: usize,
+    rd: usize,
+    ra: usize,
+    rb: usize,
+    opcode: u8,
+    type4: u8,
+    width: usize,
+) {
+    let operation = if opcode == 0x55 { "min" } else { "max" };
+    writeln!(
+        output,
+        "    for (unsigned kbc_lane_{pc} = 0; kbc_lane_{pc} < {}u; ++kbc_lane_{pc}) {{\n\
+             \x20       const uint64_t kbc_a_{pc} = kbc_vread(vr[{ra}], kbc_lane_{pc}, {width}u);\n\
+             \x20       const uint64_t kbc_b_{pc} = kbc_vread(vr[{rb}], kbc_lane_{pc}, {width}u);",
+        32 / width
+    )
+    .unwrap();
+    if type4 == 8 {
+        writeln!(
+            output,
+            "        const float kbc_result_{pc} = kbc_{operation}_f32(kbc_bits_f32((uint32_t)kbc_a_{pc}), kbc_bits_f32((uint32_t)kbc_b_{pc}));\n\
+                 \x20       uint32_t kbc_bits_{pc}; memcpy(&kbc_bits_{pc}, &kbc_result_{pc}, sizeof(kbc_bits_{pc}));\n\
+                 \x20       kbc_vwrite(vr[{rd}], kbc_lane_{pc}, {width}u, kbc_bits_{pc});"
+        )
+        .unwrap();
+    } else {
+        writeln!(
+            output,
+            "        const double kbc_result_{pc} = kbc_{operation}_f64(kbc_bits_f64(kbc_a_{pc}), kbc_bits_f64(kbc_b_{pc}));\n\
+                 \x20       uint64_t kbc_bits_{pc}; memcpy(&kbc_bits_{pc}, &kbc_result_{pc}, sizeof(kbc_bits_{pc}));\n\
+                 \x20       kbc_vwrite(vr[{rd}], kbc_lane_{pc}, {width}u, kbc_bits_{pc});"
+        )
+        .unwrap();
+    }
+    output.push_str("    }\n");
+}
+
+fn emit_vector_fp_minmax(
+    output: &mut String,
+    pc: usize,
+    rd: usize,
+    ra: usize,
+    rb: usize,
+    opcode: u8,
+    type4: u8,
+) {
+    let (suffix, vector_type, scalar_type, cast, zero, predicate) = if type4 == 8 {
+        (
+            "ps",
+            "__m256",
+            "float",
+            "_mm256_castps_si256",
+            "_mm256_setzero_ps()",
+            "_CMP_EQ_OQ",
+        )
+    } else {
+        (
+            "pd",
+            "__m256d",
+            "double",
+            "_mm256_castpd_si256",
+            "_mm256_setzero_pd()",
+            "_CMP_EQ_OQ",
+        )
+    };
+    let intrinsic = if opcode == 0x55 { "min" } else { "max" };
+    let zero_operation = if opcode == 0x55 { "or" } else { "and" };
+    writeln!(
+        output,
+        "    const {vector_type} kbc_fp_a_{pc} = _mm256_loadu_{suffix}((const {scalar_type} *)(const void *)vr[{ra}]);\n\
+         \x20   const {vector_type} kbc_fp_b_{pc} = _mm256_loadu_{suffix}((const {scalar_type} *)(const void *)vr[{rb}]);\n\
+         \x20   const {vector_type} kbc_fp_nan_a_{pc} = _mm256_cmp_{suffix}(kbc_fp_a_{pc}, kbc_fp_a_{pc}, _CMP_UNORD_Q);\n\
+         \x20   const {vector_type} kbc_fp_nan_b_{pc} = _mm256_cmp_{suffix}(kbc_fp_b_{pc}, kbc_fp_b_{pc}, _CMP_UNORD_Q);\n\
+         \x20   const {vector_type} kbc_fp_base_{pc} = _mm256_{intrinsic}_{suffix}(kbc_fp_a_{pc}, kbc_fp_b_{pc});\n\
+         \x20   const {vector_type} kbc_fp_one_nan_{pc} = _mm256_blendv_{suffix}(kbc_fp_base_{pc}, kbc_fp_a_{pc}, kbc_fp_nan_b_{pc});\n\
+         \x20   const {vector_type} kbc_fp_nan_fixed_{pc} = _mm256_blendv_{suffix}(kbc_fp_one_nan_{pc}, kbc_fp_b_{pc}, kbc_fp_nan_a_{pc});\n\
+         \x20   const {vector_type} kbc_fp_zero_mask_{pc} = _mm256_and_{suffix}(\n\
+         \x20       _mm256_cmp_{suffix}(kbc_fp_a_{pc}, kbc_fp_b_{pc}, {predicate}),\n\
+         \x20       _mm256_cmp_{suffix}(kbc_fp_a_{pc}, {zero}, {predicate}));\n\
+         \x20   const __m256i kbc_fp_zero_bits_{pc} = _mm256_{zero_operation}_si256(\n\
+         \x20       {cast}(kbc_fp_a_{pc}), {cast}(kbc_fp_b_{pc}));\n\
+         \x20   const {vector_type} kbc_fp_zero_result_{pc} = _mm256_castsi256_{suffix}(kbc_fp_zero_bits_{pc});\n\
+         \x20   const {vector_type} kbc_fp_result_{pc} = _mm256_blendv_{suffix}(kbc_fp_nan_fixed_{pc}, kbc_fp_zero_result_{pc}, kbc_fp_zero_mask_{pc});",
+    )
+    .unwrap();
+    emit_vector_store(output, rd, format!("{cast}(kbc_fp_result_{pc})"));
 }
 
 fn emit_vector_shift(
@@ -2530,7 +2577,26 @@ fn emit_vector_shift(
         vector_width(type4).ok_or_else(|| KbcError("invalid vector shift element type".into()))?;
     let arithmetic = operation == 2;
     let left = operation == 0;
-    if opcode == 0x58 && width > 1 && !(arithmetic && width == 8) {
+    if opcode == 0x58 && width == 8 && arithmetic {
+        let mut scalar = String::new();
+        emit_vector_shift_scalar(&mut scalar, pc, opcode, rd, ra, rb, width, left, arithmetic);
+        emit_commented_scalar(output, &scalar);
+        writeln!(
+            output,
+            "    const __m256i kbc_shift_value_{pc} = {};\n\
+             \x20   const __m128i kbc_shift_count_{pc} = _mm_cvtsi64_si128((long long)(r[{rb}] & 63u));\n\
+             \x20   const __m256i kbc_shift_sign_{pc} = _mm256_cmpgt_epi64(_mm256_setzero_si256(), kbc_shift_value_{pc});\n\
+             \x20   const __m256i kbc_shift_logical_{pc} = _mm256_srl_epi64(kbc_shift_value_{pc}, kbc_shift_count_{pc});\n\
+             \x20   const __m256i kbc_shift_fill_{pc} = _mm256_andnot_si256(_mm256_srl_epi64(kbc_shift_sign_{pc}, kbc_shift_count_{pc}), kbc_shift_sign_{pc});",
+            emit_vector_load(ra)
+        )
+        .unwrap();
+        emit_vector_store(
+            output,
+            rd,
+            format!("_mm256_or_si256(kbc_shift_logical_{pc}, kbc_shift_fill_{pc})"),
+        );
+    } else if opcode == 0x58 && width > 1 {
         let suffix = match width {
             2 => "epi16",
             4 => "epi32",
@@ -2581,37 +2647,71 @@ fn emit_vector_shift(
             rd,
             format!("_mm256_{suffix}_epi64({}, {counts})", emit_vector_load(ra)),
         );
-    } else {
-        let count = if opcode == 0x58 {
-            format!("(r[{rb}] & {}u)", width * 8 - 1)
-        } else {
-            format!(
-                "(kbc_vread(vr[{rb}], kbc_lane_{pc}, {width}u) & {}u)",
-                width * 8 - 1
-            )
-        };
-        let operation = if left {
-            format!("kbc_a_{pc} << kbc_count_{pc}")
-        } else if arithmetic {
-            format!(
-                "(uint64_t)(kbc_vsign(kbc_a_{pc}, {}u) >> kbc_count_{pc})",
-                width * 8
-            )
-        } else {
-            format!("kbc_a_{pc} >> kbc_count_{pc}")
-        };
+    } else if opcode == 0x59 && width == 8 && arithmetic {
+        let mut scalar = String::new();
+        emit_vector_shift_scalar(&mut scalar, pc, opcode, rd, ra, rb, width, left, arithmetic);
+        emit_commented_scalar(output, &scalar);
         writeln!(
             output,
-            "    for (unsigned kbc_lane_{pc} = 0; kbc_lane_{pc} < {}u; ++kbc_lane_{pc}) {{\n\
-                 \x20       const uint64_t kbc_a_{pc} = kbc_vread(vr[{ra}], kbc_lane_{pc}, {width}u);\n\
-                 \x20       const unsigned kbc_count_{pc} = (unsigned){count};\n\
-                 \x20       kbc_vwrite(vr[{rd}], kbc_lane_{pc}, {width}u, ({operation}) & kbc_vmask({width}u));\n\
-                 \x20   }}",
-            32 / width
+            "    const __m256i kbc_shift_value_{pc} = {};\n\
+             \x20   const __m256i kbc_shift_counts_{pc} = _mm256_and_si256({}, _mm256_set1_epi64x(63));\n\
+             \x20   const __m256i kbc_shift_sign_{pc} = _mm256_cmpgt_epi64(_mm256_setzero_si256(), kbc_shift_value_{pc});\n\
+             \x20   const __m256i kbc_shift_logical_{pc} = _mm256_srlv_epi64(kbc_shift_value_{pc}, kbc_shift_counts_{pc});\n\
+             \x20   const __m256i kbc_shift_fill_{pc} = _mm256_andnot_si256(_mm256_srlv_epi64(kbc_shift_sign_{pc}, kbc_shift_counts_{pc}), kbc_shift_sign_{pc});",
+            emit_vector_load(ra),
+            emit_vector_load(rb)
         )
         .unwrap();
+        emit_vector_store(
+            output,
+            rd,
+            format!("_mm256_or_si256(kbc_shift_logical_{pc}, kbc_shift_fill_{pc})"),
+        );
+    } else {
+        emit_vector_shift_scalar(output, pc, opcode, rd, ra, rb, width, left, arithmetic);
     }
     Ok(())
+}
+
+fn emit_vector_shift_scalar(
+    output: &mut String,
+    pc: usize,
+    opcode: u8,
+    rd: usize,
+    ra: usize,
+    rb: usize,
+    width: usize,
+    left: bool,
+    arithmetic: bool,
+) {
+    let count = if opcode == 0x58 {
+        format!("(r[{rb}] & {}u)", width * 8 - 1)
+    } else {
+        format!(
+            "(kbc_vread(vr[{rb}], kbc_lane_{pc}, {width}u) & {}u)",
+            width * 8 - 1
+        )
+    };
+    let operation = if left {
+        format!("kbc_a_{pc} << kbc_count_{pc}")
+    } else if arithmetic {
+        format!(
+            "(uint64_t)(kbc_vsign(kbc_a_{pc}, {}u) >> kbc_count_{pc})",
+            width * 8
+        )
+    } else {
+        format!("kbc_a_{pc} >> kbc_count_{pc}")
+    };
+    writeln!(
+        output,
+        "    for (unsigned kbc_lane_{pc} = 0; kbc_lane_{pc} < {}u; ++kbc_lane_{pc}) {{\n\
+             \x20       const uint64_t kbc_a_{pc} = kbc_vread(vr[{ra}], kbc_lane_{pc}, {width}u);\n\
+             \x20       const unsigned kbc_count_{pc} = (unsigned){count};\n\
+             \x20       kbc_vwrite(vr[{rd}], kbc_lane_{pc}, {width}u, ({operation}) & kbc_vmask({width}u));\n\
+             \x20   }}",
+        32 / width
+    )
+    .unwrap();
 }
 
 fn emit_vector_compare(
@@ -2808,28 +2908,81 @@ fn emit_vector_zip(
             ),
         );
     } else {
-        let lanes_per_half = 16 / width;
-        let output_half_base = lanes_per_half / 2;
+        let mut scalar = String::new();
+        emit_vector_zip_scalar(&mut scalar, pc, rd, ra, rb, width, half);
+        emit_commented_scalar(output, &scalar);
+        let mask_a = vector_unzip_shuffle_mask(width, half, false);
+        let mask_b = vector_unzip_shuffle_mask(width, half, true);
         writeln!(
             output,
-            "    uint8_t kbc_zip_a_{pc}[32], kbc_zip_b_{pc}[32], kbc_zip_out_{pc}[32] = {{0}};\n\
-                 \x20   memcpy(kbc_zip_a_{pc}, vr[{ra}], 32u);\n\
-                 \x20   memcpy(kbc_zip_b_{pc}, vr[{rb}], 32u);\n\
-                 \x20   for (unsigned kbc_half_{pc} = 0; kbc_half_{pc} < 2u; ++kbc_half_{pc}) {{\n\
-                 \x20       for (unsigned kbc_lane_{pc} = 0; kbc_lane_{pc} < {}u; ++kbc_lane_{pc}) {{\n\
-                 \x20           const unsigned kbc_source_lane_{pc} = kbc_half_{pc} * {lanes_per_half}u + kbc_lane_{pc} * 2u + {half}u;\n\
-                 \x20           const unsigned kbc_out_a_{pc} = kbc_half_{pc} * {lanes_per_half}u + kbc_lane_{pc};\n\
-                 \x20           const unsigned kbc_out_b_{pc} = kbc_out_a_{pc} + {output_half_base}u;\n\
-                 \x20           memcpy(kbc_zip_out_{pc} + kbc_out_a_{pc} * {width}u, kbc_zip_a_{pc} + kbc_source_lane_{pc} * {width}u, {width}u);\n\
-                 \x20           memcpy(kbc_zip_out_{pc} + kbc_out_b_{pc} * {width}u, kbc_zip_b_{pc} + kbc_source_lane_{pc} * {width}u, {width}u);\n\
-                 \x20       }}\n\
-                 \x20   }}\n\
-                 \x20   memcpy(vr[{rd}], kbc_zip_out_{pc}, 32u);",
-            lanes_per_half / 2,
+            "    const __m256i kbc_unzip_a_{pc} = _mm256_shuffle_epi8({}, {mask_a});\n\
+             \x20   const __m256i kbc_unzip_b_{pc} = _mm256_shuffle_epi8({}, {mask_b});",
+            emit_vector_load(ra),
+            emit_vector_load(rb),
         )
         .unwrap();
+        emit_vector_store(
+            output,
+            rd,
+            format!("_mm256_or_si256(kbc_unzip_a_{pc}, kbc_unzip_b_{pc})"),
+        );
     }
     Ok(())
+}
+
+fn emit_vector_zip_scalar(
+    output: &mut String,
+    pc: usize,
+    rd: usize,
+    ra: usize,
+    rb: usize,
+    width: usize,
+    half: u8,
+) {
+    let lanes_per_half = 16 / width;
+    let output_half_base = lanes_per_half / 2;
+    writeln!(
+        output,
+        "    uint8_t kbc_zip_a_{pc}[32], kbc_zip_b_{pc}[32], kbc_zip_out_{pc}[32] = {{0}};\n\
+             \x20   memcpy(kbc_zip_a_{pc}, vr[{ra}], 32u);\n\
+             \x20   memcpy(kbc_zip_b_{pc}, vr[{rb}], 32u);\n\
+             \x20   for (unsigned kbc_half_{pc} = 0; kbc_half_{pc} < 2u; ++kbc_half_{pc}) {{\n\
+             \x20       for (unsigned kbc_lane_{pc} = 0; kbc_lane_{pc} < {}u; ++kbc_lane_{pc}) {{\n\
+             \x20           const unsigned kbc_source_lane_{pc} = kbc_half_{pc} * {lanes_per_half}u + kbc_lane_{pc} * 2u + {half}u;\n\
+             \x20           const unsigned kbc_out_a_{pc} = kbc_half_{pc} * {lanes_per_half}u + kbc_lane_{pc};\n\
+             \x20           const unsigned kbc_out_b_{pc} = kbc_out_a_{pc} + {output_half_base}u;\n\
+             \x20           memcpy(kbc_zip_out_{pc} + kbc_out_a_{pc} * {width}u, kbc_zip_a_{pc} + kbc_source_lane_{pc} * {width}u, {width}u);\n\
+             \x20           memcpy(kbc_zip_out_{pc} + kbc_out_b_{pc} * {width}u, kbc_zip_b_{pc} + kbc_source_lane_{pc} * {width}u, {width}u);\n\
+             \x20       }}\n\
+             \x20   }}\n\
+             \x20   memcpy(vr[{rd}], kbc_zip_out_{pc}, 32u);",
+        lanes_per_half / 2,
+    )
+    .unwrap();
+}
+
+fn vector_unzip_shuffle_mask(width: usize, half: u8, source_b: bool) -> String {
+    let controls = (0..32)
+        .map(|byte| {
+            let byte_in_half = byte % 16;
+            let source_byte = if source_b {
+                if byte_in_half < 8 {
+                    return "-128".to_owned();
+                }
+                let output_lane = (byte_in_half - 8) / width;
+                (output_lane * 2 + usize::from(half)) * width + (byte_in_half - 8) % width
+            } else {
+                if byte_in_half >= 8 {
+                    return "-128".to_owned();
+                }
+                let output_lane = byte_in_half / width;
+                (output_lane * 2 + usize::from(half)) * width + byte_in_half % width
+            };
+            source_byte.to_string()
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("_mm256_setr_epi8({controls})")
 }
 
 fn emit_vector_reverse(
@@ -2860,20 +3013,56 @@ fn emit_vector_reverse(
                 emit_vector_load(ra)
             ),
         ),
-        _ => {
+        1 | 2 => {
+            let mut scalar = String::new();
+            emit_vector_reverse_scalar(&mut scalar, pc, rd, ra, width);
+            emit_commented_scalar(output, &scalar);
+            let mask = vector_reverse_shuffle_mask(width);
             writeln!(
                 output,
-                "    uint8_t kbc_reverse_{pc}[32]; memcpy(kbc_reverse_{pc}, vr[{ra}], 32u);\n\
-                     \x20   for (unsigned kbc_lane_{pc} = 0; kbc_lane_{pc} < {}u; ++kbc_lane_{pc}) {{\n\
-                     \x20       memcpy(vr[{rd}] + kbc_lane_{pc} * {width}u, kbc_reverse_{pc} + ({}u - 1u - kbc_lane_{pc}) * {width}u, {width}u);\n\
-                     \x20   }}",
-                32 / width,
-                32 / width,
+                "    const __m256i kbc_reverse_shuffled_{pc} = _mm256_shuffle_epi8({}, {mask});",
+                emit_vector_load(ra)
             )
             .unwrap();
+            emit_vector_store(
+                output,
+                rd,
+                format!(
+                    "_mm256_permute2x128_si256(kbc_reverse_shuffled_{pc}, kbc_reverse_shuffled_{pc}, 0x01)"
+                ),
+            );
+        }
+        _ => {
+            emit_vector_reverse_scalar(output, pc, rd, ra, width);
         }
     }
     Ok(())
+}
+
+fn emit_vector_reverse_scalar(output: &mut String, pc: usize, rd: usize, ra: usize, width: usize) {
+    writeln!(
+        output,
+        "    uint8_t kbc_reverse_{pc}[32]; memcpy(kbc_reverse_{pc}, vr[{ra}], 32u);\n\
+             \x20   for (unsigned kbc_lane_{pc} = 0; kbc_lane_{pc} < {}u; ++kbc_lane_{pc}) {{\n\
+             \x20       memcpy(vr[{rd}] + kbc_lane_{pc} * {width}u, kbc_reverse_{pc} + ({}u - 1u - kbc_lane_{pc}) * {width}u, {width}u);\n\
+             \x20   }}",
+        32 / width,
+        32 / width,
+    )
+    .unwrap();
+}
+
+fn vector_reverse_shuffle_mask(width: usize) -> String {
+    let controls = (0..32)
+        .map(|byte| {
+            let byte_in_half = byte % 16;
+            let lane = byte_in_half / width;
+            let lane_byte = byte_in_half % width;
+            ((16 / width - 1 - lane) * width + lane_byte).to_string()
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("_mm256_setr_epi8({controls})")
 }
 
 fn emit_vector_permute(
@@ -3185,6 +3374,51 @@ fn emit_vector_conversion(
         );
         return Ok(());
     }
+    if opcode == 0x68 && type4 == 8 && !signed {
+        let mut scalar = String::new();
+        emit_vector_conversion_scalar(&mut scalar, pc, opcode, rd, ra, type4, flags, width);
+        emit_commented_scalar(output, &scalar);
+        writeln!(
+            output,
+            "    const __m256i kbc_i2f_u32_{pc} = {};\n\
+             \x20   const __m256i kbc_i2f_u32_low_{pc} = _mm256_and_si256(kbc_i2f_u32_{pc}, _mm256_set1_epi32(0xffff));\n\
+             \x20   const __m256i kbc_i2f_u32_high_{pc} = _mm256_srli_epi32(kbc_i2f_u32_{pc}, 16);\n\
+             \x20   const __m256 kbc_i2f_u32_low_float_{pc} = _mm256_cvtepi32_ps(kbc_i2f_u32_low_{pc});\n\
+             \x20   const __m256 kbc_i2f_u32_high_float_{pc} = _mm256_cvtepi32_ps(kbc_i2f_u32_high_{pc});\n\
+             \x20   const __m256 kbc_i2f_u32_scaled_{pc} = _mm256_mul_ps(kbc_i2f_u32_high_float_{pc}, _mm256_set1_ps(65536.0f));",
+            emit_vector_load(ra)
+        )
+        .unwrap();
+        emit_vector_store(
+            output,
+            rd,
+            format!(
+                "_mm256_castps_si256(_mm256_add_ps(kbc_i2f_u32_scaled_{pc}, kbc_i2f_u32_low_float_{pc}))"
+            ),
+        );
+        return Ok(());
+    }
+    if opcode == 0x68 && type4 == 9 {
+        let mut scalar = String::new();
+        emit_vector_conversion_scalar(&mut scalar, pc, opcode, rd, ra, type4, flags, width);
+        emit_commented_scalar(output, &scalar);
+        emit_vector_i64_to_f64(output, pc, rd, ra, signed);
+        return Ok(());
+    }
+    if opcode == 0x69 && type4 == 8 {
+        let mut scalar = String::new();
+        emit_vector_conversion_scalar(&mut scalar, pc, opcode, rd, ra, type4, flags, width);
+        emit_commented_scalar(output, &scalar);
+        emit_vector_f32_to_i32(output, pc, rd, ra, signed);
+        return Ok(());
+    }
+    if opcode == 0x69 && type4 == 9 {
+        let mut scalar = String::new();
+        emit_vector_conversion_scalar(&mut scalar, pc, opcode, rd, ra, type4, flags, width);
+        emit_commented_scalar(output, &scalar);
+        emit_vector_f64_to_i64(output, pc, rd, ra, signed);
+        return Ok(());
+    }
     writeln!(
         output,
         "    for (unsigned kbc_lane_{pc} = 0; kbc_lane_{pc} < {}u; ++kbc_lane_{pc}) {{\n\
@@ -3224,6 +3458,237 @@ fn emit_vector_conversion(
     }
     output.push_str("    }\n");
     Ok(())
+}
+
+fn emit_vector_conversion_scalar(
+    output: &mut String,
+    pc: usize,
+    opcode: u8,
+    rd: usize,
+    ra: usize,
+    type4: u8,
+    flags: u8,
+    width: usize,
+) {
+    let signed = flags == 0;
+    writeln!(
+        output,
+        "    for (unsigned kbc_lane_{pc} = 0; kbc_lane_{pc} < {}u; ++kbc_lane_{pc}) {{\n\
+             \x20       const uint64_t kbc_value_{pc} = kbc_vread(vr[{ra}], kbc_lane_{pc}, {width}u);",
+        32 / width
+    )
+    .unwrap();
+    if opcode == 0x68 {
+        let expression = match (type4, signed) {
+            (8, true) => format!("(float)(int32_t)(uint32_t)kbc_value_{pc}"),
+            (8, false) => format!("(float)(uint32_t)kbc_value_{pc}"),
+            (9, true) => format!("(double)(int64_t)kbc_value_{pc}"),
+            (9, false) => format!("(double)kbc_value_{pc}"),
+            _ => unreachable!(),
+        };
+        let float_type = if type4 == 8 { "float" } else { "double" };
+        writeln!(
+            output,
+            "        const {float_type} kbc_converted_{pc} = {expression};\n\
+                 \x20       uint64_t kbc_bits_{pc} = 0; memcpy(&kbc_bits_{pc}, &kbc_converted_{pc}, {width}u);\n\
+                 \x20       kbc_vwrite(vr[{rd}], kbc_lane_{pc}, {width}u, kbc_bits_{pc});"
+        )
+        .unwrap();
+    } else {
+        writeln!(
+            output,
+            "        const uint64_t kbc_converted_{pc} = kbc_f2i_sat((double)kbc_bits_f32((uint32_t)kbc_value_{pc}), 32u, {signed});\n\
+                 \x20       kbc_vwrite(vr[{rd}], kbc_lane_{pc}, {width}u, kbc_converted_{pc});"
+        )
+        .unwrap();
+    }
+    output.push_str("    }\n");
+}
+
+fn emit_vector_f32_to_i32(output: &mut String, pc: usize, rd: usize, ra: usize, signed: bool) {
+    writeln!(
+        output,
+        "    const __m256 kbc_f2i_f32_{pc} = _mm256_loadu_ps((const float *)(const void *)vr[{ra}]);\n\
+         \x20   const __m256 kbc_f2i_nan_{pc} = _mm256_cmp_ps(kbc_f2i_f32_{pc}, kbc_f2i_f32_{pc}, _CMP_UNORD_Q);"
+    )
+    .unwrap();
+    if signed {
+        writeln!(
+            output,
+            "    const __m256i kbc_f2i_truncated_{pc} = _mm256_cvttps_epi32(kbc_f2i_f32_{pc});\n\
+             \x20   const __m256 kbc_f2i_high_{pc} = _mm256_cmp_ps(kbc_f2i_f32_{pc}, _mm256_set1_ps(2147483648.0f), _CMP_GE_OQ);\n\
+             \x20   const __m256 kbc_f2i_low_{pc} = _mm256_cmp_ps(kbc_f2i_f32_{pc}, _mm256_set1_ps(-2147483648.0f), _CMP_LE_OQ);\n\
+             \x20   const __m256i kbc_f2i_high_clamped_{pc} = _mm256_blendv_epi8(kbc_f2i_truncated_{pc}, _mm256_set1_epi32(INT32_MAX), _mm256_castps_si256(kbc_f2i_high_{pc}));\n\
+             \x20   const __m256i kbc_f2i_low_clamped_{pc} = _mm256_blendv_epi8(kbc_f2i_high_clamped_{pc}, _mm256_set1_epi32(INT32_MIN), _mm256_castps_si256(kbc_f2i_low_{pc}));"
+        )
+        .unwrap();
+        emit_vector_store(
+            output,
+            rd,
+            format!(
+                "_mm256_blendv_epi8(kbc_f2i_low_clamped_{pc}, _mm256_setzero_si256(), _mm256_castps_si256(kbc_f2i_nan_{pc}))"
+            ),
+        );
+    } else {
+        writeln!(
+            output,
+            "    const __m256 kbc_f2i_half_range_{pc} = _mm256_set1_ps(2147483648.0f);\n\
+             \x20   const __m256 kbc_f2i_high_{pc} = _mm256_cmp_ps(kbc_f2i_f32_{pc}, kbc_f2i_half_range_{pc}, _CMP_GE_OQ);\n\
+             \x20   const __m256i kbc_f2i_low_conversion_{pc} = _mm256_cvttps_epi32(kbc_f2i_f32_{pc});\n\
+             \x20   const __m256i kbc_f2i_high_conversion_{pc} = _mm256_xor_si256(\n\
+             \x20       _mm256_cvttps_epi32(_mm256_sub_ps(kbc_f2i_f32_{pc}, kbc_f2i_half_range_{pc})),\n\
+             \x20       _mm256_set1_epi32((int)0x80000000u));\n\
+             \x20   const __m256i kbc_f2i_range_value_{pc} = _mm256_blendv_epi8(\n\
+             \x20       kbc_f2i_low_conversion_{pc}, kbc_f2i_high_conversion_{pc}, _mm256_castps_si256(kbc_f2i_high_{pc}));\n\
+             \x20   const __m256 kbc_f2i_nonpositive_{pc} = _mm256_cmp_ps(kbc_f2i_f32_{pc}, _mm256_setzero_ps(), _CMP_LE_OQ);\n\
+             \x20   const __m256 kbc_f2i_overflow_{pc} = _mm256_cmp_ps(kbc_f2i_f32_{pc}, _mm256_set1_ps(4294967296.0f), _CMP_GE_OQ);\n\
+             \x20   const __m256i kbc_f2i_nonnegative_value_{pc} = _mm256_blendv_epi8(kbc_f2i_range_value_{pc}, _mm256_setzero_si256(), _mm256_castps_si256(kbc_f2i_nonpositive_{pc}));\n\
+             \x20   const __m256i kbc_f2i_clamped_{pc} = _mm256_blendv_epi8(kbc_f2i_nonnegative_value_{pc}, _mm256_set1_epi32(-1), _mm256_castps_si256(kbc_f2i_overflow_{pc}));"
+        )
+        .unwrap();
+        emit_vector_store(
+            output,
+            rd,
+            format!(
+                "_mm256_blendv_epi8(kbc_f2i_clamped_{pc}, _mm256_setzero_si256(), _mm256_castps_si256(kbc_f2i_nan_{pc}))"
+            ),
+        );
+    }
+}
+
+fn emit_vector_i64_to_f64(output: &mut String, pc: usize, rd: usize, ra: usize, signed: bool) {
+    writeln!(
+        output,
+        "    const __m256i kbc_i2f_i64_{pc} = {};\n\
+         \x20   const __m256i kbc_i2f_low_vec_{pc} = _mm256_permutevar8x32_epi32(kbc_i2f_i64_{pc}, _mm256_setr_epi32(0, 2, 4, 6, 0, 2, 4, 6));\n\
+         \x20   const __m256i kbc_i2f_high_vec_{pc} = _mm256_permutevar8x32_epi32(kbc_i2f_i64_{pc}, _mm256_setr_epi32(1, 3, 5, 7, 1, 3, 5, 7));\n\
+         \x20   const __m128i kbc_i2f_low32_{pc} = _mm256_castsi256_si128(kbc_i2f_low_vec_{pc});\n\
+         \x20   const __m128i kbc_i2f_high32_{pc} = _mm256_castsi256_si128(kbc_i2f_high_vec_{pc});",
+        emit_vector_load(ra)
+    )
+    .unwrap();
+    if signed {
+        writeln!(
+            output,
+            "    const __m256d kbc_i2f_high_double_{pc} = _mm256_cvtepi32_pd(kbc_i2f_high32_{pc});"
+        )
+        .unwrap();
+    } else {
+        emit_u32_to_f64(output, pc, "high", "kbc_i2f_high32");
+    }
+    emit_u32_to_f64(output, pc, "low", "kbc_i2f_low32");
+    writeln!(
+        output,
+        "    const __m256d kbc_i2f_high_scaled_{pc} = _mm256_mul_pd(kbc_i2f_high_double_{pc}, _mm256_set1_pd(4294967296.0));\n\
+         \x20   const __m256d kbc_i2f_result_{pc} = _mm256_add_pd(kbc_i2f_high_scaled_{pc}, kbc_i2f_low_double_{pc});"
+    )
+    .unwrap();
+    emit_vector_store(
+        output,
+        rd,
+        format!("_mm256_castpd_si256(kbc_i2f_result_{pc})"),
+    );
+}
+
+fn emit_u32_to_f64(output: &mut String, pc: usize, name: &str, source: &str) {
+    writeln!(
+        output,
+        "    const __m128i kbc_i2f_{name}_sign32_{pc} = _mm_cmplt_epi32({source}_{pc}, _mm_setzero_si128());\n\
+         \x20   const __m256d kbc_i2f_{name}_signed_double_{pc} = _mm256_cvtepi32_pd({source}_{pc});\n\
+         \x20   const __m256i kbc_i2f_{name}_sign64_{pc} = _mm256_cvtepi32_epi64(kbc_i2f_{name}_sign32_{pc});\n\
+         \x20   const __m256d kbc_i2f_{name}_correction_{pc} = _mm256_and_pd(_mm256_castsi256_pd(kbc_i2f_{name}_sign64_{pc}), _mm256_set1_pd(4294967296.0));\n\
+         \x20   const __m256d kbc_i2f_{name}_double_{pc} = _mm256_add_pd(kbc_i2f_{name}_signed_double_{pc}, kbc_i2f_{name}_correction_{pc});"
+    )
+    .unwrap();
+}
+
+fn emit_f64_to_u32_bits(output: &mut String, pc: usize, name: &str, input: &str) {
+    writeln!(
+        output,
+        "    const __m256d kbc_f2i_{name}_high_mask_{pc} = _mm256_cmp_pd({input}, _mm256_set1_pd(2147483648.0), _CMP_GE_OQ);\n\
+         \x20   const __m128i kbc_f2i_{name}_low_{pc} = _mm256_cvttpd_epi32({input});\n\
+         \x20   const __m128i kbc_f2i_{name}_upper_{pc} = _mm256_cvttpd_epi32(_mm256_sub_pd({input}, _mm256_set1_pd(2147483648.0)));\n\
+         \x20   const __m128i kbc_f2i_{name}_upper_bits_{pc} = _mm_xor_si128(kbc_f2i_{name}_upper_{pc}, _mm_set1_epi32((int)0x80000000u));\n\
+         \x20   const __m128i kbc_f2i_{name}_mask32_{pc} = _mm_srai_epi32(_mm256_cvttpd_epi32(kbc_f2i_{name}_high_mask_{pc}), 31);\n\
+         \x20   const __m128i kbc_f2i_{name}_bits_{pc} = _mm_blendv_epi8(kbc_f2i_{name}_low_{pc}, kbc_f2i_{name}_upper_bits_{pc}, kbc_f2i_{name}_mask32_{pc});"
+    )
+    .unwrap();
+}
+
+fn emit_vector_f64_to_i64(output: &mut String, pc: usize, rd: usize, ra: usize, signed: bool) {
+    writeln!(
+        output,
+        "    const __m256d kbc_f2i_input_{pc} = _mm256_loadu_pd((const double *)(const void *)vr[{ra}]);\n\
+         \x20   const __m256d kbc_f2i_truncated_{pc} = _mm256_round_pd(kbc_f2i_input_{pc}, _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC);"
+    )
+    .unwrap();
+    if signed {
+        writeln!(
+            output,
+            "    const __m256d kbc_f2i_magnitude_{pc} = _mm256_andnot_pd(_mm256_set1_pd(-0.0), kbc_f2i_truncated_{pc});"
+        )
+        .unwrap();
+    } else {
+        writeln!(
+            output,
+            "    const __m256d kbc_f2i_magnitude_{pc} = kbc_f2i_truncated_{pc};"
+        )
+        .unwrap();
+    }
+    writeln!(
+        output,
+        "    const __m256d kbc_f2i_high_double_{pc} = _mm256_round_pd(_mm256_mul_pd(kbc_f2i_magnitude_{pc}, _mm256_set1_pd(0.00000000023283064365386962890625)), _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC);\n\
+         \x20   const __m256d kbc_f2i_high_scaled_{pc} = _mm256_mul_pd(kbc_f2i_high_double_{pc}, _mm256_set1_pd(4294967296.0));\n\
+         \x20   const __m256d kbc_f2i_low_double_{pc} = _mm256_sub_pd(kbc_f2i_magnitude_{pc}, kbc_f2i_high_scaled_{pc});"
+    )
+    .unwrap();
+    emit_f64_to_u32_bits(output, pc, "high", &format!("kbc_f2i_high_double_{pc}"));
+    emit_f64_to_u32_bits(output, pc, "low", &format!("kbc_f2i_low_double_{pc}"));
+    writeln!(
+        output,
+        "    const __m256i kbc_f2i_high_qword_{pc} = _mm256_cvtepu32_epi64(kbc_f2i_high_bits_{pc});\n\
+         \x20   const __m256i kbc_f2i_low_qword_{pc} = _mm256_cvtepu32_epi64(kbc_f2i_low_bits_{pc});\n\
+         \x20   const __m256i kbc_f2i_magnitude_bits_{pc} = _mm256_or_si256(_mm256_slli_epi64(kbc_f2i_high_qword_{pc}, 32), kbc_f2i_low_qword_{pc});"
+    )
+    .unwrap();
+    if signed {
+        writeln!(
+            output,
+            "    const __m256d kbc_f2i_negative_{pc} = _mm256_cmp_pd(kbc_f2i_input_{pc}, _mm256_setzero_pd(), _CMP_LT_OQ);\n\
+             \x20   const __m256i kbc_f2i_negated_{pc} = _mm256_sub_epi64(_mm256_setzero_si256(), kbc_f2i_magnitude_bits_{pc});\n\
+             \x20   const __m256i kbc_f2i_signed_{pc} = _mm256_blendv_epi8(kbc_f2i_magnitude_bits_{pc}, kbc_f2i_negated_{pc}, _mm256_castpd_si256(kbc_f2i_negative_{pc}));\n\
+             \x20   const __m256d kbc_f2i_too_high_{pc} = _mm256_cmp_pd(kbc_f2i_input_{pc}, _mm256_set1_pd(9223372036854775808.0), _CMP_GE_OQ);\n\
+             \x20   const __m256d kbc_f2i_too_low_{pc} = _mm256_cmp_pd(kbc_f2i_input_{pc}, _mm256_set1_pd(-9223372036854775808.0), _CMP_LE_OQ);\n\
+             \x20   const __m256i kbc_f2i_high_clamped_{pc} = _mm256_blendv_epi8(kbc_f2i_signed_{pc}, _mm256_set1_epi64x(INT64_MAX), _mm256_castpd_si256(kbc_f2i_too_high_{pc}));\n\
+             \x20   const __m256i kbc_f2i_low_clamped_{pc} = _mm256_blendv_epi8(kbc_f2i_high_clamped_{pc}, _mm256_set1_epi64x(INT64_MIN), _mm256_castpd_si256(kbc_f2i_too_low_{pc}));\n\
+             \x20   const __m256d kbc_f2i_nan_{pc} = _mm256_cmp_pd(kbc_f2i_input_{pc}, kbc_f2i_input_{pc}, _CMP_UNORD_Q);"
+        )
+        .unwrap();
+        emit_vector_store(
+            output,
+            rd,
+            format!(
+                "_mm256_blendv_epi8(kbc_f2i_low_clamped_{pc}, _mm256_setzero_si256(), _mm256_castpd_si256(kbc_f2i_nan_{pc}))"
+            ),
+        );
+    } else {
+        writeln!(
+            output,
+            "    const __m256d kbc_f2i_nonpositive_{pc} = _mm256_cmp_pd(kbc_f2i_input_{pc}, _mm256_setzero_pd(), _CMP_LE_OQ);\n\
+             \x20   const __m256d kbc_f2i_too_high_{pc} = _mm256_cmp_pd(kbc_f2i_input_{pc}, _mm256_set1_pd(18446744073709551616.0), _CMP_GE_OQ);\n\
+             \x20   const __m256i kbc_f2i_zero_clamped_{pc} = _mm256_andnot_si256(_mm256_castpd_si256(kbc_f2i_nonpositive_{pc}), kbc_f2i_magnitude_bits_{pc});\n\
+             \x20   const __m256i kbc_f2i_high_clamped_{pc} = _mm256_blendv_epi8(kbc_f2i_zero_clamped_{pc}, _mm256_set1_epi64x(-1LL), _mm256_castpd_si256(kbc_f2i_too_high_{pc}));\n\
+             \x20   const __m256d kbc_f2i_nan_{pc} = _mm256_cmp_pd(kbc_f2i_input_{pc}, kbc_f2i_input_{pc}, _CMP_UNORD_Q);"
+        )
+        .unwrap();
+        emit_vector_store(
+            output,
+            rd,
+            format!(
+                "_mm256_blendv_epi8(kbc_f2i_high_clamped_{pc}, _mm256_setzero_si256(), _mm256_castpd_si256(kbc_f2i_nan_{pc}))"
+            ),
+        );
+    }
 }
 
 fn emit_vector_widen_narrow(
@@ -3271,26 +3736,23 @@ fn emit_vector_widen_narrow(
             )
             .unwrap();
         } else {
-            let source_width = 2usize;
-            let lanes = 8usize;
-            writeln!(
-                output,
-                "    uint8_t kbc_widen_source_{pc}[32]; memcpy(kbc_widen_source_{pc}, vr[{ra}], 32u);\n\
-                     \x20   for (unsigned kbc_lane_{pc} = 0; kbc_lane_{pc} < {lanes}u; ++kbc_lane_{pc}) {{\n\
-                     \x20       const unsigned kbc_source_lane_{pc} = {}u * {lanes}u + kbc_lane_{pc};\n\
-                     \x20       const uint16_t kbc_half_{pc} = (uint16_t)kbc_vread(kbc_widen_source_{pc}, kbc_source_lane_{pc}, {source_width}u);\n\
-                     \x20       const float kbc_float_{pc} = {};\n\
-                     \x20       uint32_t kbc_bits_{pc}; memcpy(&kbc_bits_{pc}, &kbc_float_{pc}, sizeof(kbc_bits_{pc}));\n\
-                     \x20       kbc_vwrite(vr[{rd}], kbc_lane_{pc}, 4u, kbc_bits_{pc});\n\
-                     \x20   }}",
-                flags,
-                if type4 == 0xA {
-                    format!("kbc_f16_to_f32(kbc_half_{pc})")
+            let mut scalar = String::new();
+            emit_vector_widen_fp16_scalar(&mut scalar, pc, rd, ra, type4, flags);
+            if matches!(type4, 0xA | 0xB) {
+                emit_commented_scalar(output, &scalar);
+                let source = format!(
+                    "_mm_loadu_si128((const __m128i *)(const void *)(vr[{ra}] + {}u))",
+                    flags as usize * 16
+                );
+                let widened = if type4 == 0xA {
+                    format!("_mm256_castps_si256(_mm256_cvtph_ps({source}))")
                 } else {
-                    format!("kbc_bf16_to_f32(kbc_half_{pc})")
-                }
-            )
-            .unwrap();
+                    format!("_mm256_slli_epi32(_mm256_cvtepu16_epi32({source}), 16)")
+                };
+                emit_vector_store(output, rd, widened);
+            } else {
+                output.push_str(&scalar);
+            }
         }
     } else {
         let width =
@@ -3317,69 +3779,314 @@ fn emit_vector_widen_narrow(
                 rd,
                 format!("_mm256_permute4x64_epi64({packed}, _MM_SHUFFLE(3, 1, 2, 0))"),
             );
+        } else if (2..=7).contains(&type4) {
+            emit_vector_narrow_integer_avx2(output, pc, rd, ra, rb, type4, flags, width);
+        } else if type4 == 8 && flags == 0 {
+            emit_vector_narrow_f16(output, pc, rd, ra, rb);
+        } else if type4 == 8 && flags == 1 {
+            emit_vector_narrow_bf16(output, pc, rd, ra, rb);
         } else {
-            let source_lanes = 32 / width;
-            let dest_width = width / 2;
-            let type_signed = type4 % 2 == 0;
-            writeln!(
-                output,
-                "    uint8_t kbc_narrow_a_{pc}[32], kbc_narrow_b_{pc}[32], kbc_narrow_out_{pc}[32] = {{0}};\n\
-                     \x20   memcpy(kbc_narrow_a_{pc}, vr[{ra}], 32u);\n\
-                     \x20   memcpy(kbc_narrow_b_{pc}, vr[{rb}], 32u);\n\
-                     \x20   for (unsigned kbc_lane_{pc} = 0; kbc_lane_{pc} < {source_lanes}u; ++kbc_lane_{pc}) {{\n\
-                     \x20       const uint64_t kbc_src_a_{pc} = kbc_vread(kbc_narrow_a_{pc}, kbc_lane_{pc}, {width}u);\n\
-                     \x20       const uint64_t kbc_src_b_{pc} = kbc_vread(kbc_narrow_b_{pc}, kbc_lane_{pc}, {width}u);\n\
-                     \x20       uint64_t kbc_dst_a_{pc}, kbc_dst_b_{pc};",
-            )
-            .unwrap();
-            if type4 == 8 {
-                let convert = if flags == 0 {
-                    "kbc_f32_to_f16"
-                } else {
-                    "kbc_f32_to_bf16"
-                };
-                writeln!(
-                    output,
-                    "        kbc_dst_a_{pc} = {convert}(kbc_bits_f32((uint32_t)kbc_src_a_{pc}));\n\
-                         \x20       kbc_dst_b_{pc} = {convert}(kbc_bits_f32((uint32_t)kbc_src_b_{pc}));"
-                )
-                .unwrap();
-            } else if type4 == 9 {
-                writeln!(
-                    output,
-                    "        const float kbc_fa_{pc} = (float)kbc_bits_f64(kbc_src_a_{pc});\n\
-                         \x20       const float kbc_fb_{pc} = (float)kbc_bits_f64(kbc_src_b_{pc});\n\
-                         \x20       uint32_t kbc_fabits_{pc}, kbc_fbbits_{pc};\n\
-                         \x20       memcpy(&kbc_fabits_{pc}, &kbc_fa_{pc}, sizeof(kbc_fabits_{pc}));\n\
-                         \x20       memcpy(&kbc_fbbits_{pc}, &kbc_fb_{pc}, sizeof(kbc_fbbits_{pc}));\n\
-                         \x20       kbc_dst_a_{pc} = kbc_fabits_{pc}; kbc_dst_b_{pc} = kbc_fbbits_{pc};"
-                )
-                .unwrap();
-            } else {
-                writeln!(
-                    output,
-                    "        kbc_dst_a_{pc} = kbc_narrow_integer(kbc_src_a_{pc}, {}u, {}u, {type_signed}, {});\n\
-                         \x20       kbc_dst_b_{pc} = kbc_narrow_integer(kbc_src_b_{pc}, {}u, {}u, {type_signed}, {});",
-                    width * 8,
-                    dest_width * 8,
-                    flags == 1,
-                    width * 8,
-                    dest_width * 8,
-                    flags == 1,
-                )
-                .unwrap();
-            }
-            writeln!(
-                output,
-                "        kbc_vwrite(kbc_narrow_out_{pc}, kbc_lane_{pc}, {dest_width}u, kbc_dst_a_{pc});\n\
-                     \x20       kbc_vwrite(kbc_narrow_out_{pc}, {source_lanes}u + kbc_lane_{pc}, {dest_width}u, kbc_dst_b_{pc});\n\
-                     \x20   }}\n\
-                     \x20   memcpy(vr[{rd}], kbc_narrow_out_{pc}, 32u);"
-            )
-            .unwrap();
+            emit_vector_narrow_scalar(output, pc, rd, ra, rb, type4, flags, width);
         }
     }
     Ok(())
+}
+
+fn emit_vector_narrow_scalar(
+    output: &mut String,
+    pc: usize,
+    rd: usize,
+    ra: usize,
+    rb: usize,
+    type4: u8,
+    flags: u8,
+    width: usize,
+) {
+    let source_lanes = 32 / width;
+    let dest_width = width / 2;
+    let type_signed = type4 % 2 == 0;
+    writeln!(
+        output,
+        "    uint8_t kbc_narrow_a_{pc}[32], kbc_narrow_b_{pc}[32], kbc_narrow_out_{pc}[32] = {{0}};\n\
+             \x20   memcpy(kbc_narrow_a_{pc}, vr[{ra}], 32u);\n\
+             \x20   memcpy(kbc_narrow_b_{pc}, vr[{rb}], 32u);\n\
+             \x20   for (unsigned kbc_lane_{pc} = 0; kbc_lane_{pc} < {source_lanes}u; ++kbc_lane_{pc}) {{\n\
+             \x20       const uint64_t kbc_src_a_{pc} = kbc_vread(kbc_narrow_a_{pc}, kbc_lane_{pc}, {width}u);\n\
+             \x20       const uint64_t kbc_src_b_{pc} = kbc_vread(kbc_narrow_b_{pc}, kbc_lane_{pc}, {width}u);\n\
+             \x20       uint64_t kbc_dst_a_{pc}, kbc_dst_b_{pc};"
+    )
+    .unwrap();
+    if type4 == 8 {
+        let convert = if flags == 0 {
+            "kbc_f32_to_f16"
+        } else {
+            "kbc_f32_to_bf16"
+        };
+        writeln!(
+            output,
+            "        kbc_dst_a_{pc} = {convert}(kbc_bits_f32((uint32_t)kbc_src_a_{pc}));\n\
+                 \x20       kbc_dst_b_{pc} = {convert}(kbc_bits_f32((uint32_t)kbc_src_b_{pc}));"
+        )
+        .unwrap();
+    } else if type4 == 9 {
+        writeln!(
+            output,
+            "        const float kbc_fa_{pc} = (float)kbc_bits_f64(kbc_src_a_{pc});\n\
+                 \x20       const float kbc_fb_{pc} = (float)kbc_bits_f64(kbc_src_b_{pc});\n\
+                 \x20       uint32_t kbc_fabits_{pc}, kbc_fbbits_{pc};\n\
+                 \x20       memcpy(&kbc_fabits_{pc}, &kbc_fa_{pc}, sizeof(kbc_fabits_{pc}));\n\
+                 \x20       memcpy(&kbc_fbbits_{pc}, &kbc_fb_{pc}, sizeof(kbc_fbbits_{pc}));\n\
+                 \x20       kbc_dst_a_{pc} = kbc_fabits_{pc}; kbc_dst_b_{pc} = kbc_fbbits_{pc};"
+        )
+        .unwrap();
+    } else {
+        writeln!(
+            output,
+            "        kbc_dst_a_{pc} = kbc_narrow_integer(kbc_src_a_{pc}, {}u, {}u, {type_signed}, {});\n\
+                 \x20       kbc_dst_b_{pc} = kbc_narrow_integer(kbc_src_b_{pc}, {}u, {}u, {type_signed}, {});",
+            width * 8,
+            dest_width * 8,
+            flags == 1,
+            width * 8,
+            dest_width * 8,
+            flags == 1,
+        )
+        .unwrap();
+    }
+    writeln!(
+        output,
+        "        kbc_vwrite(kbc_narrow_out_{pc}, kbc_lane_{pc}, {dest_width}u, kbc_dst_a_{pc});\n\
+             \x20       kbc_vwrite(kbc_narrow_out_{pc}, {source_lanes}u + kbc_lane_{pc}, {dest_width}u, kbc_dst_b_{pc});\n\
+             \x20   }}\n\
+             \x20   memcpy(vr[{rd}], kbc_narrow_out_{pc}, 32u);"
+    )
+    .unwrap();
+}
+
+fn emit_vector_narrow_integer_avx2(
+    output: &mut String,
+    pc: usize,
+    rd: usize,
+    ra: usize,
+    rb: usize,
+    type4: u8,
+    flags: u8,
+    width: usize,
+) {
+    let mut scalar = String::new();
+    emit_vector_narrow_scalar(&mut scalar, pc, rd, ra, rb, type4, flags, width);
+    emit_commented_scalar(output, &scalar);
+    writeln!(
+        output,
+        "    const __m256i kbc_narrow_a_{pc} = {};\n\
+         \x20   const __m256i kbc_narrow_b_{pc} = {};",
+        emit_vector_load(ra),
+        emit_vector_load(rb)
+    )
+    .unwrap();
+
+    if width == 2 {
+        let (a, b) = if flags == 0 {
+            (
+                format!("_mm256_and_si256(kbc_narrow_a_{pc}, _mm256_set1_epi16(0x00ff))"),
+                format!("_mm256_and_si256(kbc_narrow_b_{pc}, _mm256_set1_epi16(0x00ff))"),
+            )
+        } else {
+            (
+                format!("_mm256_min_epu16(kbc_narrow_a_{pc}, _mm256_set1_epi16(255))"),
+                format!("_mm256_min_epu16(kbc_narrow_b_{pc}, _mm256_set1_epi16(255))"),
+            )
+        };
+        writeln!(
+            output,
+            "    const __m256i kbc_narrow_a16_{pc} = {a};\n\
+             \x20   const __m256i kbc_narrow_b16_{pc} = {b};\n\
+             \x20   const __m256i kbc_narrow_packed_{pc} = _mm256_packus_epi16(kbc_narrow_a16_{pc}, kbc_narrow_b16_{pc});"
+        )
+        .unwrap();
+        emit_vector_store(
+            output,
+            rd,
+            format!("_mm256_permute4x64_epi64(kbc_narrow_packed_{pc}, _MM_SHUFFLE(3, 1, 2, 0))"),
+        );
+    } else if width == 4 {
+        let (a, b) = if flags == 0 {
+            (
+                format!("_mm256_and_si256(kbc_narrow_a_{pc}, _mm256_set1_epi32(0xffff))"),
+                format!("_mm256_and_si256(kbc_narrow_b_{pc}, _mm256_set1_epi32(0xffff))"),
+            )
+        } else {
+            (
+                format!("_mm256_min_epu32(kbc_narrow_a_{pc}, _mm256_set1_epi32(65535))"),
+                format!("_mm256_min_epu32(kbc_narrow_b_{pc}, _mm256_set1_epi32(65535))"),
+            )
+        };
+        writeln!(
+            output,
+            "    const __m256i kbc_narrow_a32_{pc} = {a};\n\
+             \x20   const __m256i kbc_narrow_b32_{pc} = {b};\n\
+             \x20   const __m256i kbc_narrow_packed_{pc} = _mm256_packus_epi32(kbc_narrow_a32_{pc}, kbc_narrow_b32_{pc});"
+        )
+        .unwrap();
+        emit_vector_store(
+            output,
+            rd,
+            format!("_mm256_permute4x64_epi64(kbc_narrow_packed_{pc}, _MM_SHUFFLE(3, 1, 2, 0))"),
+        );
+    } else {
+        let signed = type4 % 2 == 0;
+        if flags == 1 && signed {
+            writeln!(
+                output,
+                "    const __m256i kbc_narrow_a_low_{pc} = _mm256_cmpgt_epi64(_mm256_set1_epi64x(INT32_MIN), kbc_narrow_a_{pc});\n\
+                 \x20   const __m256i kbc_narrow_a_high_{pc} = _mm256_cmpgt_epi64(kbc_narrow_a_{pc}, _mm256_set1_epi64x(INT32_MAX));\n\
+                 \x20   const __m256i kbc_narrow_b_low_{pc} = _mm256_cmpgt_epi64(_mm256_set1_epi64x(INT32_MIN), kbc_narrow_b_{pc});\n\
+                 \x20   const __m256i kbc_narrow_b_high_{pc} = _mm256_cmpgt_epi64(kbc_narrow_b_{pc}, _mm256_set1_epi64x(INT32_MAX));\n\
+                 \x20   const __m256i kbc_narrow_a_clamped_{pc} = _mm256_blendv_epi8(_mm256_blendv_epi8(kbc_narrow_a_{pc}, _mm256_set1_epi64x(INT32_MIN), kbc_narrow_a_low_{pc}), _mm256_set1_epi64x(INT32_MAX), kbc_narrow_a_high_{pc});\n\
+                 \x20   const __m256i kbc_narrow_b_clamped_{pc} = _mm256_blendv_epi8(_mm256_blendv_epi8(kbc_narrow_b_{pc}, _mm256_set1_epi64x(INT32_MIN), kbc_narrow_b_low_{pc}), _mm256_set1_epi64x(INT32_MAX), kbc_narrow_b_high_{pc});"
+            )
+            .unwrap();
+        } else if flags == 1 {
+            let sign = "_mm256_set1_epi64x((long long)UINT64_C(0x8000000000000000))";
+            writeln!(
+                output,
+                "    const __m256i kbc_narrow_sign_{pc} = {sign};\n\
+                 \x20   const __m256i kbc_narrow_limit_{pc} = _mm256_set1_epi64x(4294967295LL);\n\
+                 \x20   const __m256i kbc_narrow_over_a_{pc} = _mm256_cmpgt_epi64(_mm256_xor_si256(kbc_narrow_a_{pc}, kbc_narrow_sign_{pc}), _mm256_xor_si256(kbc_narrow_limit_{pc}, kbc_narrow_sign_{pc}));\n\
+                 \x20   const __m256i kbc_narrow_over_b_{pc} = _mm256_cmpgt_epi64(_mm256_xor_si256(kbc_narrow_b_{pc}, kbc_narrow_sign_{pc}), _mm256_xor_si256(kbc_narrow_limit_{pc}, kbc_narrow_sign_{pc}));\n\
+                 \x20   const __m256i kbc_narrow_a_clamped_{pc} = _mm256_blendv_epi8(kbc_narrow_a_{pc}, kbc_narrow_limit_{pc}, kbc_narrow_over_a_{pc});\n\
+                 \x20   const __m256i kbc_narrow_b_clamped_{pc} = _mm256_blendv_epi8(kbc_narrow_b_{pc}, kbc_narrow_limit_{pc}, kbc_narrow_over_b_{pc});"
+            )
+            .unwrap();
+        } else {
+            writeln!(
+                output,
+                "    const __m256i kbc_narrow_a_clamped_{pc} = kbc_narrow_a_{pc};\n\
+                 \x20   const __m256i kbc_narrow_b_clamped_{pc} = kbc_narrow_b_{pc};"
+            )
+            .unwrap();
+        }
+        writeln!(
+            output,
+            "    const __m256i kbc_narrow_a_words_{pc} = _mm256_permutevar8x32_epi32(kbc_narrow_a_clamped_{pc}, _mm256_setr_epi32(0, 2, 4, 6, 0, 2, 4, 6));\n\
+             \x20   const __m256i kbc_narrow_b_words_{pc} = _mm256_permutevar8x32_epi32(kbc_narrow_b_clamped_{pc}, _mm256_setr_epi32(0, 2, 4, 6, 0, 2, 4, 6));\n\
+             \x20   __m256i kbc_narrow_out_{pc} = _mm256_castsi128_si256(_mm256_castsi256_si128(kbc_narrow_a_words_{pc}));\n\
+             \x20   kbc_narrow_out_{pc} = _mm256_inserti128_si256(kbc_narrow_out_{pc}, _mm256_castsi256_si128(kbc_narrow_b_words_{pc}), 1);"
+        )
+        .unwrap();
+        emit_vector_store(output, rd, format!("kbc_narrow_out_{pc}"));
+    }
+}
+
+fn emit_vector_narrow_fp_scalar(
+    output: &mut String,
+    pc: usize,
+    rd: usize,
+    ra: usize,
+    rb: usize,
+    convert: &str,
+) {
+    writeln!(
+        output,
+        "    uint8_t kbc_narrow_a_{pc}[32], kbc_narrow_b_{pc}[32], kbc_narrow_out_{pc}[32] = {{0}};\n\
+         \x20   memcpy(kbc_narrow_a_{pc}, vr[{ra}], 32u);\n\
+         \x20   memcpy(kbc_narrow_b_{pc}, vr[{rb}], 32u);\n\
+         \x20   for (unsigned kbc_lane_{pc} = 0; kbc_lane_{pc} < 8u; ++kbc_lane_{pc}) {{\n\
+         \x20       const uint32_t kbc_bits_a_{pc} = (uint32_t)kbc_vread(kbc_narrow_a_{pc}, kbc_lane_{pc}, 4u);\n\
+         \x20       const uint32_t kbc_bits_b_{pc} = (uint32_t)kbc_vread(kbc_narrow_b_{pc}, kbc_lane_{pc}, 4u);\n\
+         \x20       const uint16_t kbc_narrow_a_value_{pc} = {convert}(kbc_bits_f32(kbc_bits_a_{pc}));\n\
+         \x20       const uint16_t kbc_narrow_b_value_{pc} = {convert}(kbc_bits_f32(kbc_bits_b_{pc}));\n\
+         \x20       kbc_vwrite(kbc_narrow_out_{pc}, kbc_lane_{pc}, 2u, kbc_narrow_a_value_{pc});\n\
+         \x20       kbc_vwrite(kbc_narrow_out_{pc}, 8u + kbc_lane_{pc}, 2u, kbc_narrow_b_value_{pc});\n\
+         \x20   }}\n\
+         \x20   memcpy(vr[{rd}], kbc_narrow_out_{pc}, 32u);"
+    )
+    .unwrap();
+}
+
+fn emit_vector_narrow_f16(output: &mut String, pc: usize, rd: usize, ra: usize, rb: usize) {
+    let mut scalar = String::new();
+    emit_vector_narrow_fp_scalar(&mut scalar, pc, rd, ra, rb, "kbc_f32_to_f16");
+    emit_commented_scalar(output, &scalar);
+    writeln!(
+        output,
+        "    const __m128i kbc_narrow_f16_a_{pc} = _mm256_cvtps_ph(\n\
+         \x20       _mm256_loadu_ps((const float *)(const void *)vr[{ra}]),\n\
+         \x20       _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);\n\
+         \x20   const __m128i kbc_narrow_f16_b_{pc} = _mm256_cvtps_ph(\n\
+         \x20       _mm256_loadu_ps((const float *)(const void *)vr[{rb}]),\n\
+         \x20       _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);\n\
+         \x20   __m256i kbc_narrow_f16_out_{pc} = _mm256_castsi128_si256(kbc_narrow_f16_a_{pc});\n\
+         \x20   kbc_narrow_f16_out_{pc} = _mm256_inserti128_si256(kbc_narrow_f16_out_{pc}, kbc_narrow_f16_b_{pc}, 1);"
+    )
+    .unwrap();
+    emit_vector_store(output, rd, format!("kbc_narrow_f16_out_{pc}"));
+}
+
+fn emit_vector_narrow_bf16(output: &mut String, pc: usize, rd: usize, ra: usize, rb: usize) {
+    let mut scalar = String::new();
+    emit_vector_narrow_fp_scalar(&mut scalar, pc, rd, ra, rb, "kbc_f32_to_bf16");
+    emit_commented_scalar(output, &scalar);
+    writeln!(
+        output,
+        "    const __m256i kbc_bf16_a_bits_{pc} = {};\n\
+         \x20   const __m256i kbc_bf16_b_bits_{pc} = {};",
+        emit_vector_load(ra),
+        emit_vector_load(rb)
+    )
+    .unwrap();
+    for side in ["a", "b"] {
+        writeln!(
+            output,
+            "    const __m256i kbc_bf16_{side}_abs_{pc} = _mm256_and_si256(kbc_bf16_{side}_bits_{pc}, _mm256_set1_epi32(0x7fffffff));\n\
+             \x20   const __m256i kbc_bf16_{side}_nan_{pc} = _mm256_cmpgt_epi32(kbc_bf16_{side}_abs_{pc}, _mm256_set1_epi32(0x7f800000));\n\
+             \x20   const __m256i kbc_bf16_{side}_bias_{pc} = _mm256_add_epi32(_mm256_set1_epi32(0x7fff), _mm256_and_si256(_mm256_srli_epi32(kbc_bf16_{side}_bits_{pc}, 16), _mm256_set1_epi32(1)));\n\
+             \x20   const __m256i kbc_bf16_{side}_rounded_{pc} = _mm256_srli_epi32(_mm256_add_epi32(kbc_bf16_{side}_bits_{pc}, kbc_bf16_{side}_bias_{pc}), 16);\n\
+             \x20   const __m256i kbc_bf16_{side}_nan_value_{pc} = _mm256_or_si256(_mm256_srli_epi32(kbc_bf16_{side}_bits_{pc}, 16), _mm256_set1_epi32(0x40));\n\
+             \x20   const __m256i kbc_bf16_{side}_value_{pc} = _mm256_blendv_epi8(kbc_bf16_{side}_rounded_{pc}, kbc_bf16_{side}_nan_value_{pc}, kbc_bf16_{side}_nan_{pc});\n\
+             \x20   const __m256i kbc_bf16_{side}_centered_{pc} = _mm256_sub_epi32(kbc_bf16_{side}_value_{pc}, _mm256_set1_epi32(32768));"
+        )
+        .unwrap();
+    }
+    writeln!(
+        output,
+        "    const __m256i kbc_bf16_packed_{pc} = _mm256_packs_epi32(kbc_bf16_a_centered_{pc}, kbc_bf16_b_centered_{pc});\n\
+         \x20   const __m256i kbc_bf16_ordered_{pc} = _mm256_permute4x64_epi64(kbc_bf16_packed_{pc}, _MM_SHUFFLE(3, 1, 2, 0));"
+    )
+    .unwrap();
+    emit_vector_store(
+        output,
+        rd,
+        format!("_mm256_xor_si256(kbc_bf16_ordered_{pc}, _mm256_set1_epi16(INT16_MIN))"),
+    );
+}
+
+fn emit_vector_widen_fp16_scalar(
+    output: &mut String,
+    pc: usize,
+    rd: usize,
+    ra: usize,
+    type4: u8,
+    flags: u8,
+) {
+    writeln!(
+        output,
+        "    uint8_t kbc_widen_source_{pc}[32]; memcpy(kbc_widen_source_{pc}, vr[{ra}], 32u);\n\
+             \x20   for (unsigned kbc_lane_{pc} = 0; kbc_lane_{pc} < 8u; ++kbc_lane_{pc}) {{\n\
+             \x20       const unsigned kbc_source_lane_{pc} = {}u * 8u + kbc_lane_{pc};\n\
+             \x20       const uint16_t kbc_half_{pc} = (uint16_t)kbc_vread(kbc_widen_source_{pc}, kbc_source_lane_{pc}, 2u);\n\
+             \x20       const float kbc_float_{pc} = {};\n\
+             \x20       uint32_t kbc_bits_{pc}; memcpy(&kbc_bits_{pc}, &kbc_float_{pc}, sizeof(kbc_bits_{pc}));\n\
+             \x20       kbc_vwrite(vr[{rd}], kbc_lane_{pc}, 4u, kbc_bits_{pc});\n\
+             \x20   }}",
+        flags,
+        if type4 == 0xA {
+            format!("kbc_f16_to_f32(kbc_half_{pc})")
+        } else {
+            format!("kbc_bf16_to_f32(kbc_half_{pc})")
+        }
+    )
+    .unwrap();
 }
 
 fn emit_vector_average_fallback(
@@ -3483,6 +4190,33 @@ fn emit_vector_gather(
     let scale = flags & 3;
     let masked = flags & 4 != 0;
     let unsigned_index = flags & 8 != 0;
+    emit_vector_gather_scalar(
+        output,
+        pc,
+        rd,
+        base_reg,
+        index_reg,
+        width,
+        lanes,
+        scale,
+        masked,
+        unsigned_index,
+    );
+    Ok(())
+}
+
+fn emit_vector_gather_scalar(
+    output: &mut String,
+    pc: usize,
+    rd: usize,
+    base_reg: usize,
+    index_reg: usize,
+    width: usize,
+    lanes: usize,
+    scale: u8,
+    masked: bool,
+    unsigned_index: bool,
+) {
     writeln!(
         output,
         "    uint8_t kbc_gather_indices_{pc}[32], kbc_gather_result_{pc}[32] = {{0}};\n\
@@ -3503,7 +4237,6 @@ fn emit_vector_gather(
         }
     )
     .unwrap();
-    Ok(())
 }
 
 fn emit_vector_dot4(

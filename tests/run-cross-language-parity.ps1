@@ -132,7 +132,7 @@ try {
             -ArgumentList @('aot', $sourceAsm, '-o', $aotC) `
             -Label "Generating $name AOT C"
 
-        $aotArgs = @('-std=c11', '-O2', '-mavx2', '-mfma')
+        $aotArgs = @('-std=c11', '-O2', '-mavx2', '-mfma', '-mf16c')
         if ($name -eq 'particle_simulation') {
             $aotArgs += '-ffp-contract=off'
         }
@@ -171,7 +171,7 @@ try {
     $null = Invoke-Checked -FilePath $kbcExe -ArgumentList @('asm', $capAsm, '-o', $capKbc) -Label 'Assembling TLS/EH regression'
     $null = Invoke-Checked -FilePath $kbcExe -ArgumentList @('aot', $capAsm, '-o', $capC) -Label 'Generating TLS/EH AOT C'
     $null = Invoke-Checked -FilePath $GccPath `
-        -ArgumentList @('-std=c11', '-O2', '-mavx2', '-mfma', $capC, '-lm', '-o', $capExe) `
+        -ArgumentList @('-std=c11', '-O2', '-mavx2', '-mfma', '-mf16c', $capC, '-lm', '-o', $capExe) `
         -Label 'Compiling TLS/EH AOT C'
     $capKbcResult = Get-KbcFingerprint (Invoke-Checked -FilePath $kbcExe `
         -ArgumentList @('run', $capKbc) -Label 'Running TLS/EH in the KBC interpreter')
