@@ -12,7 +12,7 @@ load/store instruction.
 The AOT backend implements this target with `kbc aot <input.kasm> --cpu sse2`.
 It preserves the 256-bit KBC vector representation with software lane helpers
 and uses SSE2 for XMM operations. Compile with the SSE2-only flags in
-[AOT_TARGETS.md](x86/AOT_TARGETS.md); optional SSE4.2 CRC32 and BMI2 fast paths
+[AOT_TARGETS.md](AOT_TARGETS.md); optional SSE4.2 CRC32 and BMI2 fast paths
 are separately CPUID-dispatched and have portable fallbacks.
 
 | KBC instruction | SSE2 mapping | Count | Cycles (est.) | Notes |

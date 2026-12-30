@@ -122,10 +122,11 @@ The executable is native Rust code. The AOT backend emits direct C control
 flow, scalar operations, vector lowerings for V128 and V256 aliases, and supported
 TLS/exception paths;
 unsupported instructions are reported during generation. See
-[SSE2.md](doc/SSE2.md), [SSE4.1.md](doc/SSE4.1.md), and [AVX2.md](doc/AVX2.md) for target-specific
+[SSE2.md](doc/x86/SSE2.md), [SSE4.1.md](doc/x86/SSE4.1.md), and [AVX2.md](doc/x86/AVX2.md) for target-specific
 lowering coverage.
 See [doc/x86/AOT_TARGETS.md](doc/x86/AOT_TARGETS.md) for target selection and
-compiler flags, and [ARM64.md](doc/ARM64.md) for the macOS ARM64 target.
+compiler flags, [ARM64.md](doc/arm64/ARM64.md) for the macOS ARM64 target, and
+[doc/arm64/AOT_TARGETS.md](doc/arm64/AOT_TARGETS.md) for ARM64 vector benchmarks.
 
 ## Building C examples with CLion MinGW (Windows)
 

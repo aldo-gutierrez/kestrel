@@ -6,7 +6,7 @@ The AOT backend implements this target with `kbc aot <input.kasm> --cpu sse4.1`.
 Its generated C keeps the KBC 256-bit vector representation while using XMM
 operations and software lane helpers; it does not require AVX or YMM state.
 Compile it with `-msse4.1 -mno-sse4.2 -mno-avx` and the additional optional
-feature exclusions listed in [AOT_TARGETS.md](x86/AOT_TARGETS.md).
+feature exclusions listed in [AOT_TARGETS.md](AOT_TARGETS.md).
 
 SSE4.2 and POPCNT are not guaranteed by SSE4.1. LZCNT/ABM, BMI1/BMI2, MOVBE, AES-NI, PCLMULQDQ, RDTSCP, and CX16 should be checked separately or avoided. Real-world SSE4.1 CPUs normally include SSE3, SSSE3, and CMPXCHG16B, but strict VM dispatch may verify CPUID flags individually.
 

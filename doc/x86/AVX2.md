@@ -89,7 +89,7 @@ math-library functions and must be linked accordingly (for GCC, add `-lm`).
 | `vstore.a` / `vstore.a.v128` | `vmovdqa [mem],ymm/xmm` | 1 | 3-8 | Requires 32-byte alignment for V256, 16-byte alignment for V128. |
 | `vload.const` / `vload.const.v128` | `vmovdqa/vmovdqu ymm/xmm,[rip+pool]` | 1 | 3-8 | V256 constants use 32-byte alignment; V128 constants use 16-byte alignment. |
 | `vload.masked` / `.v128` | `vpmaskmovd`/`q` or `vmaskmovps`/`pd` | 1-32 | 3-128 | AOT uses a checked scalar loop; it visits only the selected width's lanes and never reads inactive lanes. |
-| `vstore.masked` / `.v128` | `vpmaskmovd`/`q` or `vmaskmovps`/`pd` | 1-32 | 3-128 | AOT uses a checked scalar loop; inactive lanes are skipped. See `doc/x86/vstore-masked.md`. |
+| `vstore.masked` / `.v128` | `vpmaskmovd`/`q` or `vmaskmovps`/`pd` | 1-32 | 3-128 | AOT uses a checked scalar loop; inactive lanes are skipped. See `../instruction/vstore-masked.md`. |
 | `atomic.load` | Plain `mov` or `lock` form as ordered | 1-2 | 2-6 | Relaxed/acquire use plain aligned `mov`; seq-cst load may use plain load plus ordering barriers. |
 | `atomic.store` | Plain `mov`, `xchg`, or `mov+mfence` | 1-3 | 10-40 | Preserve C11 ordering: seq-cst store use `lock xchg` or an approved barrier sequence. |
 | `atomic.cas` | `lock cmpxchg r/m,w` | 1-2 | 2-20 | Width and failure ordering are encoded in flags; natural alignment is required. |
@@ -191,9 +191,9 @@ math-library functions and must be linked accordingly (for GCC, add `-lm`).
 The measured column reports the median scalar-to-vector speedup from 15
 alternating paired runs of the same generated workload on the local
 Zen-2-class host. Case-by-case medians, test details, and scalar-only outcomes
-are recorded in [`doc/x86`](x86/README.md).
+are recorded in [``](README.md).
 These measurements use different kernels and a different scalar baseline than
-the newer cross-target matrix in [AOT_TARGETS.md](x86/AOT_TARGETS.md), so the
+the newer cross-target matrix in [AOT_TARGETS.md](AOT_TARGETS.md), so the
 ratios should not be compared directly.
 
 | KBC instruction / case | Measured speedup |

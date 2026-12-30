@@ -105,7 +105,7 @@ policy leaves BMI2 PEXT/PDEP on the software fallback. GCC 15.2 with
 `-mavx2 -mfma -mf16c` also enabled POPCNT and lowered the scalar helper to the
 hardware instruction for the AVX2 result. These optional paths explain the
 special-instruction rows and are not guarantees of every CPU in each target
-tier. The earlier AVX2-only measurements in [AVX2.md](../AVX2.md) use different
+tier. The earlier AVX2-only measurements in [AVX2.md](AVX2.md) use different
 kernels and a different scalar baseline; their ratios are not directly
 comparable to this table.
 
@@ -153,5 +153,5 @@ native behavior in that tier's intrinsic output, AVX compatibility helpers in
 `src/aot_x86_avx.rs`, and SSE-family vector helpers in
 `src/aot_x86_sse41.rs` / `src/aot_x86_sse2.rs`.
 
-See [SSE4.1.md](../SSE4.1.md), [AVX.md](../AVX.md), and
-[AVX2.md](../AVX2.md) for target mappings and lowering coverage.
+See [SSE4.1.md](SSE4.1.md), [AVX.md](AVX.md), and
+[AVX2.md](AVX2.md) for target mappings and lowering coverage.

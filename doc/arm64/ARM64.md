@@ -20,3 +20,5 @@ arguments and one GPR-class return value is required, and imported functions,
 imported exception tags, and relocations are not supported. Generation reports
 unsupported instructions rather than falling back to the interpreter. Run
 `cargo run -p xtask -- parity` on macOS ARM64 for interpreter/native comparisons.
+See [arm64/AOT_TARGETS.md](AOT_TARGETS.md) for measured V128 and V256
+vector kernels.

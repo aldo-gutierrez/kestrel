@@ -1,7 +1,7 @@
 # x86 AOT optimization notes
 
 This directory records the scalar-to-AVX2 experiments that were not suitable
-for the summary comments in [`../AVX2.md`](../AVX2.md), including the measured
+for the summary comments in [`AVX2.md`](AVX2.md), including the measured
 before/after values and the reasons some candidates were not retained.
 
 The host reported `AMD64 Family 23 Model 96, AuthenticAMD`; it was treated as
@@ -74,18 +74,18 @@ signed zero, and half/bfloat rounding boundaries.
 
 ## Instruction notes
 
-- [`vdot4`](vdot4.md), [`vfma`](vfma.md), [`vmul`](vmul.md)
-- [`vmin`](vmin.md), [`vmax`](vmax.md), [`vabs`](vabs.md)
-- [`vavg`](vavg.md), [`vreduce`](vreduce.md), [`vshift`](vshift.md)
-- [`vunzip`](vunzip.md), [`vreverse`](vreverse.md)
-- [`vcvt.i2f`](vcvt-i2f.md), [`vcvt.f2i.sat`](vcvt-f2i-sat.md),
-  [`vcvt.widen`](vcvt-widen.md), [`vcvt.narrow`](vcvt-narrow.md)
+- [`vdot4`](../instruction/vdot4.md), [`vfma`](../instruction/vfma.md), [`vmul`](../instruction/vmul.md)
+- [`vmin`](../instruction/vmin.md), [`vmax`](../instruction/vmax.md), [`vabs`](../instruction/vabs.md)
+- [`vavg`](../instruction/vavg.md), [`vreduce`](../instruction/vreduce.md), [`vshift`](../instruction/vshift.md)
+- [`vunzip`](../instruction/vunzip.md), [`vreverse`](../instruction/vreverse.md)
+- [`vcvt.i2f`](../instruction/vcvt-i2f.md), [`vcvt.f2i.sat`](../instruction/vcvt-f2i-sat.md),
+  [`vcvt.widen`](../instruction/vcvt-widen.md), [`vcvt.narrow`](../instruction/vcvt-narrow.md)
 - Scalar paths retained after unsuccessful or inapplicable attempts:
-  [`vgather`](vgather.md), [`vload.masked`](vload-masked.md),
-  [`vstore.masked`](vstore-masked.md)
+  [`vgather`](../instruction/vgather.md), [`vload.masked`](../instruction/vload-masked.md),
+  [`vstore.masked`](../instruction/vstore-masked.md)
 
 Width-sensitive V128 AVX2 lowering notes are in
-[`vpermute`](vpermute.md), [`vreduce`](vreduce.md),
-[`vreverse`](vreverse.md), [`vgather`](vgather.md), [`vdot4`](vdot4.md),
-[`vcvt.widen`](vcvt-widen.md), [`vcvt.narrow`](vcvt-narrow.md), and the
+[`vpermute`](../instruction/vpermute.md), [`vreduce`](../instruction/vreduce.md),
+[`vreverse`](../instruction/vreverse.md), [`vgather`](../instruction/vgather.md), [`vdot4`](../instruction/vdot4.md),
+[`vcvt.widen`](../instruction/vcvt-widen.md), [`vcvt.narrow`](../instruction/vcvt-narrow.md), and the
 masked-memory notes above.
