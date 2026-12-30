@@ -13,10 +13,10 @@ pub fn generate_c(module: &Module) -> Result<String, KbcError> {
         .expect("entry function was verified");
     if !signature.argument_types.is_empty()
         || signature.return_types.len() != 1
-        || !matches!(signature.return_types[0], 0..=7 | 0x10)
+        || !matches!(signature.return_types[0], 0..=7 | 0x10 | 0x14)
     {
         return Err(KbcError(
-            "AOT currently requires a no-argument entry returning one integer".into(),
+            "AOT currently requires a no-argument entry returning one GPR-class value".into(),
         ));
     }
     if !module.imports.is_empty() {
@@ -172,6 +172,20 @@ static inline float kbc_bits_f32(uint32_t bits) {
     float value;
     memcpy(&value, &bits, sizeof(value));
     return value;
+}
+
+static inline float kbc_get_r_f32(uint64_t r[16], unsigned reg) {
+    return kbc_bits_f32((uint32_t)r[reg]);
+}
+
+static inline uint64_t kbc_f32_bits(float value) {
+    uint32_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    return (uint64_t)bits;
+}
+
+static inline void kbc_set_r_f32(uint64_t r[16], unsigned reg, float value) {
+    r[reg] = kbc_f32_bits(value);
 }
 
 static inline double kbc_bits_f64(uint64_t bits) {
@@ -352,6 +366,35 @@ static inline uint64_t kbc_popcnt64(uint64_t value) {
     return count;
 }
 
+static inline uint64_t kbc_clz32(uint32_t value) {
+    if (value == 0) return 32;
+    uint64_t count = 0;
+    while ((value & (UINT32_C(1) << 31)) == 0) {
+        value <<= 1;
+        ++count;
+    }
+    return count;
+}
+
+static inline uint64_t kbc_ctz32(uint32_t value) {
+    if (value == 0) return 32;
+    uint64_t count = 0;
+    while ((value & 1u) == 0) {
+        value >>= 1;
+        ++count;
+    }
+    return count;
+}
+
+static inline uint64_t kbc_popcnt32(uint32_t value) {
+    uint64_t count = 0;
+    while (value != 0) {
+        value &= value - 1;
+        ++count;
+    }
+    return count;
+}
+
 static inline uint64_t kbc_bswap(uint64_t value, unsigned width) {
     uint64_t result = 0;
     for (unsigned i = 0; i < width; ++i) {
@@ -494,6 +537,7 @@ static inline void kbc_exception_release(kbc_exception *exception) {
     writeln!(
         output,
         "int main(void) {{\n\
+             \x20   kbc_runtime_init();\n\
              \x20   uint64_t r[16] = {{0}};\n\
              \x20   uint8_t vr[16][32] = {{0}};\n\
              \x20   kbc_exception *pending = NULL;\n\
@@ -661,7 +705,7 @@ fn emit_exception_dispatch(
                 let gpr_count = signature
                     .argument_types
                     .iter()
-                    .filter(|ty| matches!(**ty, 0..=7 | 0x10))
+                    .filter(|ty| matches!(**ty, 0..=7 | 0x10 | 0x14))
                     .count();
                 let vector_count = signature
                     .argument_types
@@ -845,9 +889,12 @@ fn emit_instruction(
         }
         0x0B => {
             let condition = word as u8 & 0xF;
-            let expression = compare_expression(condition, ra, rb).ok_or_else(|| {
-                unsupported(function_index, pc, opcode, "invalid integer comparison")
-            })?;
+            let expression = (if (word >> 8) & 0xF == 4 {
+                compare_expression_i32(condition, ra, rb)
+            } else {
+                compare_expression(condition, ra, rb)
+            })
+            .ok_or_else(|| unsupported(function_index, pc, opcode, "invalid integer comparison"))?;
             writeln!(output, "    r[{rd}] = (uint64_t)({expression});").unwrap();
         }
         0x0C => {
@@ -900,6 +947,13 @@ fn emit_instruction(
                     function.frame_bytes
                 )
                 .unwrap();
+            } else if word & 0xF == 4 {
+                let bits = immediate as u32;
+                writeln!(
+                    output,
+                    "    r[{rd}] = (uint32_t)r[{ra}] + UINT32_C(0x{bits:08X});"
+                )
+                .unwrap();
             } else {
                 writeln!(
                     output,
@@ -910,22 +964,52 @@ fn emit_instruction(
             }
         }
         0x12..=0x16 => {
-            let expression = match opcode {
-                0x12 => format!("r[{ra}] + r[{rb}]"),
-                0x13 => format!("r[{ra}] - r[{rb}]"),
-                0x14 => format!("r[{ra}] * r[{rb}]"),
-                0x15 => format!(
-                    "(uint64_t)(((__int128)(int64_t)r[{ra}] * (__int128)(int64_t)r[{rb}]) >> 64)"
-                ),
-                0x16 => format!(
-                    "(uint64_t)(((unsigned __int128)r[{ra}] * (unsigned __int128)r[{rb}]) >> 64)"
-                ),
-                _ => unreachable!(),
+            let i32_mode = (word >> 8) & 0xF == 4;
+            let expression = if i32_mode {
+                match opcode {
+                    0x12 => format!("(uint32_t)((uint32_t)r[{ra}] + (uint32_t)r[{rb}])"),
+                    0x13 => format!("(uint32_t)((uint32_t)r[{ra}] - (uint32_t)r[{rb}])"),
+                    0x14 => format!("(uint32_t)((uint32_t)r[{ra}] * (uint32_t)r[{rb}])"),
+                    0x15 => format!(
+                        "(uint32_t)(((int64_t)(int32_t)(uint32_t)r[{ra}] * (int64_t)(int32_t)(uint32_t)r[{rb}]) >> 32)"
+                    ),
+                    0x16 => format!(
+                        "(uint32_t)(((uint64_t)(uint32_t)r[{ra}] * (uint64_t)(uint32_t)r[{rb}]) >> 32)"
+                    ),
+                    _ => unreachable!(),
+                }
+            } else {
+                match opcode {
+                    0x12 => format!("r[{ra}] + r[{rb}]"),
+                    0x13 => format!("r[{ra}] - r[{rb}]"),
+                    0x14 => format!("r[{ra}] * r[{rb}]"),
+                    0x15 => format!(
+                        "(uint64_t)(((__int128)(int64_t)r[{ra}] * (__int128)(int64_t)r[{rb}]) >> 64)"
+                    ),
+                    0x16 => format!(
+                        "(uint64_t)(((unsigned __int128)r[{ra}] * (unsigned __int128)r[{rb}]) >> 64)"
+                    ),
+                    _ => unreachable!(),
+                }
             };
             writeln!(output, "    r[{rd}] = {expression};").unwrap();
         }
         0x17..=0x1A => {
-            if opcode == 0x18 || opcode == 0x1A {
+            let i32_mode = (word >> 8) & 0xF == 4;
+            if i32_mode {
+                writeln!(
+                    output,
+                    "    if ((uint32_t)r[{rb}] == 0) kbc_fail(\"integer division by zero\");"
+                )
+                .unwrap();
+                if opcode == 0x17 {
+                    writeln!(
+                        output,
+                        "    if ((int32_t)(uint32_t)r[{ra}] == INT32_MIN && (int32_t)(uint32_t)r[{rb}] == -1) kbc_fail(\"signed integer division overflow\");"
+                    )
+                    .unwrap();
+                }
+            } else if opcode == 0x18 || opcode == 0x1A {
                 writeln!(
                     output,
                     "    if (r[{rb}] == 0) kbc_fail(\"integer division by zero\");"
@@ -938,16 +1022,43 @@ fn emit_instruction(
                 )
                 .unwrap();
             }
-            let expression = match opcode {
-                0x17 => format!("(uint64_t)((int64_t)r[{ra}] / (int64_t)r[{rb}])"),
-                0x18 => format!("r[{ra}] / r[{rb}]"),
-                0x19 => format!("(uint64_t)((int64_t)r[{ra}] % (int64_t)r[{rb}])"),
-                0x1A => format!("r[{ra}] % r[{rb}]"),
-                _ => unreachable!(),
+            let expression = if i32_mode {
+                match opcode {
+                    0x17 => format!(
+                        "(uint32_t)((int32_t)(uint32_t)r[{ra}] / (int32_t)(uint32_t)r[{rb}])"
+                    ),
+                    0x18 => format!("(uint32_t)r[{ra}] / (uint32_t)r[{rb}]"),
+                    0x19 => format!(
+                        "((int32_t)(uint32_t)r[{ra}] == INT32_MIN && (int32_t)(uint32_t)r[{rb}] == -1) ? 0u : (uint32_t)((int32_t)(uint32_t)r[{ra}] % (int32_t)(uint32_t)r[{rb}])"
+                    ),
+                    0x1A => format!("(uint32_t)r[{ra}] % (uint32_t)r[{rb}]"),
+                    _ => unreachable!(),
+                }
+            } else {
+                match opcode {
+                    0x17 => format!("(uint64_t)((int64_t)r[{ra}] / (int64_t)r[{rb}])"),
+                    0x18 => format!("r[{ra}] / r[{rb}]"),
+                    0x19 => format!("(uint64_t)((int64_t)r[{ra}] % (int64_t)r[{rb}])"),
+                    0x1A => format!("r[{ra}] % r[{rb}]"),
+                    _ => unreachable!(),
+                }
             };
             writeln!(output, "    r[{rd}] = {expression};").unwrap();
         }
         0x1B..=0x1D => {
+            if (word >> 8) & 0xF == 4 {
+                let operator = match opcode {
+                    0x1B => "&",
+                    0x1C => "|",
+                    _ => "^",
+                };
+                writeln!(
+                    output,
+                    "    r[{rd}] = (uint32_t)r[{ra}] {operator} (uint32_t)r[{rb}];"
+                )
+                .unwrap();
+                return Ok(());
+            }
             let operator = match opcode {
                 0x1B => "&",
                 0x1C => "|",
@@ -955,25 +1066,60 @@ fn emit_instruction(
             };
             writeln!(output, "    r[{rd}] = r[{ra}] {operator} r[{rb}];").unwrap();
         }
+        0x1E if (word >> 8) & 0xF == 4 => {
+            writeln!(output, "    r[{rd}] = (uint32_t)~(uint32_t)r[{ra}];").unwrap()
+        }
         0x1E => writeln!(output, "    r[{rd}] = ~r[{ra}];").unwrap(),
         0x1F..=0x21 => {
-            let count = format!("(r[{rb}] & 63u)");
-            let expression = match opcode {
-                0x1F => format!("r[{ra}] << {count}"),
-                0x20 => format!("r[{ra}] >> {count}"),
-                0x21 => format!("(uint64_t)((int64_t)r[{ra}] >> {count})"),
-                _ => unreachable!(),
+            let i32_mode = (word >> 8) & 0xF == 4;
+            let count = if i32_mode {
+                format!("((uint32_t)r[{rb}] & 31u)")
+            } else {
+                format!("(r[{rb}] & 63u)")
+            };
+            let expression = if i32_mode {
+                match opcode {
+                    0x1F => format!("(uint32_t)((uint32_t)r[{ra}] << {count})"),
+                    0x20 => format!("(uint32_t)r[{ra}] >> {count}"),
+                    0x21 => format!("(uint32_t)((int32_t)(uint32_t)r[{ra}] >> {count})"),
+                    _ => unreachable!(),
+                }
+            } else {
+                match opcode {
+                    0x1F => format!("r[{ra}] << {count}"),
+                    0x20 => format!("r[{ra}] >> {count}"),
+                    0x21 => format!("(uint64_t)((int64_t)r[{ra}] >> {count})"),
+                    _ => unreachable!(),
+                }
             };
             writeln!(output, "    r[{rd}] = {expression};").unwrap();
         }
         0x22 => {
-            let shift = ((word >> 4) & 0xFFF) & 63;
-            writeln!(output, "    r[{rd}] = r[{ra}] << {shift};").unwrap();
+            if word & 0xF == 4 {
+                let shift = ((word >> 4) & 0xFFF) & 31;
+                writeln!(
+                    output,
+                    "    r[{rd}] = (uint32_t)((uint32_t)r[{ra}] << {shift});"
+                )
+                .unwrap();
+            } else {
+                let shift = ((word >> 4) & 0xFFF) & 63;
+                writeln!(output, "    r[{rd}] = r[{ra}] << {shift};").unwrap();
+            }
         }
         0x23 => {
-            let shift = ((word >> 4) & 0xFFF) & 63;
+            let i32_mode = matches!(word & 0xF, 4 | 5);
+            let shift = ((word >> 4) & 0xFFF) & if i32_mode { 31 } else { 63 };
             if word & 0xF == 0 {
                 writeln!(output, "    r[{rd}] = r[{ra}] >> {shift};").unwrap();
+            } else if word & 0xF == 4 {
+                writeln!(output, "    r[{rd}] = (uint32_t)r[{ra}] >> {shift};").unwrap();
+            } else if word & 0xF == 5 {
+                writeln!(
+                    output,
+                    "    r[{rd}] = (uint32_t)((int32_t)(uint32_t)r[{ra}] >> {shift});"
+                )
+                .unwrap();
             } else {
                 writeln!(
                     output,
@@ -983,11 +1129,15 @@ fn emit_instruction(
             }
         }
         0x24 => {
+            let i32_mode = matches!(word & 0xF, 4 | 5 | 6);
             let immediate = sign_extend((word >> 4) & 0xFFF, 12) as u64;
             let operator = match word & 0xF {
                 0 => "&",
                 1 => "|",
                 2 => "^",
+                4 => "&",
+                5 => "|",
+                6 => "^",
                 _ => {
                     return Err(unsupported(
                         function_index,
@@ -997,17 +1147,29 @@ fn emit_instruction(
                     ));
                 }
             };
-            writeln!(
-                output,
-                "    r[{rd}] = r[{ra}] {operator} UINT64_C(0x{immediate:016X});"
-            )
-            .unwrap();
+            if i32_mode {
+                writeln!(
+                    output,
+                    "    r[{rd}] = (uint32_t)r[{ra}] {operator} (uint32_t)UINT64_C(0x{immediate:016X});"
+                )
+                .unwrap();
+            } else {
+                writeln!(
+                    output,
+                    "    r[{rd}] = r[{ra}] {operator} UINT64_C(0x{immediate:016X});"
+                )
+                .unwrap();
+            }
         }
         0x25 => {
-            let operation = match word & 0xFF {
-                0 => "kbc_clz64",
-                1 => "kbc_ctz64",
-                2 => "kbc_popcnt64",
+            let i32_mode = (word >> 8) & 0xF == 4;
+            let operation = match (word & 0xFF, i32_mode) {
+                (0, false) => "kbc_clz64",
+                (1, false) => "kbc_ctz64",
+                (2, false) => "kbc_popcnt64",
+                (0, true) => "kbc_clz32",
+                (1, true) => "kbc_ctz32",
+                (2, true) => "kbc_popcnt32",
                 _ => {
                     return Err(unsupported(
                         function_index,
@@ -1017,7 +1179,11 @@ fn emit_instruction(
                     ));
                 }
             };
-            writeln!(output, "    r[{rd}] = {operation}(r[{ra}]);").unwrap();
+            if i32_mode {
+                writeln!(output, "    r[{rd}] = {operation}((uint32_t)r[{ra}]);").unwrap();
+            } else {
+                writeln!(output, "    r[{rd}] = {operation}(r[{ra}]);").unwrap();
+            }
         }
         0x26 => {
             let type4 = ((word >> 8) & 0xF) as u8;
@@ -1166,7 +1332,14 @@ fn emit_instruction(
                 0x3A => "*",
                 _ => "/",
             };
-            match type4 {
+            if type4 == 12 {
+                writeln!(
+                    output,
+                    "    kbc_set_r_f32(r, {rd}, kbc_get_r_f32(r, {ra}) {operator} kbc_get_r_f32(r, {rb}));"
+                )
+                .unwrap();
+            } else {
+                match type4 {
                 8 => writeln!(
                     output,
                     "    kbc_set_f32(vr, {rd}, kbc_get_f32(vr, {ra}) {operator} kbc_get_f32(vr, {rb}));"
@@ -1185,21 +1358,24 @@ fn emit_instruction(
                         "invalid floating-point type",
                     ));
                 }
+                }
             }
         }
         0x3C => {
             let type4 = ((word >> 4) & 0xF) as u8;
             let rc = ((word >> 8) & 0xF) as usize;
-            let (get, set, fma) = match type4 {
-                8 => ("kbc_get_f32", "kbc_set_f32", "fmaf"),
-                9 => ("kbc_get_f64", "kbc_set_f64", "fma"),
+            let (get, set, fma, gpr) = match type4 {
+                8 => ("kbc_get_f32", "kbc_set_f32", "fmaf", false),
+                9 => ("kbc_get_f64", "kbc_set_f64", "fma", false),
+                12 => ("kbc_get_r_f32", "kbc_set_r_f32", "fmaf", true),
                 _ => {
                     return Err(unsupported(function_index, pc, opcode, "invalid FMA type"));
                 }
             };
-            let mut a = format!("{get}(vr, {ra})");
-            let b = format!("{get}(vr, {rb})");
-            let mut c = format!("{get}(vr, {rc})");
+            let args = if gpr { "r" } else { "vr" };
+            let mut a = format!("{get}({args}, {ra})");
+            let b = format!("{get}({args}, {rb})");
+            let mut c = format!("{get}({args}, {rc})");
             match word & 0x3 {
                 0 => {}
                 1 => c = format!("-{c}"),
@@ -1210,12 +1386,20 @@ fn emit_instruction(
                 }
                 _ => unreachable!(),
             }
-            writeln!(output, "    {set}(vr, {rd}, {fma}({a}, {b}, {c}));").unwrap();
+            writeln!(output, "    {set}({args}, {rd}, {fma}({a}, {b}, {c}));").unwrap();
         }
         0x3D | 0x3E => {
             let type4 = ((word >> 8) & 0xF) as u8;
             let negate = opcode == 0x3E && word & 1 != 0;
             match type4 {
+                12 => {
+                    let expression = match (opcode, negate) {
+                        (0x3D, _) => format!("sqrtf(kbc_get_r_f32(r, {ra}))"),
+                        (0x3E, true) => format!("-kbc_get_r_f32(r, {ra})"),
+                        _ => format!("fabsf(kbc_get_r_f32(r, {ra}))"),
+                    };
+                    writeln!(output, "    kbc_set_r_f32(r, {rd}, {expression});").unwrap();
+                }
                 8 => {
                     let expression = match (opcode, negate) {
                         (0x3D, _) => format!("sqrtf(kbc_get_f32(vr, {ra}))"),
@@ -1244,6 +1428,19 @@ fn emit_instruction(
         }
         0x3F..=0x41 => {
             let type4 = ((word >> 8) & 0xF) as u8;
+            if type4 == 12 {
+                let operation = match opcode {
+                    0x3F => "copysignf",
+                    0x40 => "kbc_min_f32",
+                    _ => "kbc_max_f32",
+                };
+                writeln!(
+                    output,
+                    "    kbc_set_r_f32(r, {rd}, {operation}(kbc_get_r_f32(r, {ra}), kbc_get_r_f32(r, {rb})));"
+                )
+                .unwrap();
+                return Ok(());
+            }
             let (get, set, operation) = match (type4, opcode) {
                 (8, 0x3F) => ("kbc_get_f32", "kbc_set_f32", "copysignf"),
                 (9, 0x3F) => ("kbc_get_f64", "kbc_set_f64", "copysign"),
@@ -1269,6 +1466,20 @@ fn emit_instruction(
         0x42 => {
             let type4 = ((word >> 8) & 0xF) as u8;
             let mode = word & 0x3;
+            if type4 == 12 {
+                let round = match mode {
+                    0 => "floorf",
+                    1 => "ceilf",
+                    2 => "truncf",
+                    _ => "nearbyintf",
+                };
+                writeln!(
+                    output,
+                    "    kbc_set_r_f32(r, {rd}, {round}(kbc_get_r_f32(r, {ra})));"
+                )
+                .unwrap();
+                return Ok(());
+            }
             let (get, set, round) = match (type4, mode) {
                 (8, 0) => ("kbc_get_f32", "kbc_set_f32", "floorf"),
                 (8, 1) => ("kbc_get_f32", "kbc_set_f32", "ceilf"),
@@ -1292,6 +1503,30 @@ fn emit_instruction(
         0x43 => {
             let condition = word as u8 & 0xF;
             let type4 = ((word >> 8) & 0xF) as u8;
+            if type4 == 12 {
+                let operator = match condition {
+                    0 => "==",
+                    1 => "!=",
+                    2 => "<",
+                    3 => ">=",
+                    4 => "<=",
+                    5 => ">",
+                    _ => {
+                        return Err(unsupported(
+                            function_index,
+                            pc,
+                            opcode,
+                            "invalid floating-point comparison",
+                        ));
+                    }
+                };
+                writeln!(
+                    output,
+                    "    r[{rd}] = (uint64_t)(kbc_get_r_f32(r, {ra}) {operator} kbc_get_r_f32(r, {rb}));"
+                )
+                .unwrap();
+                return Ok(());
+            }
             let operator = match (type4, condition) {
                 (8 | 9, 0) => "==",
                 (8 | 9, 1) => "!=",
@@ -1322,6 +1557,14 @@ fn emit_instruction(
         0x44 => {
             let rc = ((word >> 8) & 0xF) as usize;
             let type4 = ((word >> 4) & 0xF) as u8;
+            if type4 == 12 {
+                writeln!(
+                    output,
+                    "    r[{rd}] = (uint32_t)r[r[{rc}] != 0 ? {ra} : {rb}];"
+                )
+                .unwrap();
+                return Ok(());
+            }
             let width = match type4 {
                 8 => 4,
                 9 => 8,
@@ -1356,6 +1599,7 @@ fn emit_instruction(
             match type4 {
                 8 => writeln!(output, "    kbc_set_f32(vr, {rd}, (float)({source}));").unwrap(),
                 9 => writeln!(output, "    kbc_set_f64(vr, {rd}, (double)({source}));").unwrap(),
+                12 => writeln!(output, "    kbc_set_r_f32(r, {rd}, (float)({source}));").unwrap(),
                 _ => {
                     return Err(unsupported(
                         function_index,
@@ -1372,6 +1616,7 @@ fn emit_instruction(
             let source = match type4 {
                 8 => format!("(double)kbc_get_f32(vr, {ra})"),
                 9 => format!("kbc_get_f64(vr, {ra})"),
+                12 => format!("(double)kbc_get_r_f32(r, {ra})"),
                 _ => {
                     return Err(unsupported(
                         function_index,
@@ -1388,21 +1633,39 @@ fn emit_instruction(
                 _ => 8,
             };
             let is_signed = flags & 1 == 0;
-            writeln!(
-                output,
-                "    r[{rd}] = kbc_f2i_sat({source}, {width}u, {is_signed});"
-            )
-            .unwrap();
+            if type4 == 12 && width == 32 {
+                writeln!(
+                    output,
+                    "    r[{rd}] = (uint32_t)kbc_f2i_sat({source}, {width}u, {is_signed});"
+                )
+                .unwrap();
+            } else {
+                writeln!(
+                    output,
+                    "    r[{rd}] = kbc_f2i_sat({source}, {width}u, {is_signed});"
+                )
+                .unwrap();
+            }
         }
         0x47 => {
             let type4 = ((word >> 8) & 0xF) as u8;
-            match type4 {
-                8 => writeln!(
+            match (type4, word as u8) {
+                (12, 0) => writeln!(
+                    output,
+                    "    kbc_set_r_f32(r, {rd}, (float)kbc_get_f64(vr, {ra}));"
+                )
+                .unwrap(),
+                (9, 1) => writeln!(
+                    output,
+                    "    kbc_set_f64(vr, {rd}, (double)kbc_get_r_f32(r, {ra}));"
+                )
+                .unwrap(),
+                (8, 0) => writeln!(
                     output,
                     "    kbc_set_f32(vr, {rd}, (float)kbc_get_f64(vr, {ra}));"
                 )
                 .unwrap(),
-                9 => writeln!(
+                (9, 0) => writeln!(
                     output,
                     "    kbc_set_f64(vr, {rd}, (double)kbc_get_f32(vr, {ra}));"
                 )
@@ -1434,19 +1697,38 @@ fn emit_instruction(
             writeln!(output, "    r[{rd}] = kbc_bswap(r[{ra}], {width}u);").unwrap();
         }
         0x4A | 0x4B => {
-            writeln!(
-                output,
-                "    uint64_t kbc_shift_{pc} = r[{rb}] & 63u;\n\
-                     \x20   r[{rd}] = kbc_shift_{pc} == 0 ? r[{ra}] : {};",
-                if opcode == 0x4A {
-                    format!("(r[{ra}] << kbc_shift_{pc}) | (r[{ra}] >> (64u - kbc_shift_{pc}))")
+            if (word >> 8) & 0xF == 4 {
+                let rotate = if opcode == 0x4A {
+                    format!(
+                        "((kbc_i32_value_{pc} << kbc_i32_shift_{pc}) | (kbc_i32_value_{pc} >> ((32u - kbc_i32_shift_{pc}) & 31u)))"
+                    )
                 } else {
-                    format!("(r[{ra}] >> kbc_shift_{pc}) | (r[{ra}] << (64u - kbc_shift_{pc}))")
-                }
-            )
-            .unwrap();
+                    format!(
+                        "((kbc_i32_value_{pc} >> kbc_i32_shift_{pc}) | (kbc_i32_value_{pc} << ((32u - kbc_i32_shift_{pc}) & 31u)))"
+                    )
+                };
+                writeln!(
+                    output,
+                    "    const uint32_t kbc_i32_value_{pc} = (uint32_t)r[{ra}];\n\
+                     \x20   const uint32_t kbc_i32_shift_{pc} = (uint32_t)r[{rb}] & 31u;\n\
+                     \x20   r[{rd}] = (uint32_t)(kbc_i32_shift_{pc} == 0 ? kbc_i32_value_{pc} : {rotate});"
+                )
+                .unwrap();
+            } else {
+                writeln!(
+                    output,
+                    "    uint64_t kbc_shift_{pc} = r[{rb}] & 63u;\n\
+                         \x20   r[{rd}] = kbc_shift_{pc} == 0 ? r[{ra}] : {};",
+                    if opcode == 0x4A {
+                        format!("(r[{ra}] << kbc_shift_{pc}) | (r[{ra}] >> (64u - kbc_shift_{pc}))")
+                    } else {
+                        format!("(r[{ra}] >> kbc_shift_{pc}) | (r[{ra}] << (64u - kbc_shift_{pc}))")
+                    }
+                )
+                .unwrap();
+            }
         }
-        0x4C..=0x6E => crate::aot_x86::emit_vector_instruction(output, function_index, pc, word)?,
+        0x4C..=0x6F => crate::aot_x86::emit_vector_instruction(output, function_index, pc, word)?,
         0x70 | 0x71 => {
             let scale = word & 0x3;
             let type4 = ((word >> 8) & 0xF) as u8;
@@ -1549,6 +1831,33 @@ fn emit_instruction(
             .unwrap();
         }
         0x7A => crate::aot_x86::emit_pause(output),
+        0x7B | 0x7C => writeln!(
+            output,
+            "    r[{rd}] = {}(r[{ra}], r[{rb}]);",
+            if opcode == 0x7B {
+                "kbc_pext"
+            } else {
+                "kbc_pdep"
+            }
+        )
+        .unwrap(),
+        0x7D => {
+            let type4 = ((word >> 8) & 0xF) as u8;
+            if type4 > 7 {
+                return Err(unsupported(
+                    function_index,
+                    pc,
+                    opcode,
+                    "invalid crc32c width",
+                ));
+            }
+            let width = 1u32 << (type4 >> 1);
+            writeln!(
+                output,
+                "    r[{rd}] = (uint64_t)kbc_crc32c((uint32_t)r[{ra}], r[{rb}], {width}u);"
+            )
+            .unwrap();
+        }
         _ => {
             return Err(unsupported(
                 function_index,
@@ -1622,6 +1931,29 @@ fn compare_expression(condition: u8, ra: usize, rb: usize) -> Option<String> {
         Some(format!("(int64_t)r[{ra}] {operator} (int64_t)r[{rb}]"))
     } else {
         Some(format!("r[{ra}] {operator} r[{rb}]"))
+    }
+}
+
+fn compare_expression_i32(condition: u8, ra: usize, rb: usize) -> Option<String> {
+    let (operator, signed) = match condition {
+        0 => ("==", false),
+        1 => ("!=", false),
+        2 => ("<", true),
+        3 => (">=", true),
+        4 => ("<=", true),
+        5 => (">", true),
+        6 => ("<", false),
+        7 => (">=", false),
+        8 => ("<=", false),
+        9 => (">", false),
+        _ => return None,
+    };
+    if signed {
+        Some(format!(
+            "(int32_t)(uint32_t)r[{ra}] {operator} (int32_t)(uint32_t)r[{rb}]"
+        ))
+    } else {
+        Some(format!("(uint32_t)r[{ra}] {operator} (uint32_t)r[{rb}]"))
     }
 }
 

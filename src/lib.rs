@@ -28,8 +28,18 @@ pub const CAP_TLS: u64 = 1 << 7;
 pub const CAP_EH: u64 = 1 << 8;
 pub const CAP_VGATHER: u64 = 1 << 9;
 pub const CAP_AI_ML: u64 = 1 << 10;
-pub const SUPPORTED_CAPABILITIES: u64 =
-    CAP_ATOMICS | CAP_FMA_STRICT | CAP_AI_TYPES | CAP_TLS | CAP_EH | CAP_VGATHER | CAP_AI_ML;
+pub const CAP_GPR_TYPES: u64 = 1 << 11;
+pub const SUPPORTED_CAPABILITIES: u64 = CAP_ATOMICS
+    | CAP_FMA_STRICT
+    | CAP_AI_TYPES
+    | CAP_TLS
+    | CAP_EH
+    | CAP_VGATHER
+    | CAP_AI_ML
+    | CAP_GPR_TYPES;
+
+const I32_SELECTOR: u8 = 4;
+const GPR_F32_SELECTOR: u8 = 12;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KbcError(pub String);
@@ -960,7 +970,7 @@ impl Module {
         }
         let returns_r0 = match entry_signature.return_types.as_slice() {
             [] => false,
-            [ty] if matches!(*ty, 0..=7 | 0x10) => true,
+            [ty] if matches!(*ty, 0..=7 | 0x10 | 0x14) => true,
             _ => {
                 return Err(error(
                     "entry function return signature requires run_with_registers",
@@ -1058,7 +1068,7 @@ impl Module {
                     let rb = ((word >> 16) & 0xF) as usize;
                     let condition = (word & 0x7) as u8;
                     let type4 = if word & 0x8 == 0 { 8 } else { 9 };
-                    if compare_fp(&vr, ra, rb, type4, condition)? {
+                    if compare_fp(&vr, &regs, ra, rb, type4, condition)? {
                         pc = branch_target(pc, sign_extend((word >> 4) & 0xFFF, 12))?;
                     } else {
                         pc = next_pc;
@@ -1195,7 +1205,13 @@ impl Module {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
-                    regs[rd] = u64::from(compare_int(regs[ra], regs[rb], (word & 0xF) as u8)?);
+                    let condition = (word & 0xF) as u8;
+                    let matched = if ((word >> 8) & 0xF) as u8 == I32_SELECTOR {
+                        compare_int_i32(regs[ra], regs[rb], condition)?
+                    } else {
+                        compare_int(regs[ra], regs[rb], condition)?
+                    };
+                    regs[rd] = u64::from(matched);
                     pc = next_pc;
                 }
                 0x0C => {
@@ -1346,6 +1362,8 @@ impl Module {
                         }
                         max_frame_depth = max_frame_depth.max(depth);
                         regs[15] = new_sp;
+                    } else if (word & 0xF) as u8 == I32_SELECTOR {
+                        regs[rd] = u64::from((regs[ra] as u32).wrapping_add(imm as u32));
                     } else {
                         regs[rd] = regs[ra].wrapping_add(imm);
                     }
@@ -1355,15 +1373,29 @@ impl Module {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
-                    regs[rd] = match opcode {
-                        0x12 => regs[ra].wrapping_add(regs[rb]),
-                        0x13 => regs[ra].wrapping_sub(regs[rb]),
-                        0x14 => regs[ra].wrapping_mul(regs[rb]),
-                        0x15 => {
-                            (((regs[ra] as i64 as i128) * (regs[rb] as i64 as i128)) >> 64) as u64
+                    let a = regs[ra] as u32;
+                    let b = regs[rb] as u32;
+                    regs[rd] = if ((word >> 8) & 0xF) as u8 == I32_SELECTOR {
+                        match opcode {
+                            0x12 => u64::from(a.wrapping_add(b)),
+                            0x13 => u64::from(a.wrapping_sub(b)),
+                            0x14 => u64::from(a.wrapping_mul(b)),
+                            0x15 => (((a as i32 as i64) * (b as i32 as i64)) >> 32) as u32 as u64,
+                            0x16 => ((u64::from(a) * u64::from(b)) >> 32) as u64,
+                            _ => unreachable!(),
                         }
-                        0x16 => ((regs[ra] as u128 * regs[rb] as u128) >> 64) as u64,
-                        _ => unreachable!(),
+                    } else {
+                        match opcode {
+                            0x12 => regs[ra].wrapping_add(regs[rb]),
+                            0x13 => regs[ra].wrapping_sub(regs[rb]),
+                            0x14 => regs[ra].wrapping_mul(regs[rb]),
+                            0x15 => {
+                                (((regs[ra] as i64 as i128) * (regs[rb] as i64 as i128)) >> 64)
+                                    as u64
+                            }
+                            0x16 => ((regs[ra] as u128 * regs[rb] as u128) >> 64) as u64,
+                            _ => unreachable!(),
+                        }
                     };
                     pc = next_pc;
                 }
@@ -1371,21 +1403,38 @@ impl Module {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
-                    if regs[rb] == 0 {
+                    let i32_mode = ((word >> 8) & 0xF) as u8 == I32_SELECTOR;
+                    let a32 = regs[ra] as u32;
+                    let b32 = regs[rb] as u32;
+                    if if i32_mode { b32 == 0 } else { regs[rb] == 0 } {
                         return Err(error("integer division by zero"));
                     }
-                    regs[rd] = match opcode {
-                        0x17 => (regs[ra] as i64)
-                            .checked_div(regs[rb] as i64)
-                            .ok_or_else(|| error("signed integer division overflow"))?
-                            as u64,
-                        0x18 => regs[ra] / regs[rb],
-                        0x19 => (regs[ra] as i64)
-                            .checked_rem(regs[rb] as i64)
-                            .ok_or_else(|| error("signed integer remainder overflow"))?
-                            as u64,
-                        0x1A => regs[ra] % regs[rb],
-                        _ => unreachable!(),
+                    regs[rd] = if i32_mode {
+                        match opcode {
+                            0x17 => (a32 as i32)
+                                .checked_div(b32 as i32)
+                                .ok_or_else(|| error("signed integer division overflow"))?
+                                as u32 as u64,
+                            0x18 => u64::from(a32 / b32),
+                            0x19 if a32 as i32 == i32::MIN && b32 as i32 == -1 => 0,
+                            0x19 => ((a32 as i32) % (b32 as i32)) as u32 as u64,
+                            0x1A => u64::from(a32 % b32),
+                            _ => unreachable!(),
+                        }
+                    } else {
+                        match opcode {
+                            0x17 => (regs[ra] as i64)
+                                .checked_div(regs[rb] as i64)
+                                .ok_or_else(|| error("signed integer division overflow"))?
+                                as u64,
+                            0x18 => regs[ra] / regs[rb],
+                            0x19 => (regs[ra] as i64)
+                                .checked_rem(regs[rb] as i64)
+                                .ok_or_else(|| error("signed integer remainder overflow"))?
+                                as u64,
+                            0x1A => regs[ra] % regs[rb],
+                            _ => unreachable!(),
+                        }
                     };
                     pc = next_pc;
                 }
@@ -1393,10 +1442,15 @@ impl Module {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
+                    let (a, b) = if ((word >> 8) & 0xF) as u8 == I32_SELECTOR {
+                        (u64::from(regs[ra] as u32), u64::from(regs[rb] as u32))
+                    } else {
+                        (regs[ra], regs[rb])
+                    };
                     regs[rd] = match opcode {
-                        0x1B => regs[ra] & regs[rb],
-                        0x1C => regs[ra] | regs[rb],
-                        0x1D => regs[ra] ^ regs[rb],
+                        0x1B => a & b,
+                        0x1C => a | b,
+                        0x1D => a ^ b,
                         _ => unreachable!(),
                     };
                     pc = next_pc;
@@ -1404,20 +1458,36 @@ impl Module {
                 0x1E => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
-                    regs[rd] = !regs[ra];
+                    regs[rd] = if ((word >> 8) & 0xF) as u8 == I32_SELECTOR {
+                        u64::from(!(regs[ra] as u32))
+                    } else {
+                        !regs[ra]
+                    };
                     pc = next_pc;
                 }
                 0x1F..=0x21 => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
-                    let count = (regs[rb] & 63) as u32;
-                    regs[rd] = match opcode {
-                        0x1F => regs[ra] << count,
-                        0x20 => regs[ra] >> count,
-                        0x21 => ((regs[ra] as i64) >> count) as u64,
-                        _ => unreachable!(),
-                    };
+                    let i32_mode = ((word >> 8) & 0xF) as u8 == I32_SELECTOR;
+                    if i32_mode {
+                        let count = (regs[rb] as u32) & 31;
+                        let value = regs[ra] as u32;
+                        regs[rd] = match opcode {
+                            0x1F => u64::from(value << count),
+                            0x20 => u64::from(value >> count),
+                            0x21 => ((value as i32) >> count) as u32 as u64,
+                            _ => unreachable!(),
+                        };
+                    } else {
+                        let count = (regs[rb] & 63) as u32;
+                        regs[rd] = match opcode {
+                            0x1F => regs[ra] << count,
+                            0x20 => regs[ra] >> count,
+                            0x21 => ((regs[ra] as i64) >> count) as u64,
+                            _ => unreachable!(),
+                        };
+                    }
                     pc = next_pc;
                 }
                 0x22..=0x24 => {
@@ -1425,13 +1495,19 @@ impl Module {
                     let ra = ((word >> 16) & 0xF) as usize;
                     let imm = (word >> 4) & 0xFFF;
                     let type4 = (word & 0xF) as u8;
-                    regs[rd] = match opcode {
-                        0x22 => regs[ra] << (imm & 63),
-                        0x23 if type4 == 0 => regs[ra] >> (imm & 63),
-                        0x23 => ((regs[ra] as i64) >> (imm & 63)) as u64,
-                        0x24 if type4 == 0 => regs[ra] & sign_extend(imm, 12) as u64,
-                        0x24 if type4 == 1 => regs[ra] | sign_extend(imm, 12) as u64,
-                        0x24 => regs[ra] ^ sign_extend(imm, 12) as u64,
+                    regs[rd] = match (opcode, type4) {
+                        (0x22, 0) => regs[ra] << (imm & 63),
+                        (0x22, I32_SELECTOR) => u64::from((regs[ra] as u32) << (imm & 31)),
+                        (0x23, 0) => regs[ra] >> (imm & 63),
+                        (0x23, 1) => ((regs[ra] as i64) >> (imm & 63)) as u64,
+                        (0x23, 4) => u64::from((regs[ra] as u32) >> (imm & 31)),
+                        (0x23, 5) => (((regs[ra] as u32 as i32) >> (imm & 31)) as u32) as u64,
+                        (0x24, 0) => regs[ra] & sign_extend(imm, 12) as u64,
+                        (0x24, 1) => regs[ra] | sign_extend(imm, 12) as u64,
+                        (0x24, 2) => regs[ra] ^ sign_extend(imm, 12) as u64,
+                        (0x24, 4) => u64::from((regs[ra] as u32) & (sign_extend(imm, 12) as u32)),
+                        (0x24, 5) => u64::from((regs[ra] as u32) | (sign_extend(imm, 12) as u32)),
+                        (0x24, 6) => u64::from((regs[ra] as u32) ^ (sign_extend(imm, 12) as u32)),
                         _ => unreachable!(),
                     };
                     pc = next_pc;
@@ -1439,11 +1515,21 @@ impl Module {
                 0x25 => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
-                    regs[rd] = match word & 0xFF {
-                        0 => regs[ra].leading_zeros() as u64,
-                        1 => regs[ra].trailing_zeros() as u64,
-                        2 => regs[ra].count_ones() as u64,
-                        _ => unreachable!(),
+                    regs[rd] = if ((word >> 8) & 0xF) as u8 == I32_SELECTOR {
+                        let value = regs[ra] as u32;
+                        match word & 0xFF {
+                            0 => u64::from(value.leading_zeros()),
+                            1 => u64::from(value.trailing_zeros()),
+                            2 => u64::from(value.count_ones()),
+                            _ => unreachable!(),
+                        }
+                    } else {
+                        match word & 0xFF {
+                            0 => u64::from(regs[ra].leading_zeros()),
+                            1 => u64::from(regs[ra].trailing_zeros()),
+                            2 => u64::from(regs[ra].count_ones()),
+                            _ => unreachable!(),
+                        }
                     };
                     pc = next_pc;
                 }
@@ -1575,7 +1661,15 @@ impl Module {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
-                    execute_fp_binary(&mut vr, opcode, rd, ra, rb, ((word >> 8) & 0xF) as u8)?;
+                    execute_fp_binary(
+                        &mut vr,
+                        &mut regs,
+                        opcode,
+                        rd,
+                        ra,
+                        rb,
+                        ((word >> 8) & 0xF) as u8,
+                    )?;
                     pc = next_pc;
                 }
                 0x3C => {
@@ -1583,7 +1677,7 @@ impl Module {
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
                     let rc = ((word >> 8) & 0xF) as usize;
-                    execute_fp_fma(&mut vr, rd, ra, rb, rc, word as u8)?;
+                    execute_fp_fma(&mut vr, &mut regs, rd, ra, rb, rc, word as u8)?;
                     pc = next_pc;
                 }
                 0x3D => {
@@ -1591,6 +1685,7 @@ impl Module {
                     let ra = ((word >> 16) & 0xF) as usize;
                     execute_fp_unary(
                         &mut vr,
+                        &mut regs,
                         rd,
                         ra,
                         ((word >> 8) & 0xF) as u8,
@@ -1605,6 +1700,7 @@ impl Module {
                     let negate = word & 1 != 0;
                     execute_fp_unary(
                         &mut vr,
+                        &mut regs,
                         rd,
                         ra,
                         ((word >> 8) & 0xF) as u8,
@@ -1618,7 +1714,7 @@ impl Module {
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
                     let type4 = ((word >> 8) & 0xF) as u8;
-                    execute_fp_special_binary(&mut vr, opcode, rd, ra, rb, type4)?;
+                    execute_fp_special_binary(&mut vr, &mut regs, opcode, rd, ra, rb, type4)?;
                     pc = next_pc;
                 }
                 0x42 => {
@@ -1627,6 +1723,7 @@ impl Module {
                     let round_mode = (word & 0x3) as u8;
                     execute_fp_unary(
                         &mut vr,
+                        &mut regs,
                         rd,
                         ra,
                         ((word >> 8) & 0xF) as u8,
@@ -1641,6 +1738,7 @@ impl Module {
                     let rb = ((word >> 12) & 0xF) as usize;
                     regs[rd] = u64::from(compare_fp(
                         &vr,
+                        &regs,
                         ra,
                         rb,
                         ((word >> 8) & 0xF) as u8,
@@ -1654,26 +1752,42 @@ impl Module {
                     let rb = ((word >> 12) & 0xF) as usize;
                     let rc = ((word >> 8) & 0xF) as usize;
                     let type4 = ((word >> 4) & 0xF) as u8;
-                    copy_fp_lane(&mut vr, rd, if regs[rc] != 0 { ra } else { rb }, type4)?;
+                    if type4 == GPR_F32_SELECTOR {
+                        regs[rd] = if regs[rc] != 0 {
+                            regs[ra] as u32 as u64
+                        } else {
+                            regs[rb] as u32 as u64
+                        };
+                    } else {
+                        copy_fp_lane(&mut vr, rd, if regs[rc] != 0 { ra } else { rb }, type4)?;
+                    }
                     pc = next_pc;
                 }
                 0x45 => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let type4 = ((word >> 8) & 0xF) as u8;
-                    execute_i2f(&mut vr, rd, regs[ra], type4, word as u8)?;
+                    let value = regs[ra];
+                    execute_i2f(&mut vr, &mut regs, rd, value, type4, word as u8)?;
                     pc = next_pc;
                 }
                 0x46 => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
-                    regs[rd] = execute_f2i(&vr, ra, ((word >> 8) & 0xF) as u8, word as u8)?;
+                    regs[rd] = execute_f2i(&vr, &regs, ra, ((word >> 8) & 0xF) as u8, word as u8)?;
                     pc = next_pc;
                 }
                 0x47 => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
-                    execute_f2f(&mut vr, rd, ra, ((word >> 8) & 0xF) as u8)?;
+                    execute_f2f(
+                        &mut vr,
+                        &mut regs,
+                        rd,
+                        ra,
+                        ((word >> 8) & 0xF) as u8,
+                        word as u8,
+                    )?;
                     pc = next_pc;
                 }
                 0x4C => {
@@ -2029,6 +2143,12 @@ impl Module {
                     execute_vector_dot4(&mut vr, rd, ra, rb, rc, word as u8)?;
                     pc = next_pc;
                 }
+                0x6F => {
+                    let rd = ((word >> 20) & 0xF) as usize;
+                    let ra = ((word >> 16) & 0xF) as usize;
+                    execute_vector_popcnt(&mut vr, rd, ra, ((word >> 8) & 0xF) as u8)?;
+                    pc = next_pc;
+                }
                 0x30 => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let offset = (word & 0x000F_FFFF) as usize;
@@ -2046,15 +2166,46 @@ impl Module {
                     pc = next_pc;
                 }
                 0x48 | 0x7A => pc = next_pc,
+                0x7B | 0x7C => {
+                    let rd = ((word >> 20) & 0xF) as usize;
+                    let ra = ((word >> 16) & 0xF) as usize;
+                    let rb = ((word >> 12) & 0xF) as usize;
+                    regs[rd] = if opcode == 0x7B {
+                        pext64(regs[ra], regs[rb])
+                    } else {
+                        pdep64(regs[ra], regs[rb])
+                    };
+                    pc = next_pc;
+                }
+                0x7D => {
+                    let rd = ((word >> 20) & 0xF) as usize;
+                    let ra = ((word >> 16) & 0xF) as usize;
+                    let rb = ((word >> 12) & 0xF) as usize;
+                    let type4 = ((word >> 8) & 0xF) as u8;
+                    let width = 1usize << (type4 >> 1);
+                    regs[rd] = u64::from(crc32c_update(regs[ra] as u32, regs[rb], width));
+                    pc = next_pc;
+                }
                 0x4A | 0x4B => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
-                    let count = (regs[rb] & 63) as u32;
-                    regs[rd] = if opcode == 0x4A {
-                        regs[ra].rotate_left(count)
+                    let i32_mode = ((word >> 8) & 0xF) as u8 == I32_SELECTOR;
+                    regs[rd] = if i32_mode {
+                        let count = (regs[rb] as u32) & 31;
+                        let value = regs[ra] as u32;
+                        u64::from(if opcode == 0x4A {
+                            value.rotate_left(count)
+                        } else {
+                            value.rotate_right(count)
+                        })
                     } else {
-                        regs[ra].rotate_right(count)
+                        let count = (regs[rb] & 63) as u32;
+                        if opcode == 0x4A {
+                            regs[ra].rotate_left(count)
+                        } else {
+                            regs[ra].rotate_right(count)
+                        }
                     };
                     pc = next_pc;
                 }
@@ -2242,7 +2393,7 @@ impl Module {
                             let gpr_count = signature
                                 .argument_types
                                 .iter()
-                                .filter(|ty| matches!(**ty, 0..=7 | 0x10))
+                                .filter(|ty| matches!(**ty, 0..=7 | 0x10 | 0x14))
                                 .count();
                             let vr_count = signature
                                 .argument_types
@@ -2419,7 +2570,7 @@ fn capture_exception(
     let gpr_count = signature
         .argument_types
         .iter()
-        .filter(|ty| matches!(**ty, 0..=7 | 0x10))
+        .filter(|ty| matches!(**ty, 0..=7 | 0x10 | 0x14))
         .count();
     let vr_count = signature
         .argument_types
@@ -2654,7 +2805,7 @@ fn bitcast_width(type4: u8) -> Result<usize, KbcError> {
 
 fn fp_width(type4: u8) -> Result<usize, KbcError> {
     match type4 {
-        8 => Ok(4),
+        8 | GPR_F32_SELECTOR => Ok(4),
         9 => Ok(8),
         _ => Err(error("invalid scalar floating-point type")),
     }
@@ -2680,8 +2831,17 @@ fn write_fp64(vr: &mut [[u8; 32]; 16], register: usize, value: f64) {
     vr[register][..8].copy_from_slice(&value.to_bits().to_le_bytes());
 }
 
+fn read_gpr_fp32(regs: &[u64; 16], register: usize) -> f32 {
+    f32::from_bits(regs[register] as u32)
+}
+
+fn write_gpr_fp32(regs: &mut [u64; 16], register: usize, value: f32) {
+    regs[register] = u64::from(value.to_bits());
+}
+
 fn execute_fp_binary(
     vr: &mut [[u8; 32]; 16],
+    regs: &mut [u64; 16],
     opcode: u8,
     rd: usize,
     ra: usize,
@@ -2689,7 +2849,18 @@ fn execute_fp_binary(
     type4: u8,
 ) -> Result<(), KbcError> {
     fp_width(type4)?;
-    if type4 == 8 {
+    if type4 == GPR_F32_SELECTOR {
+        let a = read_gpr_fp32(regs, ra);
+        let b = read_gpr_fp32(regs, rb);
+        let result = match opcode {
+            0x38 => a + b,
+            0x39 => a - b,
+            0x3A => a * b,
+            0x3B => a / b,
+            _ => unreachable!(),
+        };
+        write_gpr_fp32(regs, rd, result);
+    } else if type4 == 8 {
         let a = read_fp32(vr, ra);
         let b = read_fp32(vr, rb);
         let result = match opcode {
@@ -2717,6 +2888,7 @@ fn execute_fp_binary(
 
 fn execute_fp_fma(
     vr: &mut [[u8; 32]; 16],
+    regs: &mut [u64; 16],
     rd: usize,
     ra: usize,
     rb: usize,
@@ -2726,6 +2898,19 @@ fn execute_fp_fma(
     let type4 = flags >> 4;
     fp_width(type4)?;
     match type4 {
+        GPR_F32_SELECTOR => {
+            let a = read_gpr_fp32(regs, ra);
+            let b = read_gpr_fp32(regs, rb);
+            let c = read_gpr_fp32(regs, rc);
+            let result = match flags & 0x3 {
+                0 => a.mul_add(b, c),
+                1 => a.mul_add(b, -c),
+                2 => (-a).mul_add(b, c),
+                3 => (-a).mul_add(b, -c),
+                _ => unreachable!(),
+            };
+            write_gpr_fp32(regs, rd, result);
+        }
         8 => {
             let a = read_fp32(vr, ra);
             let b = read_fp32(vr, rb);
@@ -2759,6 +2944,7 @@ fn execute_fp_fma(
 
 fn execute_fp_unary<F32, F64>(
     vr: &mut [[u8; 32]; 16],
+    regs: &mut [u64; 16],
     rd: usize,
     ra: usize,
     type4: u8,
@@ -2770,7 +2956,10 @@ where
     F64: Fn(f64) -> f64,
 {
     fp_width(type4)?;
-    if type4 == 8 {
+    if type4 == GPR_F32_SELECTOR {
+        let value = read_gpr_fp32(regs, ra);
+        write_gpr_fp32(regs, rd, operation32(value));
+    } else if type4 == 8 {
         write_fp32(vr, rd, operation32(read_fp32(vr, ra)));
     } else {
         write_fp64(vr, rd, operation64(read_fp64(vr, ra)));
@@ -2836,6 +3025,7 @@ fn fp_max64(a: f64, b: f64) -> f64 {
 
 fn execute_fp_special_binary(
     vr: &mut [[u8; 32]; 16],
+    regs: &mut [u64; 16],
     opcode: u8,
     rd: usize,
     ra: usize,
@@ -2843,7 +3033,17 @@ fn execute_fp_special_binary(
     type4: u8,
 ) -> Result<(), KbcError> {
     fp_width(type4)?;
-    if type4 == 8 {
+    if type4 == GPR_F32_SELECTOR {
+        let a = read_gpr_fp32(regs, ra);
+        let b = read_gpr_fp32(regs, rb);
+        let result = match opcode {
+            0x3F => a.copysign(b),
+            0x40 => fp_min32(a, b),
+            0x41 => fp_max32(a, b),
+            _ => unreachable!(),
+        };
+        write_gpr_fp32(regs, rd, result);
+    } else if type4 == 8 {
         let a = read_fp32(vr, ra);
         let b = read_fp32(vr, rb);
         let result = match opcode {
@@ -2889,6 +3089,7 @@ fn round_float64(value: f64, mode: u8) -> f64 {
 
 fn compare_fp(
     vr: &[[u8; 32]; 16],
+    regs: &[u64; 16],
     ra: usize,
     rb: usize,
     type4: u8,
@@ -2897,6 +3098,10 @@ fn compare_fp(
     let (a, b) = match type4 {
         8 => (f64::from(read_fp32(vr, ra)), f64::from(read_fp32(vr, rb))),
         9 => (read_fp64(vr, ra), read_fp64(vr, rb)),
+        GPR_F32_SELECTOR => (
+            f64::from(read_gpr_fp32(regs, ra)),
+            f64::from(read_gpr_fp32(regs, rb)),
+        ),
         _ => return Err(error("invalid scalar floating-point type")),
     };
     Ok(match condition {
@@ -2925,6 +3130,7 @@ fn copy_fp_lane(
 
 fn execute_i2f(
     vr: &mut [[u8; 32]; 16],
+    regs: &mut [u64; 16],
     rd: usize,
     value: u64,
     type4: u8,
@@ -2938,7 +3144,14 @@ fn execute_i2f(
         3 => 8,
         _ => unreachable!(),
     };
-    if type4 == 8 {
+    if type4 == GPR_F32_SELECTOR {
+        let result = if flags & 1 == 0 {
+            sign_extend_width(value, width) as f32
+        } else {
+            (value & integer_width_mask(width)) as f32
+        };
+        write_gpr_fp32(regs, rd, result);
+    } else if type4 == 8 {
         let result = if flags & 1 == 0 {
             sign_extend_width(value, width) as f32
         } else {
@@ -2956,10 +3169,18 @@ fn execute_i2f(
     Ok(())
 }
 
-fn execute_f2i(vr: &[[u8; 32]; 16], ra: usize, type4: u8, flags: u8) -> Result<u64, KbcError> {
+fn execute_f2i(
+    vr: &[[u8; 32]; 16],
+    regs: &[u64; 16],
+    ra: usize,
+    type4: u8,
+    flags: u8,
+) -> Result<u64, KbcError> {
     fp_width(type4)?;
     let value = if type4 == 8 {
         f64::from(read_fp32(vr, ra))
+    } else if type4 == GPR_F32_SELECTOR {
+        f64::from(read_gpr_fp32(regs, ra))
     } else {
         read_fp64(vr, ra)
     };
@@ -2978,27 +3199,43 @@ fn execute_f2i(vr: &[[u8; 32]; 16], ra: usize, type4: u8, flags: u8) -> Result<u
             let shift = 64 - width;
             let min = i64::MIN >> shift;
             let max = i64::MAX >> shift;
-            Ok(integer.clamp(min, max) as u64)
+            let result = integer.clamp(min, max) as u64;
+            if type4 == GPR_F32_SELECTOR && width == 32 {
+                Ok(result as u32 as u64)
+            } else {
+                Ok(result)
+            }
         }
     } else {
         let integer = value as u64;
         if width == 64 {
             Ok(integer)
         } else {
-            Ok(integer.min(integer_width_mask(width)))
+            let result = integer.min(integer_width_mask(width));
+            if type4 == GPR_F32_SELECTOR && width == 32 {
+                Ok(result as u32 as u64)
+            } else {
+                Ok(result)
+            }
         }
     }
 }
 
 fn execute_f2f(
     vr: &mut [[u8; 32]; 16],
+    regs: &mut [u64; 16],
     rd: usize,
     ra: usize,
     target_type: u8,
+    flags: u8,
 ) -> Result<(), KbcError> {
     fp_width(target_type)?;
-    if target_type == 8 {
+    if target_type == GPR_F32_SELECTOR {
+        write_gpr_fp32(regs, rd, read_fp64(vr, ra) as f32);
+    } else if target_type == 8 {
         write_fp32(vr, rd, read_fp64(vr, ra) as f32);
+    } else if flags == 1 {
+        write_fp64(vr, rd, f64::from(read_gpr_fp32(regs, ra)));
     } else {
         write_fp64(vr, rd, f64::from(read_fp32(vr, ra)));
     }
@@ -3667,6 +3904,23 @@ fn execute_vector_reduce(
     Ok(())
 }
 
+fn execute_vector_popcnt(
+    vr: &mut [[u8; 32]; 16],
+    rd: usize,
+    ra: usize,
+    type4: u8,
+) -> Result<(), KbcError> {
+    if type4 > 7 {
+        return Err(error("invalid vector population-count type"));
+    }
+    let width = lane_width(type4)?;
+    for lane in 0..32 / width {
+        let count = vector_read_lane(vr, ra, lane, width).count_ones() as u64;
+        vector_write_lane(vr, rd, lane, width, count);
+    }
+    Ok(())
+}
+
 fn execute_vector_sign(
     vr: &mut [[u8; 32]; 16],
     rd: usize,
@@ -3906,6 +4160,25 @@ fn verify_code(
                     "function {function_index}, instruction {pc}: atomic instruction requires CAP_ATOMICS"
                 )));
             }
+            let uses_gpr_types = match opcode {
+                0x0B | 0x12..=0x21 | 0x25 | 0x4A | 0x4B => type4 == I32_SELECTOR,
+                0x11 | 0x22..=0x24 => {
+                    word & 0xF == u32::from(I32_SELECTOR)
+                        || (opcode == 0x23 && word & 0xF == 5)
+                        || (opcode == 0x24 && matches!(word & 0xF, 5 | 6))
+                }
+                0x38..=0x3B | 0x3D..=0x3E | 0x3F..=0x43 | 0x45..=0x47 => {
+                    type4 == GPR_F32_SELECTOR || (opcode == 0x47 && type4 == 9 && flags == 1)
+                }
+                0x3C => flags >> 4 == GPR_F32_SELECTOR,
+                0x44 => flags >> 4 == GPR_F32_SELECTOR,
+                _ => false,
+            };
+            if uses_gpr_types && required_caps & CAP_GPR_TYPES == 0 {
+                return Err(error(format!(
+                    "function {function_index}, instruction {pc}: typed GPR instruction requires CAP_GPR_TYPES"
+                )));
+            }
 
             match opcode {
                 0x00 | 0x0A => {
@@ -4071,7 +4344,7 @@ fn verify_code(
                     }
                 }
                 0x0B => {
-                    if type4 != 0 || flags & 0xF0 != 0 || flags & 0x0F > 9 {
+                    if !matches!(type4, 0 | I32_SELECTOR) || flags & 0xF0 != 0 || flags & 0x0F > 9 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid set.cond encoding"
                         )));
@@ -4209,11 +4482,15 @@ fn verify_code(
                     check_vr_register(rd, pc)?;
                 }
                 0x11 => {
-                    if word & 0xF != 0 {
+                    if !matches!(word & 0xF, 0 | 4) {
                         return Err(error(format!("instruction {pc}: invalid addi encoding")));
                     }
                     if rd == 15 || ra == 15 {
-                        if rd != 15 || ra != 15 || sign_extend((word >> 4) & 0xFFF, 12) % 8 != 0 {
+                        if word & 0xF != 0
+                            || rd != 15
+                            || ra != 15
+                            || sign_extend((word >> 4) & 0xFFF, 12) % 8 != 0
+                        {
                             return Err(error(format!(
                                 "instruction {pc}: stack pointer may only be adjusted by aligned addi sp, sp"
                             )));
@@ -4224,7 +4501,7 @@ fn verify_code(
                     }
                 }
                 0x12..=0x16 | 0x17..=0x1D | 0x1F..=0x21 => {
-                    if type4 != 0 || flags != 0 {
+                    if !matches!(type4, 0 | I32_SELECTOR) || flags != 0 {
                         return Err(error(format!(
                             "instruction {pc}: invalid scalar integer encoding"
                         )));
@@ -4234,28 +4511,28 @@ fn verify_code(
                     check_gpr_register(rb, pc)?;
                 }
                 0x1E => {
-                    if rb != 0 || type4 != 0 || flags != 0 {
+                    if rb != 0 || !matches!(type4, 0 | I32_SELECTOR) || flags != 0 {
                         return Err(error(format!("instruction {pc}: invalid not encoding")));
                     }
                     check_gpr_destination(rd, pc)?;
                     check_gpr_register(ra, pc)?;
                 }
                 0x22 => {
-                    if word & 0xF != 0 {
+                    if !matches!(word & 0xF, 0 | 4) {
                         return Err(error(format!("instruction {pc}: invalid shli encoding")));
                     }
                     check_gpr_destination(rd, pc)?;
                     check_gpr_register(ra, pc)?;
                 }
                 0x23 => {
-                    if word & 0xF > 1 {
+                    if !matches!(word & 0xF, 0 | 1 | 4 | 5) {
                         return Err(error(format!("instruction {pc}: invalid shri encoding")));
                     }
                     check_gpr_destination(rd, pc)?;
                     check_gpr_register(ra, pc)?;
                 }
                 0x24 => {
-                    if word & 0xF > 2 {
+                    if !matches!(word & 0xF, 0 | 1 | 2 | 4 | 5 | 6) {
                         return Err(error(format!(
                             "instruction {pc}: invalid immediate ALU encoding"
                         )));
@@ -4264,7 +4541,7 @@ fn verify_code(
                     check_gpr_register(ra, pc)?;
                 }
                 0x25 => {
-                    if rb != 0 || type4 != 0 || flags > 2 {
+                    if rb != 0 || !matches!(type4, 0 | I32_SELECTOR) || flags > 2 {
                         return Err(error(format!(
                             "instruction {pc}: invalid bit-count encoding"
                         )));
@@ -4326,25 +4603,38 @@ fn verify_code(
                     check_memory_base_register(ra, pc)?;
                 }
                 0x38..=0x3B => {
-                    if !matches!(type4, 8 | 9) || flags != 0 {
+                    if !matches!(type4, 8 | 9 | GPR_F32_SELECTOR) || flags != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid scalar FP binary encoding"
                         )));
                     }
-                    check_vr_register(rd, pc)?;
-                    check_vr_register(ra, pc)?;
-                    check_vr_register(rb, pc)?;
+                    if type4 == GPR_F32_SELECTOR {
+                        check_gpr_register(rd, pc)?;
+                        check_gpr_register(ra, pc)?;
+                        check_gpr_register(rb, pc)?;
+                    } else {
+                        check_vr_register(rd, pc)?;
+                        check_vr_register(ra, pc)?;
+                        check_vr_register(rb, pc)?;
+                    }
                 }
                 0x3C => {
-                    if flags & 0x0C != 0 || !matches!(flags >> 4, 8 | 9) {
+                    if flags & 0x0C != 0 || !matches!(flags >> 4, 8 | 9 | GPR_F32_SELECTOR) {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid fma encoding"
                         )));
                     }
-                    check_vr_register(rd, pc)?;
-                    check_vr_register(ra, pc)?;
-                    check_vr_register(rb, pc)?;
-                    check_vr_register(type4 as usize, pc)?;
+                    if flags >> 4 == GPR_F32_SELECTOR {
+                        check_gpr_register(rd, pc)?;
+                        check_gpr_register(ra, pc)?;
+                        check_gpr_register(rb, pc)?;
+                        check_gpr_register(type4 as usize, pc)?;
+                    } else {
+                        check_vr_register(rd, pc)?;
+                        check_vr_register(ra, pc)?;
+                        check_vr_register(rb, pc)?;
+                        check_vr_register(type4 as usize, pc)?;
+                    }
                 }
                 0x3D | 0x3E | 0x42 => {
                     let valid_flags = match opcode {
@@ -4353,67 +4643,114 @@ fn verify_code(
                         0x42 => flags <= 3,
                         _ => unreachable!(),
                     };
-                    if rb != 0 || !valid_flags || !matches!(type4, 8 | 9) {
+                    if rb != 0 || !valid_flags || !matches!(type4, 8 | 9 | GPR_F32_SELECTOR) {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid scalar FP unary encoding"
                         )));
                     }
-                    check_vr_register(rd, pc)?;
-                    check_vr_register(ra, pc)?;
+                    if type4 == GPR_F32_SELECTOR {
+                        check_gpr_register(rd, pc)?;
+                        check_gpr_register(ra, pc)?;
+                    } else {
+                        check_vr_register(rd, pc)?;
+                        check_vr_register(ra, pc)?;
+                    }
                 }
                 0x3F..=0x41 => {
-                    if !matches!(type4, 8 | 9) || flags != 0 {
+                    if !matches!(type4, 8 | 9 | GPR_F32_SELECTOR) || flags != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid scalar FP binary encoding"
                         )));
                     }
-                    check_vr_register(rd, pc)?;
-                    check_vr_register(ra, pc)?;
-                    check_vr_register(rb, pc)?;
+                    if type4 == GPR_F32_SELECTOR {
+                        check_gpr_register(rd, pc)?;
+                        check_gpr_register(ra, pc)?;
+                        check_gpr_register(rb, pc)?;
+                    } else {
+                        check_vr_register(rd, pc)?;
+                        check_vr_register(ra, pc)?;
+                        check_vr_register(rb, pc)?;
+                    }
                 }
                 0x43 => {
-                    if !matches!(type4, 8 | 9) || flags & 0xF0 != 0 || flags > 5 {
+                    if !matches!(type4, 8 | 9 | GPR_F32_SELECTOR) || flags & 0xF0 != 0 || flags > 5
+                    {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid fset.cond encoding"
                         )));
                     }
                     check_gpr_destination(rd, pc)?;
-                    check_vr_register(ra, pc)?;
-                    check_vr_register(rb, pc)?;
+                    if type4 == GPR_F32_SELECTOR {
+                        check_gpr_register(ra, pc)?;
+                        check_gpr_register(rb, pc)?;
+                    } else {
+                        check_vr_register(ra, pc)?;
+                        check_vr_register(rb, pc)?;
+                    }
                 }
                 0x44 => {
-                    if flags & 0x0F != 0 || !matches!(flags >> 4, 8 | 9) {
+                    if flags & 0x0F != 0 || !matches!(flags >> 4, 8 | 9 | GPR_F32_SELECTOR) {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid fselect encoding"
                         )));
                     }
-                    check_vr_register(rd, pc)?;
-                    check_vr_register(ra, pc)?;
-                    check_vr_register(rb, pc)?;
+                    if flags >> 4 == GPR_F32_SELECTOR {
+                        check_gpr_register(rd, pc)?;
+                        check_gpr_register(ra, pc)?;
+                        check_gpr_register(rb, pc)?;
+                    } else {
+                        check_vr_register(rd, pc)?;
+                        check_vr_register(ra, pc)?;
+                        check_vr_register(rb, pc)?;
+                    }
                     check_gpr_register(type4 as usize, pc)?;
                 }
                 0x45 | 0x46 => {
-                    if !matches!(type4, 8 | 9) || flags > 7 {
+                    if !matches!(type4, 8 | 9 | GPR_F32_SELECTOR) || flags > 7 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid scalar FP conversion encoding"
                         )));
                     }
                     if opcode == 0x45 {
-                        check_vr_register(rd, pc)?;
+                        if type4 == GPR_F32_SELECTOR {
+                            check_gpr_register(rd, pc)?;
+                        } else {
+                            check_vr_register(rd, pc)?;
+                        }
                         check_gpr_register(ra, pc)?;
                     } else {
                         check_gpr_destination(rd, pc)?;
-                        check_vr_register(ra, pc)?;
+                        if type4 == GPR_F32_SELECTOR {
+                            check_gpr_register(ra, pc)?;
+                        } else {
+                            check_vr_register(ra, pc)?;
+                        }
                     }
                 }
                 0x47 => {
-                    if !matches!(type4, 8 | 9) || rb != 0 || flags != 0 {
+                    if rb != 0
+                        || !matches!(type4, 8 | 9 | GPR_F32_SELECTOR)
+                        || (type4 == 9 && flags > 1)
+                        || (type4 != 9 && flags != 0)
+                    {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid cvt.f2f encoding"
                         )));
                     }
-                    check_vr_register(rd, pc)?;
-                    check_vr_register(ra, pc)?;
+                    match (type4, flags) {
+                        (GPR_F32_SELECTOR, 0) => {
+                            check_gpr_register(rd, pc)?;
+                            check_vr_register(ra, pc)?;
+                        }
+                        (9, 1) => {
+                            check_vr_register(rd, pc)?;
+                            check_gpr_register(ra, pc)?;
+                        }
+                        _ => {
+                            check_vr_register(rd, pc)?;
+                            check_vr_register(ra, pc)?;
+                        }
+                    }
                 }
                 0x48 => {
                     if rd != 0 || (word & 0xF) != 0 {
@@ -4770,8 +5107,38 @@ fn verify_code(
                     check_vr_register(rb, pc)?;
                     check_vr_register(type4 as usize, pc)?;
                 }
-                0x4A | 0x4B => {
+                0x6F => {
+                    if type4 > 7 || rb != 0 || flags != 0 {
+                        return Err(error(format!(
+                            "function {function_index}, instruction {pc}: invalid vector population-count encoding"
+                        )));
+                    }
+                    check_vr_register(rd, pc)?;
+                    check_vr_register(ra, pc)?;
+                }
+                0x7B | 0x7C => {
                     if type4 != 0 || flags != 0 {
+                        return Err(error(format!(
+                            "function {function_index}, instruction {pc}: invalid {} encoding",
+                            if opcode == 0x7B { "pext" } else { "pdep" }
+                        )));
+                    }
+                    check_gpr_destination(rd, pc)?;
+                    check_gpr_register(ra, pc)?;
+                    check_gpr_register(rb, pc)?;
+                }
+                0x7D => {
+                    if type4 > 7 || flags != 0 {
+                        return Err(error(format!(
+                            "function {function_index}, instruction {pc}: invalid crc32c encoding"
+                        )));
+                    }
+                    check_gpr_destination(rd, pc)?;
+                    check_gpr_register(ra, pc)?;
+                    check_gpr_register(rb, pc)?;
+                }
+                0x4A | 0x4B => {
+                    if !matches!(type4, 0 | I32_SELECTOR) || flags != 0 {
                         return Err(error(format!("instruction {pc}: invalid rotate encoding")));
                     }
                     check_gpr_destination(rd, pc)?;
@@ -4983,6 +5350,15 @@ fn validate_signatures(bytes: &[u8], required_caps: u64) -> Result<Vec<Signature
                 }
                 if cc == 1 {
                     return Err(error("extern c signature cannot use exnref (0x13)"));
+                }
+            } else if *ty == 0x14 {
+                if required_caps & CAP_GPR_TYPES == 0 {
+                    return Err(error(
+                        "signature type f32.gpr (0x14) requires CAP_GPR_TYPES",
+                    ));
+                }
+                if cc == 1 {
+                    return Err(error("extern c signature cannot use f32.gpr (0x14)"));
                 }
             } else if !matches!(*ty, 0..=9 | 0x10..=0x12) {
                 return Err(error(format!("unsupported signature type 0x{ty:02X}")));
@@ -5366,11 +5742,11 @@ fn validate_internal_signature(
     function_index: usize,
     pc: usize,
 ) -> Result<(), KbcError> {
-    let supported_type = |type_code: &u8| matches!(*type_code, 0..=9 | 0x10 | 0x11 | 0x13);
+    let supported_type = |type_code: &u8| matches!(*type_code, 0..=9 | 0x10 | 0x11 | 0x13 | 0x14);
     let gpr_returns = signature
         .return_types
         .iter()
-        .filter(|ty| matches!(**ty, 0..=7 | 0x10 | 0x13))
+        .filter(|ty| matches!(**ty, 0..=7 | 0x10 | 0x13 | 0x14))
         .count();
     let vector_returns = signature
         .return_types
@@ -5401,7 +5777,7 @@ fn validate_register_only_signature(
     let gpr_args = signature
         .argument_types
         .iter()
-        .filter(|ty| matches!(**ty, 0..=7 | 0x10 | 0x13))
+        .filter(|ty| matches!(**ty, 0..=7 | 0x10 | 0x13 | 0x14))
         .count();
     let vector_args = signature
         .argument_types
@@ -5480,6 +5856,18 @@ fn compare_int(a: u64, b: u64, condition: u8) -> Result<bool, KbcError> {
         9 => a > b,
         _ => return Err(error("invalid integer comparison condition")),
     })
+}
+
+fn compare_int_i32(a: u64, b: u64, condition: u8) -> Result<bool, KbcError> {
+    let (a, b) = if condition <= 5 {
+        (
+            (a as u32 as i32 as i64) as u64,
+            (b as u32 as i32 as i64) as u64,
+        )
+    } else {
+        (u64::from(a as u32), u64::from(b as u32))
+    };
+    compare_int(a, b, condition)
 }
 
 fn section_alignment(kind: usize) -> usize {
@@ -5647,6 +6035,42 @@ fn crc32c(bytes: &[u8]) -> u32 {
         }
     }
     !crc
+}
+
+fn crc32c_update(mut crc: u32, mut data: u64, width: usize) -> u32 {
+    for _ in 0..width {
+        crc ^= (data & 0xFF) as u32;
+        data >>= 8;
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0x82F6_3B78 & (0u32.wrapping_sub(crc & 1)));
+        }
+    }
+    crc
+}
+
+fn pext64(value: u64, mut mask: u64) -> u64 {
+    let mut result = 0;
+    let mut output_bit = 1;
+    while mask != 0 {
+        let bit = mask & mask.wrapping_neg();
+        if value & bit != 0 {
+            result |= output_bit;
+        }
+        mask &= mask - 1;
+        output_bit <<= 1;
+    }
+    result
+}
+
+fn pdep64(mut value: u64, mut mask: u64) -> u64 {
+    let mut result = 0;
+    while mask != 0 {
+        let bit = mask & mask.wrapping_neg();
+        result |= (value & 1) * bit;
+        value >>= 1;
+        mask &= mask - 1;
+    }
+    result
 }
 
 fn error(message: impl Into<String>) -> KbcError {

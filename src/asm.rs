@@ -1,13 +1,15 @@
 use std::collections::HashMap;
 
 use crate::{
-    CAP_AI_ML, CAP_AI_TYPES, CAP_ATOMICS, CAP_EH, CAP_FMA_STRICT, CAP_TLS, CAP_VGATHER, KbcError,
-    Module,
+    CAP_AI_ML, CAP_AI_TYPES, CAP_ATOMICS, CAP_EH, CAP_FMA_STRICT, CAP_GPR_TYPES, CAP_TLS,
+    CAP_VGATHER, KbcError, Module,
 };
 
 const HEADER_SIZE: usize = 64;
 const DIRECTORY_ENTRY_SIZE: usize = 16;
 const FUNCTION_RECORD_SIZE: usize = 24;
+const I32_SELECTOR: u32 = 4;
+const GPR_F32_SELECTOR: u32 = 12;
 
 #[derive(Debug, Clone)]
 struct SigDef {
@@ -759,6 +761,7 @@ fn parse_capability(token: &str, line_no: usize) -> Result<u64, KbcError> {
         "CAP_EH" => Ok(CAP_EH),
         "CAP_VGATHER" => Ok(CAP_VGATHER),
         "CAP_AI_ML" => Ok(CAP_AI_ML),
+        "CAP_GPR_TYPES" => Ok(CAP_GPR_TYPES),
         _ => parse_u64(token, line_no),
     }
 }
@@ -774,6 +777,7 @@ fn parse_sig_type(token: &str, line_no: usize) -> Result<u8, KbcError> {
         "i64" => Ok(6),
         "u64" => Ok(7),
         "f32" => Ok(8),
+        "f32.gpr" => Ok(0x14),
         "f64" => Ok(9),
         "ptr" => Ok(0x10),
         "v256" => Ok(0x11),
@@ -1175,6 +1179,7 @@ fn parse_type4(s: &str, line_no: usize) -> Result<u32, KbcError> {
         "f64" => Ok(9),
         "f16" => Ok(0xA),
         "bf16" => Ok(0xB),
+        "f32.gpr" => Ok(12),
         _ => Err(err(line_no, format!("unknown type {s}"))),
     }
 }
@@ -1374,6 +1379,9 @@ fn assemble_instruction(
         None => (text.trim(), ""),
     };
     let ops = split_operands(rest);
+    if let Some(word) = assemble_i32_instruction(mnemonic, &ops, line_no)? {
+        return Ok(word);
+    }
 
     match mnemonic {
         "nop" => {
@@ -1557,6 +1565,17 @@ fn assemble_instruction(
                 flags,
             ))
         }
+        "pext" | "pdep" => {
+            require_ops(&ops, 3, line_no)?;
+            Ok(encode_r3(
+                if mnemonic == "pext" { 0x7B } else { 0x7C },
+                parse_gpr(ops[0], line_no)?,
+                parse_gpr(ops[1], line_no)?,
+                parse_gpr(ops[2], line_no)?,
+                0,
+                0,
+            ))
+        }
         "ld.const" => {
             require_ops(&ops, 2, line_no)?;
             let rd = parse_gpr(ops[0], line_no)?;
@@ -1701,6 +1720,125 @@ fn assemble_instruction(
         }
         _ => assemble_suffixed_instruction(mnemonic, &ops, pc, labels, line_no),
     }
+}
+
+fn assemble_i32_instruction(
+    mnemonic: &str,
+    ops: &[&str],
+    line_no: usize,
+) -> Result<Option<u32>, KbcError> {
+    let Some(base) = mnemonic.strip_suffix(".i32") else {
+        return Ok(None);
+    };
+    let word = match base {
+        "add" | "sub" | "mul" | "mulh.s" | "mulh.u" | "div.s" | "div.u" | "rem.s" | "rem.u"
+        | "and" | "or" | "xor" | "shl" | "shr.u" | "shr.s" | "rol" | "ror" => {
+            require_ops(ops, 3, line_no)?;
+            let opcode = match base {
+                "add" => 0x12,
+                "sub" => 0x13,
+                "mul" => 0x14,
+                "mulh.s" => 0x15,
+                "mulh.u" => 0x16,
+                "div.s" => 0x17,
+                "div.u" => 0x18,
+                "rem.s" => 0x19,
+                "rem.u" => 0x1A,
+                "and" => 0x1B,
+                "or" => 0x1C,
+                "xor" => 0x1D,
+                "shl" => 0x1F,
+                "shr.u" => 0x20,
+                "shr.s" => 0x21,
+                "rol" => 0x4A,
+                "ror" => 0x4B,
+                _ => unreachable!(),
+            };
+            encode_r3(
+                opcode,
+                parse_gpr(ops[0], line_no)?,
+                parse_gpr(ops[1], line_no)?,
+                parse_gpr(ops[2], line_no)?,
+                I32_SELECTOR,
+                0,
+            )
+        }
+        "not" => {
+            require_ops(ops, 2, line_no)?;
+            encode_r3(
+                0x1E,
+                parse_gpr(ops[0], line_no)?,
+                parse_gpr(ops[1], line_no)?,
+                0,
+                I32_SELECTOR,
+                0,
+            )
+        }
+        "addi" => {
+            require_ops(ops, 3, line_no)?;
+            encode_i12(
+                0x11,
+                parse_gpr(ops[0], line_no)?,
+                parse_gpr(ops[1], line_no)?,
+                encode_imm12(parse_i64(ops[2], line_no)? as i32, line_no)?,
+                I32_SELECTOR,
+            )
+        }
+        "shli" | "shri.u" | "shri.s" | "andi" | "ori" | "xori" => {
+            require_ops(ops, 3, line_no)?;
+            let (opcode, selector) = match base {
+                "shli" => (0x22, I32_SELECTOR),
+                "shri.u" => (0x23, I32_SELECTOR),
+                "shri.s" => (0x23, I32_SELECTOR + 1),
+                "andi" => (0x24, I32_SELECTOR),
+                "ori" => (0x24, I32_SELECTOR + 1),
+                "xori" => (0x24, I32_SELECTOR + 2),
+                _ => unreachable!(),
+            };
+            let immediate = if opcode == 0x24 {
+                encode_imm12(parse_i64(ops[2], line_no)? as i32, line_no)?
+            } else {
+                (parse_u64(ops[2], line_no)? as u32) & 0xFFF
+            };
+            encode_i12(
+                opcode,
+                parse_gpr(ops[0], line_no)?,
+                parse_gpr(ops[1], line_no)?,
+                immediate,
+                selector,
+            )
+        }
+        "clz" | "ctz" | "popcnt" => {
+            require_ops(ops, 2, line_no)?;
+            let operation = match base {
+                "clz" => 0,
+                "ctz" => 1,
+                _ => 2,
+            };
+            encode_r3(
+                0x25,
+                parse_gpr(ops[0], line_no)?,
+                parse_gpr(ops[1], line_no)?,
+                0,
+                I32_SELECTOR,
+                operation,
+            )
+        }
+        typed_set if typed_set.starts_with("set.") => {
+            require_ops(ops, 3, line_no)?;
+            let cond = parse_int_cond(&typed_set[4..], line_no)?;
+            encode_r3(
+                0x0B,
+                parse_gpr(ops[0], line_no)?,
+                parse_gpr(ops[1], line_no)?,
+                parse_gpr(ops[2], line_no)?,
+                I32_SELECTOR,
+                cond,
+            )
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(word))
 }
 
 fn assemble_suffixed_instruction(
@@ -2026,15 +2164,48 @@ fn assemble_suffixed_instruction(
     ] {
         if let Some(ty_s) = mnemonic.strip_prefix(prefix) {
             require_ops(ops, 3, line_no)?;
-            return Ok(encode_r3(
-                op,
-                parse_vr(ops[0], line_no)?,
-                parse_vr(ops[1], line_no)?,
-                parse_vr(ops[2], line_no)?,
-                parse_type4(ty_s, line_no)?,
-                0,
-            ));
+            let ty = parse_type4(ty_s, line_no)?;
+            let (rd, ra, rb) = if ty == u32::from(GPR_F32_SELECTOR) {
+                (
+                    parse_gpr(ops[0], line_no)?,
+                    parse_gpr(ops[1], line_no)?,
+                    parse_gpr(ops[2], line_no)?,
+                )
+            } else {
+                (
+                    parse_vr(ops[0], line_no)?,
+                    parse_vr(ops[1], line_no)?,
+                    parse_vr(ops[2], line_no)?,
+                )
+            };
+            return Ok(encode_r3(op, rd, ra, rb, ty, 0));
         }
+    }
+    if let Some(ty_s) = mnemonic.strip_prefix("vpopcnt.") {
+        require_ops(ops, 2, line_no)?;
+        return Ok(encode_r3(
+            0x6F,
+            parse_vr(ops[0], line_no)?,
+            parse_vr(ops[1], line_no)?,
+            0,
+            parse_type4(ty_s, line_no)?,
+            0,
+        ));
+    }
+    if let Some(ty_s) = mnemonic.strip_prefix("crc32c.") {
+        require_ops(ops, 3, line_no)?;
+        let ty = parse_type4(ty_s, line_no)?;
+        if ty > 7 {
+            return Err(err(line_no, "crc32c requires an integer width"));
+        }
+        return Ok(encode_r3(
+            0x7D,
+            parse_gpr(ops[0], line_no)?,
+            parse_gpr(ops[1], line_no)?,
+            parse_gpr(ops[2], line_no)?,
+            ty,
+            0,
+        ));
     }
     // Scalar & Vector FMA: fmadd/fmsub/fnmadd/fnmsub.<f32|f64>, vfmadd/...
     for (prefix, op, mode) in [
@@ -2050,14 +2221,22 @@ fn assemble_suffixed_instruction(
         if let Some(ty_s) = mnemonic.strip_prefix(prefix) {
             require_ops(ops, 4, line_no)?;
             let ty = parse_type4(ty_s, line_no)?;
-            return Ok(encode_r4(
-                op,
-                parse_vr(ops[0], line_no)?,
-                parse_vr(ops[1], line_no)?,
-                parse_vr(ops[2], line_no)?,
-                parse_vr(ops[3], line_no)?,
-                (ty << 4) | mode,
-            ));
+            let (rd, ra, rb, rc) = if op == 0x3C && ty == GPR_F32_SELECTOR {
+                (
+                    parse_gpr(ops[0], line_no)?,
+                    parse_gpr(ops[1], line_no)?,
+                    parse_gpr(ops[2], line_no)?,
+                    parse_gpr(ops[3], line_no)?,
+                )
+            } else {
+                (
+                    parse_vr(ops[0], line_no)?,
+                    parse_vr(ops[1], line_no)?,
+                    parse_vr(ops[2], line_no)?,
+                    parse_vr(ops[3], line_no)?,
+                )
+            };
+            return Ok(encode_r4(op, rd, ra, rb, rc, (ty << 4) | mode));
         }
     }
     // Scalar FP unary: fsqrt/fabs/fneg.<f32|f64>
@@ -2071,14 +2250,13 @@ fn assemble_suffixed_instruction(
     ] {
         if let Some(ty_s) = mnemonic.strip_prefix(prefix) {
             require_ops(ops, 2, line_no)?;
-            return Ok(encode_r3(
-                op,
-                parse_vr(ops[0], line_no)?,
-                parse_vr(ops[1], line_no)?,
-                0,
-                parse_type4(ty_s, line_no)?,
-                flags,
-            ));
+            let ty = parse_type4(ty_s, line_no)?;
+            let (rd, ra) = if op <= 0x3E && ty == GPR_F32_SELECTOR {
+                (parse_gpr(ops[0], line_no)?, parse_gpr(ops[1], line_no)?)
+            } else {
+                (parse_vr(ops[0], line_no)?, parse_vr(ops[1], line_no)?)
+            };
+            return Ok(encode_r3(op, rd, ra, 0, ty, flags));
         }
     }
     // fround/vfround.<mode>.<f32|f64>
@@ -2097,8 +2275,16 @@ fn assemble_suffixed_instruction(
             .ok_or_else(|| err(line_no, format!("invalid round mnemonic {mnemonic}")))?;
         return Ok(encode_r3(
             op,
-            parse_vr(ops[0], line_no)?,
-            parse_vr(ops[1], line_no)?,
+            if op == 0x42 && parse_type4(ty_s, line_no)? == GPR_F32_SELECTOR {
+                parse_gpr(ops[0], line_no)?
+            } else {
+                parse_vr(ops[0], line_no)?
+            },
+            if op == 0x42 && parse_type4(ty_s, line_no)? == GPR_F32_SELECTOR {
+                parse_gpr(ops[1], line_no)?
+            } else {
+                parse_vr(ops[1], line_no)?
+            },
             0,
             parse_type4(ty_s, line_no)?,
             parse_round_mode(mode_s, line_no)?,
@@ -2113,8 +2299,16 @@ fn assemble_suffixed_instruction(
         return Ok(encode_r3(
             0x43,
             parse_gpr(ops[0], line_no)?,
-            parse_vr(ops[1], line_no)?,
-            parse_vr(ops[2], line_no)?,
+            if parse_type4(ty_s, line_no)? == GPR_F32_SELECTOR {
+                parse_gpr(ops[1], line_no)?
+            } else {
+                parse_vr(ops[1], line_no)?
+            },
+            if parse_type4(ty_s, line_no)? == GPR_F32_SELECTOR {
+                parse_gpr(ops[2], line_no)?
+            } else {
+                parse_vr(ops[2], line_no)?
+            },
             parse_type4(ty_s, line_no)?,
             parse_fp_cond(cond_s, line_no)?,
         ));
@@ -2125,9 +2319,21 @@ fn assemble_suffixed_instruction(
         let ty = parse_type4(ty_s, line_no)?;
         return Ok(encode_r4(
             0x44,
-            parse_vr(ops[0], line_no)?,
-            parse_vr(ops[1], line_no)?,
-            parse_vr(ops[2], line_no)?,
+            if ty == GPR_F32_SELECTOR {
+                parse_gpr(ops[0], line_no)?
+            } else {
+                parse_vr(ops[0], line_no)?
+            },
+            if ty == GPR_F32_SELECTOR {
+                parse_gpr(ops[1], line_no)?
+            } else {
+                parse_vr(ops[1], line_no)?
+            },
+            if ty == GPR_F32_SELECTOR {
+                parse_gpr(ops[2], line_no)?
+            } else {
+                parse_vr(ops[2], line_no)?
+            },
             parse_gpr(ops[3], line_no)?,
             ty << 4,
         ));
@@ -2141,7 +2347,11 @@ fn assemble_suffixed_instruction(
         let flags = parse_scalar_cvt_int_flags(int_s, line_no)?;
         return Ok(encode_r3(
             0x45,
-            parse_vr(ops[0], line_no)?,
+            if parse_type4(fp_s, line_no)? == GPR_F32_SELECTOR {
+                parse_gpr(ops[0], line_no)?
+            } else {
+                parse_vr(ops[0], line_no)?
+            },
             parse_gpr(ops[1], line_no)?,
             0,
             parse_type4(fp_s, line_no)?,
@@ -2151,13 +2361,17 @@ fn assemble_suffixed_instruction(
     if let Some(rest) = mnemonic.strip_prefix("cvt.f2i.sat.") {
         require_ops(ops, 2, line_no)?;
         let (fp_s, int_s) = rest
-            .split_once('.')
+            .rsplit_once('.')
             .ok_or_else(|| err(line_no, format!("invalid cvt.f2i.sat mnemonic {mnemonic}")))?;
         let flags = parse_scalar_cvt_int_flags(int_s, line_no)?;
         return Ok(encode_r3(
             0x46,
             parse_gpr(ops[0], line_no)?,
-            parse_vr(ops[1], line_no)?,
+            if parse_type4(fp_s, line_no)? == GPR_F32_SELECTOR {
+                parse_gpr(ops[1], line_no)?
+            } else {
+                parse_vr(ops[1], line_no)?
+            },
             0,
             parse_type4(fp_s, line_no)?,
             flags,
@@ -2165,14 +2379,32 @@ fn assemble_suffixed_instruction(
     }
     if let Some(fp_s) = mnemonic.strip_prefix("cvt.f2f.") {
         require_ops(ops, 2, line_no)?;
-        return Ok(encode_r3(
-            0x47,
-            parse_vr(ops[0], line_no)?,
-            parse_vr(ops[1], line_no)?,
-            0,
-            parse_type4(fp_s, line_no)?,
-            0,
-        ));
+        return match fp_s {
+            "f32.gpr" => Ok(encode_r3(
+                0x47,
+                parse_gpr(ops[0], line_no)?,
+                parse_vr(ops[1], line_no)?,
+                0,
+                GPR_F32_SELECTOR,
+                0,
+            )),
+            "gpr.f64" => Ok(encode_r3(
+                0x47,
+                parse_vr(ops[0], line_no)?,
+                parse_gpr(ops[1], line_no)?,
+                0,
+                9,
+                1,
+            )),
+            _ => Ok(encode_r3(
+                0x47,
+                parse_vr(ops[0], line_no)?,
+                parse_vr(ops[1], line_no)?,
+                0,
+                parse_type4(fp_s, line_no)?,
+                0,
+            )),
+        };
     }
     // Vector binary: vadd/vsub/vmul/vfdiv/vmin/vmax/vselect/vpermute/vavg.<type>
     for (prefix, op) in [

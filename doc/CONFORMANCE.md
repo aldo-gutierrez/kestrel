@@ -9,7 +9,7 @@ cargo test
 The suite currently checks:
 
 - The opcode table in `SPEC.md` lists each allocated v1.0 opcode exactly once
-  (`0x00`–`0x7A`, excluding reserved `0x6F`).
+  (`0x00`–`0x7D`).
 - Combined assembly corpora exercise every allocated opcode at least once and
   pass assembly-time verification, disassembly and byte-for-byte reassembly.
 - The scalar/vector corpus also executes in the reference interpreter before
@@ -18,6 +18,9 @@ The suite currently checks:
   through the AOT C generator. It covers one representative encoding of each
   scalar integer, scalar floating-point, and vector opcode; a MinGW command in
   `examples/programs/README.md` compiles and runs its generated C.
+- The `gpr_type_conformance.kasm` fixture exercises capability-gated i32 and
+  GPR-held f32 selector families and is compared between the interpreter and
+  generated AOT C by the cross-language parity script.
 - Interpreter unit tests cover operation semantics, capability-gated features,
   malformed encodings and modules; CLI integration tests cover user-facing
   assembly, verification, disassembly and execution.

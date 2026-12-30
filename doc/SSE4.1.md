@@ -132,7 +132,8 @@ SSE4.2 and POPCNT are not guaranteed by SSE4.1. LZCNT/ABM, BMI1/BMI2, MOVBE, AES
 | `pause` | `pause` | 1 | 1-3 | Spin-loop hint only. |
 | `vgather` (`0x6D`, `CAP_VGATHER`) | `pextrd`/`movq` + scalar `mov` + `pinsrd/q` into 2×XMM | 12-28 | 12-84 | SSE4.1 has no hardware gather; lower via scalar lane loop while keeping inactive lanes fault-safe. |
 | `vdot4` (`0x6E`, `CAP_AI_ML`) | Split XMM `pmovsxbw`/`pmovzxbw` + `pmaddwd` + `paddd` | 14-28 | 14-84 | Exact 32-bit accumulation across both 128-bit halves. |
-| `0x6F`, `0x7B-0x7F` | Illegal | 0 | 0 | Reserved opcode slots must be rejected. |
+| `vpopcnt` / `pext` / `pdep` / `crc32c` | Portable scalar or split-XMM software lowering | — | — | Allocated core opcodes; a backend without specialized lowerings must retain exact portable semantics. |
+| `0x7E-0x7F` | Illegal | 0 | 0 | Remaining reserved core opcode slots must be rejected. |
 | `0x80-0xFD` | Dispatch only when the matching capability is supported | 1-16 | 1-48 | Host feature and extension checks are required. |
 | `0xFE` / `0xFF` | Illegal in v1.0 | 0 | 0 | Reserved escape encodings. |
 | **Optional SSE4.2: extra string/CRC support** | `pcmpistri/pcmpistrm` or CRC32 when detected | 1-4 | 2-12 | SSE4.2 is not guaranteed by SSE4.1 and is not required for core KBC lowering. |

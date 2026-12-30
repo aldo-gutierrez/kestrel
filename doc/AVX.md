@@ -132,7 +132,8 @@ FMA3 is not guaranteed by AVX1. Sandy Bridge and Ivy Bridge have AVX1 but not FM
 | `pause` | `pause` | 1 | 1-3 | Spin-loop hint only; no observable synchronization. |
 | `vgather` (`0x6D`, `CAP_VGATHER`) | Extract indices + scalar `mov` + pack low/high XMM | 12-28 | 12-84 | AVX1 has no hardware gather; lower via scalar lane loop while keeping inactive lanes fault-safe. |
 | `vdot4` (`0x6E`, `CAP_AI_ML`) | Split XMM widening `vpmov*xbw` + `vpmaddwd` + `vpaddd` | 12-24 | 12-72 | Exact 32-bit accumulation across both 128-bit halves. |
-| `0x6F`, `0x7B-0x7F` | Illegal | 0 | 0 | These opcode slots are reserved and must be rejected by the verifier. |
+| `vpopcnt` / `pext` / `pdep` / `crc32c` | Portable scalar or split-XMM software lowering | — | — | Allocated core opcodes; a backend without specialized lowerings must retain exact portable semantics. |
+| `0x7E-0x7F` | Illegal | 0 | 0 | Remaining reserved core opcode slots must be rejected by the verifier. |
 | 0x80-0xFD | Dispatch only when the matching capability is supported | 1-16 | 1-48 | Use host feature checks and the later extension specification. |
 | `0xFE` / `0xFF` | Illegal in v1.0 | 0 | 0 | Reserved escape encodings; do not emit in v1.0. |
 | **Optional FMA3: `fma` / `vfma`** | `vfmadd213/132/231ss/sd/ps/pd` | 1-8 | 1-24 | Dispatch only if FMA3 is advertised; otherwise use separately rounded multiply/add/sub lowering. |

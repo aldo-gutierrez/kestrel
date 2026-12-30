@@ -1,6 +1,6 @@
 # Kestrel Bytecode (KBC) v1.0 — Complete Architecture & Binary Specification
 #
-# Normative v1.0 addendum changes and optional v1.0 capabilities (`CAP_AI_TYPES`, `CAP_TLS`, `CAP_EH`, `CAP_VGATHER`, `CAP_AI_ML`) are incorporated below.
+# Normative v1.0 addendum changes and optional v1.0 capabilities (`CAP_AI_TYPES`, `CAP_TLS`, `CAP_EH`, `CAP_VGATHER`, `CAP_AI_ML`, `CAP_GPR_TYPES`) are incorporated below.
 
 This document is the self-contained, authoritative reference specification for **Kestrel Bytecode (KBC) v1.0** (`.kbc` container format). It is designed as a portable, predictable, low-level CPU assembly and bytecode target—conceptually analogous to Vulkan / SPIR-V for CPUs—compiling cleanly to **x86-64**, **ARM64**, and **RISC-V** via a reference interpreter, JIT compiler, or AOT compiler.
 
@@ -13,6 +13,8 @@ This document is the self-contained, authoritative reference specification for *
 - **ARM64 (AArch64):** Baseline NEON (each 256-bit `vr` maps to a pair of 128-bit NEON registers). SVE/SVE2 compatible in backend lowering.
     
 - **RISC-V:** RV64GC with RVV 1.0 and `VLEN >= 128` bits. KBC vectors are always 256 bits: use `LMUL=2` (or two 128-bit groups) at `VLEN=128`; `VLEN=256` with `LMUL=1` is the preferred direct mapping. Wider VLEN implementations must preserve the same 256-bit KBC vector semantics.
+
+The bytecode semantics are portable across these architectures. In this repository, the reference interpreter and x86-64 AVX2 AOT-to-C backend are implemented; native ARM64 and RISC-V backends are not currently implemented or tested.
     
 
 ### 1.2 Architectural Comparison & Positioning
@@ -21,7 +23,7 @@ KBC v1.0 trades peak single-microarchitecture specialization (e.g., hand-tuned A
 
 |**Dimension**|**KBC v1.0**|**x86-64 (AVX2)**|**ARM64 (NEON)**|**RISC-V (RV64GC + RVV)**|
 |---|---|---|---|---|
-|**Allocated Opcodes**|**122** (`0x00`–`0x7F`: 116 core + 6 capability-gated; 6 unallocated reserved slots)|1,500+|~400+|~150+ (plus RVV)|
+|**Allocated Opcodes**|**126** (`0x00`–`0x7F`: 120 core + 6 capability-gated; 2 unallocated reserved slots)|1,500+|~400+|~150+ (plus RVV)|
 |**Instruction Width**|Fixed 32-bit (v1.0)|Variable (1–15 bytes)|Fixed 32-bit|Fixed 32-bit (or 16-bit C)|
 |**Condition Flags Register**|None (flagless)|`RFLAGS` (implicit clobbers)|`NZCV`|None (flagless)|
 |**SIMD Width & Predication**|Uniform 256-bit + opaque `vr14`|128/256-bit, MSB masks, 128-bit lane boundaries|128-bit, per-bit masks|Vector-length agnostic, low-bit masks; map each fixed 256-bit KBC vector using one or more RVV groups|
@@ -89,9 +91,19 @@ Every register specifier in the 32-bit instruction encoding is a **4-bit field (
 
 _Summary: 14 allocatable GPRs (`r0`–`r13`) plus 2 reserved roles (`r14` optional `fp`/scratch, `r15` stack pointer `sp`)._ _(Canonical numeric assignment specified here so assemblers and verifiers share exact 4-bit encodings for `sp` and `fp`/scratch.)_
 
+All GPRs remain physically 64-bit. The capability-gated typed `i32`/`u32`
+operations consume only the low 32 bits and zero-extend results; signed
+operations interpret those bits as `i32`, unsigned operations as `u32`.
+`f32.gpr` stores an IEEE-754 binary32 bit pattern in the low 32 bits and
+zeroes the upper 32 bits. These typed operations do not change the default
+64-bit behavior of unsuffixed integer instructions.
+
 ### 2.2 Unified Vector & Scalar Floating-Point Bank (`vr0`–`vr15`, 256-bit)
 
-Scalar floating-point values (`f32` and `f64`) occupy the **lowest lane** of `vr0`–`vr13`. There is no separate scalar FP register bank.
+Existing scalar floating-point values (`f32` and `f64`) occupy the **lowest
+lane** of `vr0`–`vr13`; ordinary `f32` signatures and scalar FP instructions
+continue to use this bank. `f32.gpr` is a separate, capability-gated internal
+fastcall type whose value is the low 32-bit IEEE-754 bit pattern in a GPR.
 
 |**Register(s)**|**Count**|**Internal fastcall Role**|**Preserved Across Calls?**|**Notes**|
 |---|---|---|---|---|
@@ -188,9 +200,40 @@ _Note: AVX-512 `k` registers and ARM SVE `P` predicate registers behave like RVV
 |`0x9`|`f64`|4|IEEE-754 double-precision float|
 |`0xA`|`f16`|16|IEEE-754 binary16 half-precision float (`vcvt.widen` with `CAP_AI_TYPES`)|
 |`0xB`|`bf16`|16|bfloat16 (`vcvt.widen` with `CAP_AI_TYPES`)|
-|`0xC`–`0xF`|_(reserved)_|—|Illegal in v1.0 (reserved for `f8`, `i4`/`u4` in v2.0)|
+|`0xC`|`f32.gpr`|—|`CAP_GPR_TYPES` scalar selector only; low-32-bit f32 value is held in GPRs, not a vector lane|
+|`0xD`–`0xF`|_(reserved)_|—|Illegal in v1.0|
 
-_(For `shri` `0x23`: `type4` = `0` logical right shift, `1` arithmetic right shift. For `andi`/`ori`/`xori` `0x24`: `type4` = `0` and, `1` or, `2` xor. Unused `type4` bits must be `0`.)_
+For `shri` (`0x23`) and immediate ALU (`0x24`), the low selector nibble has
+opcode-specific meanings; see the canonical `CAP_GPR_TYPES` table below.
+Unused selector values remain illegal.
+
+#### Canonical `CAP_GPR_TYPES` Selectors (Capability Bit 11)
+
+No opcode IDs are added or reassigned. Every selector below requires
+`CAP_GPR_TYPES`; unsuffixed integer instructions and existing VR scalar FP
+encodings retain their v1.0 meanings.
+
+|**Instruction family**|**Selector field**|**Canonical selector(s)**|**Assembler spelling / meaning**|
+|---|---|---|---|
+|`addi` (`0x11`), integer R3 ALU (`0x12`–`0x21`, except reserved encodings), `clz`/`ctz`/`popcnt` (`0x25`), `rol`/`ror` (`0x4A`/`0x4B`), `set.cond` (`0x0B`)|`type4` (`0x0B`, R3) or low `type4` nibble (`addi`)|`0x4`|`.i32`: consume low 32-bit operands and zero-extend the 32-bit result|
+|`shli` (`0x22`)|low selector nibble|`0x4`|`shli.i32`; shift count masked by 31|
+|`shri` (`0x23`)|low selector nibble|`0x4` logical, `0x5` arithmetic|`shri.u.i32`, `shri.s.i32`; count masked by 31|
+|`andi`/`ori`/`xori` (`0x24`)|low selector nibble|`0x4` AND, `0x5` OR, `0x6` XOR|`.i32`; sign-extend `imm12`, then use its low 32 bits|
+|Scalar FP arithmetic, FMA, unary/special ops, rounding, `fset`, `fselect`, `cvt.i2f`, `cvt.f2i.sat` (`0x38`–`0x46`)|`type4`, or `flags8[7:4]` for `fma`/`fselect`|`0xC`|`.f32.gpr`; GPR operands/results carry f32 bits in their low 32 bits|
+|`cvt.f2f` (`0x47`) target GPR f32|`type4`|`0xC`, `flags8=0`|`cvt.f2f.f32.gpr`; convert VR f64 to GPR f32|
+|`cvt.f2f` (`0x47`) source GPR f32|`type4=0x9`, `flags8=1`|`0x9/1`|`cvt.f2f.gpr.f64`; convert GPR f32 to VR f64|
+
+Typed signed i32 division traps on zero and `INT32_MIN / -1`; signed
+remainder traps on zero but returns zero for `INT32_MIN % -1`, matching Wasm
+i32 behavior. `mulh.s.i32` and `mulh.u.i32` return the high 32 bits of the
+corresponding 32×32 product, zero-extended. `clz.i32`/`ctz.i32` return 32 on
+zero. For i32 comparison-and-branch/trap, emit `set.cond.i32` followed by
+`br.z`/`br.nz` or a conditional trap sequence. B12 branch/trap encodings have
+no spare width selector and are not reinterpreted.
+
+For every GPR-held f32 result, including NaNs and signed zero, the upper GPR
+bits are zero. GPR f32 arithmetic is performed as IEEE-754 f32 arithmetic,
+not as integer arithmetic on the bit pattern.
 
 #### `cond4` (4 bits) — Integer & Scalar/Vector Compare Conditions
 
@@ -219,7 +262,7 @@ _(For `shri` `0x23`: `type4` = `0` logical right shift, `1` arithmetic right shi
         
     - Bits `[3:2]`: Must be `0`.
         
-    - Bits `[7:4]`: `type4` (`0x8` = `f32`, `0x9` = `f64`).
+    - Bits `[7:4]`: `type4` (`0x8` = VR `f32`, `0x9` = VR `f64`, `0xC` = GPR-held `f32` with `CAP_GPR_TYPES`).
         
 - **C11 Atomics (`atomic.load` `0x33`, `atomic.store` `0x34`, `atomic.cas` `0x35`, `atomic.rmw` `0x36`, `atomic.fence` `0x37`):**
     
@@ -237,9 +280,9 @@ _(For `shri` `0x23`: `type4` = `0` logical right shift, `1` arithmetic right shi
         
     - Bits `[7:2]`: Must be `0`.
         
-- **Scalar Bit-Counts (`clz`/`ctz`/`popcnt` `0x25`):** `0` = `clz`, `1` = `ctz`, `2` = `popcnt`. (All return `64` for input `0` on `clz`/`ctz` so behavior is defined across CPUs.)
+- **Scalar Bit-Counts (`clz`/`ctz`/`popcnt` `0x25`):** `flags8` `0` = `clz`, `1` = `ctz`, `2` = `popcnt`; `type4=0` selects 64-bit input, and `type4=4` selects capability-gated i32 input (counts return 32 for zero).
 
-- **Scalar Rotates (`rol`/`ror` `0x4A`/`0x4B`):** Operate on 64-bit GPR values. `rb` supplies the variable rotate count and is masked by `63`; `type4` and `flags8` must be `0`.
+- **Scalar Rotates (`rol`/`ror` `0x4A`/`0x4B`):** `type4=0` rotates 64-bit GPR values with count masked by `63`; `type4=4` with `CAP_GPR_TYPES` rotates the low 32 bits with count masked by `31`, then zero-extends. `flags8` must be `0`.
 
 - **Byte Swap (`bswap` `0x49`):** `rb` and `flags8` must be `0`. `type4` must select `i32`/`u32` or `i64`/`u64`; the sign interpretation does not change the reversed bit pattern.
 
@@ -251,11 +294,11 @@ _(For `shri` `0x23`: `type4` = `0` logical right shift, `1` arithmetic right shi
     
 - **Explicit FP Rounding (`fround` `0x42`, `vfround` `0x57`):** Bits `[1:0]`: `0` = `floor`, `1` = `ceil`, `2` = `trunc`, `3` = `roundeven`.
     
-- **FP Conversions (`cvt.i2f` `0x45`, `cvt.f2i.sat` `0x46`, `vcvt.i2f` `0x68`, `vcvt.f2i.sat` `0x69`):** `type4` = FP type (`f32`/`f64`); bit `[0]` = `0` signed / `1` unsigned; bits `[2:1]` (scalar `0x45`/`0x46`) = int width (`0`=`i64`, `1`=`i32`, `2`=`i16`, `3`=`i8`); vector `0x68`/`0x69` converts between matching-width lanes (`i32`/`u32` ↔ `f32`, `i64`/`u64` ↔ `f64`).
+- **FP Conversions (`cvt.i2f` `0x45`, `cvt.f2i.sat` `0x46`, `vcvt.i2f` `0x68`, `vcvt.f2i.sat` `0x69`):** `type4` = FP type (`f32`/`f64`); bit `[0]` = `0` signed / `1` unsigned; bits `[2:1]` (scalar `0x45`/`0x46`) = int width (`0`=`i64`, `1`=`i32`, `2`=`i16`, `3`=`i8`); scalar selector `type4=0xC` with `CAP_GPR_TYPES` uses GPR-held f32 input/output. A GPR f32 to signed/unsigned i32 conversion zero-extends its 32-bit result. Vector `0x68`/`0x69` converts between matching-width lanes (`i32`/`u32` ↔ `f32`, `i64`/`u64` ↔ `f64`).
     
 - **`cvt.f2f` (`0x47`):** `type4` = target FP type (`f32` or `f64`, converting from the opposite width).
     
-- **`fselect` (`0x44`):** Bits `[7:4]` = `type4` (`f32` or `f64`); bits `[3:0]` = `0`.
+- **`fselect` (`0x44`):** Bits `[7:4]` = `type4` (`f32`, `f64`, or `f32.gpr` with `CAP_GPR_TYPES`); bits `[3:0]` = `0`. GPR mode selects between GPR-held f32 bit patterns using the condition GPR in the `type4` register field.
     
 - **Vector Bitwise (`0x54`):** Bits `[1:0]`: `0` = `vand`, `1` = `vor`, `2` = `vxor`, `3` = `vnot` (`rb` ignored/`0` for `vnot`).
     
@@ -289,6 +332,9 @@ _(For `shri` `0x23`: `type4` = `0` logical right shift, `1` arithmetic right shi
 - **Vector Gather (`vgather` `0x6D`, requires `CAP_VGATHER`):** `type4` selects matching element and index width (`i32`/`u32`/`f32` = 8 lanes of 32-bit indices and elements; `i64`/`u64`/`f64` = 4 lanes of 64-bit indices and elements). `flags8[1:0]` = `scale` (`0`=×1, `1`=×2, `2`=×4, `3`=×8); `flags8[2]` = `0` unmasked / `1` masked by `vr14` (inactive lanes zeroed and fault-safe); `flags8[3]` = `0` signed index / `1` unsigned index; `flags8[7:4]` must be `0`.
 
 - **Vector 4-Way 8-Bit Dot-Product Accumulate (`vdot4` `0x6E`, `R4`, requires `CAP_AI_ML`):** Computes 8 lanes of 4-element 8-bit dot products accumulated into 32-bit lanes of `vr[rc]` (`vr[rd][k] = vr[rc][k] + sum_{j=0..3} vr[ra][4k+j] * vr[rb][4k+j]`). `flags8[1:0]` selects input/accumulator signedness (`0`=`i8×i8→i32`, `1`=`u8×u8→u32`, `2`=`u8×i8→i32`, `3` illegal); `flags8[2]` selects overflow (`0`=wrapping, `1`=saturating); `flags8[7:3]` must be `0`.
+- **Vector Population Count (`vpopcnt` `0x6F`):** `type4` selects `i8`/`u8` through `i64`/`u64` lane width; each destination lane contains the number of set bits in the corresponding source lane. Signedness is ignored; `rb` and `flags8` must be zero.
+- **Scalar Bit Extract/Deposit (`pext` `0x7B`, `pdep` `0x7C`):** `R3`, `type4 = flags8 = 0`; `pext` packs source bits selected by mask `rb` into contiguous low bits, while `pdep` deposits low source bits into the selected positions of mask `rb`.
+- **Scalar CRC-32C (`crc32c` `0x7D`):** `R3`, `type4` selects 8/16/32/64 source bits (`iN`/`uN` aliases), `flags8 = 0`; feed the low source bytes from `rb`, least-significant byte first, into the raw 32-bit accumulator in `ra`, and zero-extend the updated accumulator to `rd`.
 
 
 _(Note on specification precision: all `flags8` bit assignments above that were previously summarized only at the family level have been fixed to exact bit offsets so assemblers, verifiers, and backends stay wire-compatible. Unused bits in `flags8`, `type4`, and unused register fields must be encoded as `0` and checked by the verifier.)_
@@ -308,7 +354,7 @@ Mnemonic names are assembler-facing spellings. The opcode table and encoding rul
 
 ## 4. Complete Opcode Table (`0x00`–`0xFF`)
 
-All **122 allocated v1.0 opcodes** (116 core + 6 capability-gated) plus reserved ranges. Every opcode uses one of the 6 strictly 32-bit formats (`R4`, `R3`, `I12`, `B12`, `K20`, `J24`).
+All **126 allocated v1.0 opcodes** (120 core + 6 capability-gated) plus reserved ranges. Every opcode uses one of the 6 strictly 32-bit formats (`R4`, `R3`, `I12`, `B12`, `K20`, `J24`).
 
 ### 4.1 `0x00`–`0x0F` · Control Flow, Calls & Traps (16 active)
 
@@ -325,40 +371,42 @@ All **122 allocated v1.0 opcodes** (116 core + 6 capability-gated) plus reserved
 |`0x08`|`call.ind`|`R3`|`ra[, sig16]`|Indirect internal `fastcall` to function pointer in GPR `ra`. `rd = 0` is untyped (bits `15:0` must be `0`); `rd = 1` is typed and checks the target against `.sigs[bits 15:0]` (deterministic trap on mismatch); `rd >= 2` is illegal.|
 |`0x09`|`call.ffi`|`J24`|`off24`|Boundary `extern c` call to `.imports[off24]` (unsigned index).|
 |`0x0A`|`ret`|`J24`|`off24=0`|Return from current function (`r0:r1` / `vr0:vr1`). `off24` must be `0`.|
-|`0x0B`|`set.cond`|`R3`|`rd, ra, rb, flags8`|Writes `0` or `1` to GPR `rd` from integer `ra cond4 rb` (`flags8[3:0] = cond4`).|
+|`0x0B`|`set.cond`|`R3`|`rd, ra, rb, type4, flags8`|Writes `0` or `1` to GPR `rd` from integer `ra cond4 rb` (`flags8[3:0] = cond4`); `type4=0` is i64, `type4=4` is capability-gated i32.|
 |`0x0C`|`select`|`R4`|`rd, ra, rb, rc`|Conditional integer move: `rd = (rc != 0) ? ra : rb`.|
 |`0x0D`|`br.table`|`K20`|`rd, imm20`|Verified jump table: reads unsigned index from GPR `rd`; looks up `.rodata` descriptor at byte offset `imm20` (4-byte aligned); jumps to table entry, or default entry if out of bounds.|
 |`0x0E`|`call.tail`|`J24`|`off24`|Guaranteed tail call to internal `fastcall` function `.funcs[off24]`. Reuses the caller frame and is an unconditional terminator.|
 |`0x0F`|`call.ind.tail`|`R3`|`ra[, sig16]`|Guaranteed indirect tail call to an internal `fastcall` function pointer in GPR `ra`. Uses the same `rd` mode as `call.ind`: `rd = 0` untyped (bits `15:0` must be `0`), `rd = 1` typed against `.sigs[bits 15:0]`, `rd >= 2` illegal.|
 
-### 4.2 `0x10`–`0x27` · Scalar Integer ALU & Bit Manipulation (64-bit, 24 active)
+### 4.2 `0x10`–`0x27` · Scalar Integer ALU & Bit Manipulation (64-bit default, 24 active)
 
 |**Op**|**Mnemonic**|**Fmt**|**Operands**|**Semantics**|
 |---|---|---|---|---|
 |`0x10`|`mov`|`R3`|`rd, ra`|`rd = ra` (`rb`, `type4`, `flags8` = `0`).|
-|`0x11`|`addi`|`I12`|`rd, ra, imm12`|`rd = ra + sext(imm12)` (wraps two's-complement; `type4` = `0`).|
-|`0x12`|`add`|`R3`|`rd, ra, rb`|`rd = ra + rb` (wraps).|
-|`0x13`|`sub`|`R3`|`rd, ra, rb`|`rd = ra - rb` (wraps).|
-|`0x14`|`mul`|`R3`|`rd, ra, rb`|`rd = ra × rb` (low 64 bits, wraps).|
-|`0x15`|`mulh.s`|`R3`|`rd, ra, rb`|High 64 bits of signed 64×64 → 128-bit product.|
-|`0x16`|`mulh.u`|`R3`|`rd, ra, rb`|High 64 bits of unsigned 64×64 → 128-bit product.|
-|`0x17`|`div.s`|`R3`|`rd, ra, rb`|Signed 64-bit divide; **traps** on `rb == 0` or `INT64_MIN / -1`.|
-|`0x18`|`div.u`|`R3`|`rd, ra, rb`|Unsigned 64-bit divide; **traps** on `rb == 0`.|
-|`0x19`|`rem.s`|`R3`|`rd, ra, rb`|Signed 64-bit remainder; **traps** on `rb == 0` or `INT64_MIN % -1`.|
-|`0x1A`|`rem.u`|`R3`|`rd, ra, rb`|Unsigned 64-bit remainder; **traps** on `rb == 0`.|
-|`0x1B`|`and`|`R3`|`rd, ra, rb`|Bitwise AND.|
-|`0x1C`|`or`|`R3`|`rd, ra, rb`|Bitwise OR.|
-|`0x1D`|`xor`|`R3`|`rd, ra, rb`|Bitwise XOR.|
-|`0x1E`|`not`|`R3`|`rd, ra`|Bitwise complement (`~ra`).|
-|`0x1F`|`shl`|`R3`|`rd, ra, rb`|Logical left shift by `(rb & 63)`.|
-|`0x20`|`shr.u`|`R3`|`rd, ra, rb`|Logical right shift by `(rb & 63)`.|
-|`0x21`|`shr.s`|`R3`|`rd, ra, rb`|Arithmetic right shift by `(rb & 63)`.|
-|`0x22`|`shli`|`I12`|`rd, ra, imm12`|Immediate logical left shift by `(imm12 & 63)`.|
-|`0x23`|`shri`|`I12`|`rd, ra, imm12, type4`|Immediate right shift by `(imm12 & 63)` (`type4`: `0` = logical, `1` = arithmetic).|
-|`0x24`|`andi` / `ori` / `xori`|`I12`|`rd, ra, imm12, type4`|Immediate bitwise with `sext(imm12)` (`type4`: `0` = and, `1` = or, `2` = xor).|
-|`0x25`|`clz` / `ctz` / `popcnt`|`R3`|`rd, ra, flags8`|Bit-count ops on 64-bit `ra` (`flags8`: `0`=`clz`, `1`=`ctz`, `2`=`popcnt`).|
+|`0x11`|`addi`|`I12`|`rd, ra, imm12, selector`|Default `type4=0`: 64-bit wrapping add. `type4=4` (`CAP_GPR_TYPES`): add low 32 bits and zero-extend the result.|
+|`0x12`|`add`|`R3`|`rd, ra, rb, type4`|Default `type4=0`: 64-bit wrapping add. `type4=4` (`CAP_GPR_TYPES`): wrapping i32 add, zero-extended.|
+|`0x13`|`sub`|`R3`|`rd, ra, rb, type4`|64-bit wrapping subtract by default; selector `type4=4` performs wrapping i32 subtraction and zero-extends.|
+|`0x14`|`mul`|`R3`|`rd, ra, rb, type4`|Low 64 bits by default; selector `type4=4` returns the low 32 bits of the i32 product, zero-extended.|
+|`0x15`|`mulh.s`|`R3`|`rd, ra, rb, type4`|High 64 bits of signed 64×64 by default; selector `type4=4` returns the high 32 bits of signed i32×i32.|
+|`0x16`|`mulh.u`|`R3`|`rd, ra, rb, type4`|High 64 bits of unsigned 64×64 by default; selector `type4=4` returns the high 32 bits of unsigned u32×u32.|
+|`0x17`|`div.s`|`R3`|`rd, ra, rb, type4`|Signed 64-bit divide by default. Selector `type4=4` performs signed i32 division; traps on zero or `INT32_MIN / -1`.|
+|`0x18`|`div.u`|`R3`|`rd, ra, rb, type4`|Unsigned 64-bit divide by default; selector `type4=4` performs u32 division, trapping on zero.|
+|`0x19`|`rem.s`|`R3`|`rd, ra, rb, type4`|Signed 64-bit remainder by default; selector `type4=4` performs i32 remainder, trapping on zero and returning zero for `INT32_MIN % -1`.|
+|`0x1A`|`rem.u`|`R3`|`rd, ra, rb, type4`|Unsigned 64-bit remainder by default; selector `type4=4` performs u32 remainder, trapping on zero.|
+|`0x1B`|`and`|`R3`|`rd, ra, rb, type4`|Bitwise AND; selector `type4=4` uses low 32 bits and zero-extends.|
+|`0x1C`|`or`|`R3`|`rd, ra, rb, type4`|Bitwise OR; selector `type4=4` uses low 32 bits and zero-extends.|
+|`0x1D`|`xor`|`R3`|`rd, ra, rb, type4`|Bitwise XOR; selector `type4=4` uses low 32 bits and zero-extends.|
+|`0x1E`|`not`|`R3`|`rd, ra, type4`|Bitwise complement; selector `type4=4` complements only the low 32 bits and zero-extends.|
+|`0x1F`|`shl`|`R3`|`rd, ra, rb, type4`|Left shift by `(rb & 63)` by default; selector `type4=4` masks by 31 and zero-extends the low 32-bit result.|
+|`0x20`|`shr.u`|`R3`|`rd, ra, rb, type4`|Logical right shift by `(rb & 63)` by default; selector `type4=4` masks by 31 and zero-extends.|
+|`0x21`|`shr.s`|`R3`|`rd, ra, rb, type4`|Arithmetic right shift by `(rb & 63)` by default; selector `type4=4` interprets low bits as i32, masks by 31, and zero-extends.|
+|`0x22`|`shli`|`I12`|`rd, ra, imm12, selector`|Immediate left shift by `(imm12 & 63)` by default; low selector nibble `4` selects i32 and masks by 31.|
+|`0x23`|`shri`|`I12`|`rd, ra, imm12, selector`|Low selector `0`/`1` selects 64-bit logical/arithmetic; `4`/`5` selects i32 logical/arithmetic, with count masked by 31.|
+|`0x24`|`andi` / `ori` / `xori`|`I12`|`rd, ra, imm12, selector`|Low selector `0`/`1`/`2` selects 64-bit AND/OR/XOR; `4`/`5`/`6` selects i32 AND/OR/XOR. Immediate is sign-extended then truncated to the selected width.|
+|`0x25`|`clz` / `ctz` / `popcnt`|`R3`|`rd, ra, type4, flags8`|Flags `0`/`1`/`2` select the operation. `type4=0` counts 64 bits; `type4=4` (`CAP_GPR_TYPES`) counts 32 bits (`clz.i32`/`ctz.i32` return 32 for zero).|
 |`0x26`|`sext` / `zext`|`R3`|`rd, ra, type4, flags8`|Sign/zero-extend `ra` from `i8`/`i16`/`i32` to 64-bit (`flags8[0]`: `0`=`sext`, `1`=`zext`).|
 |`0x27`|`bitcast.g2v` / `bitcast.v2g`|`R3`|`rd, ra, type4, flags8`|Raw bit-preserving move between GPR and low lane of `vr` (`flags8[0]`: `0`=`bitcast.g2v`, `1`=`bitcast.v2g`).|
+
+`CAP_GPR_TYPES` i32 forms are also available for the register rotates (`0x4A`/`0x4B`) and comparisons (`set.cond`, `0x0B`) using `type4=4`. All such results are zero-extended. Comparisons interpret signed conditions as i32 and unsigned conditions as u32. Existing unsuffixed mnemonics keep their 64-bit behavior.
 
 ### 4.3 `0x28`–`0x37` · Memory, Constants & C11 Atomics (16 active)
 
@@ -406,7 +454,19 @@ All **122 allocated v1.0 opcodes** (116 core + 6 capability-gated) plus reserved
 |`0x4A`|`rol`|`R3`|`rd, ra, rb`|Rotate `ra` left by `(rb & 63)` bits in a 64-bit result.|
 |`0x4B`|`ror`|`R3`|`rd, ra, rb`|Rotate `ra` right by `(rb & 63)` bits in a 64-bit result.|
 
-### 4.5 `0x4C`–`0x6F` · 256-Bit Vector ALU, Masks (`vr14`), Shuffles & Reductions (33 active, 3 reserved)
+For scalar FP opcodes, the ordinary `f32` (`type4=0x8`) and `f64`
+(`type4=0x9`) forms continue to read and write `vr`. With `CAP_GPR_TYPES`,
+selector `type4=0xC` selects GPR-held f32 for `fadd`/`fsub`/`fmul`/`fdiv`,
+`fmadd`/`fmsub`/`fnmadd`/`fnmsub`, `fsqrt`, `fabs`/`fneg`,
+`fcopysign`/`fmin`/`fmax`, `fround`, `fset.cond`, `fselect`,
+`cvt.i2f`, and `cvt.f2i.sat`. These operations perform actual binary32
+arithmetic and produce a zero-extended f32 bit pattern in the destination
+GPR. For `fma` and `fselect`, the selector is `flags8[7:4]`; otherwise it is
+the instruction's `type4` field. `cvt.f2f.f32.gpr` converts VR f64 to GPR
+f32 (`type4=0xC`, `flags8=0`), while `cvt.f2f.gpr.f64` converts GPR f32 to VR
+f64 (`type4=0x9`, `flags8=1`).
+
+### 4.5 `0x4C`–`0x6F` · 256-Bit Vector ALU, Masks (`vr14`), Shuffles & Reductions (36 active)
 
 |**Op**|**Mnemonic**|**Fmt**|**Operands**|**Semantics**|
 |---|---|---|---|---|
@@ -445,9 +505,9 @@ All **122 allocated v1.0 opcodes** (116 core + 6 capability-gated) plus reserved
 |`0x6C`|`vavg`|`R3`|`vr[rd], vr[ra], vr[rb], type4`|Lane-wise rounding average. For each lane, returns `floor((a + b + 1) / 2)` using the mathematical sum, with signed or unsigned lane interpretation from `type4`; `flags8` must be `0`.|
 |`0x6D`|`vgather`|`R3`|`vr[rd], [ra + vr[rb] « scale], type4, flags8`|Indexed vector load (`i32`/`u32`/`f32` or `i64`/`u64`/`f64`, matching index width). `flags8[1:0]`=scale (`1,2,4,8`), `flags8[2]`=masked by `vr14` (inactive lanes zeroed, fault-safe), `flags8[3]`=`0` signed / `1` unsigned index. Requires `CAP_VGATHER`.|
 |`0x6E`|`vdot4`|`R4`|`vr[rd], vr[ra], vr[rb], vr[rc], flags8`|Non-destructive 4-operand 8-bit 4-way dot-product accumulate into 8 × 32-bit lanes (`flags8[1:0]`: `0`=`i8×i8→i32`, `1`=`u8×u8→u32`, `2`=`u8×i8→i32`; `flags8[2]`: `0`=wrap / `1`=sat). Requires `CAP_AI_ML`.|
-|`0x6F`|_(reserved)_|—|—|Illegal in v1.0 verifier. Integer vector division is intentionally omitted; use scalar division or explicit lane-wise lowering.|
+|`0x6F`|`vpopcnt`|`R3`|`vr[rd], vr[ra], type4`|Lane-wise population count for integer types `i8`–`u64`; result is the set-bit count of each source lane. `rb` and `flags8` must be `0`.|
 
-### 4.6 `0x70`–`0xFF` · C/Rust Additions, Core Reserved & Extension/Escape Space (11 active in v1.0)
+### 4.6 `0x70`–`0xFF` · C/Rust Additions, Core Reserved & Extension/Escape Space (14 active in v1.0)
 
 |**Op / Range**|**Mnemonic**|**Fmt**|**Operands**|**Semantics**|
 |---|---|---|---|---|
@@ -462,7 +522,10 @@ All **122 allocated v1.0 opcodes** (116 core + 6 capability-gated) plus reserved
 |`0x78`|`eh.throw.ref`|`R3`|`ra`|Rethrows the opaque `exnref` in GPR `ra`. A null handle traps. Requires `CAP_EH`; unconditional terminator.|
 |`0x79`|`eh.drop`|`R3`|`ra`|Releases the opaque `exnref` in GPR `ra`; a null handle is a no-op. Requires `CAP_EH`.|
 |`0x7A`|`pause`|`J24`|`off24=0`|Spin-loop pause/yield hint. It does not suspend or synchronize execution and must have no externally observable effect; `off24` must be `0`.|
-|`0x7B`–`0x7F`|_(reserved)_|—|—|Reserved core expansion slots (illegal unless explicitly allocated by a later approved specification).|
+|`0x7B`|`pext`|`R3`|`rd, ra, rb`|Parallel bit extract: collect bits of `ra` selected by `rb` into contiguous low bits of `rd`; unused fields must be zero.|
+|`0x7C`|`pdep`|`R3`|`rd, ra, rb`|Parallel bit deposit: distribute low bits of `ra` to positions selected by `rb`; unused fields must be zero.|
+|`0x7D`|`crc32c`|`R3`|`rd, ra, rb, type4`|Update raw CRC-32C accumulator `ra` with the low 8/16/32/64 bits of `rb` (least-significant byte first), selected by integer `type4`; return zero-extended 32-bit state. `flags8` must be zero.|
+|`0x7E`–`0x7F`|_(reserved)_|—|—|Reserved core expansion slots (illegal unless explicitly allocated by a later approved specification).|
 |`0x80`–`0xFD`|_(extensions)_|—|—|Optional extension banks (e.g., `CAP_MATH_EXT`, `CAP_AI_TYPES`). Illegal unless host + `cap_required` match.|
 |`0xFE`|_(v2.0 escape)_|—|—|**Reserved (illegal in v1.0):** Next 32-bit word is inline `imm32` / `f32` constant payload.|
 |`0xFF`|_(v2.0 escape)_|—|—|**Reserved (illegal in v1.0):** Next 32-bit word carries extended sub-opcode, flags, or extra parameters.|
@@ -548,21 +611,25 @@ This guarantee applies only to inactive lanes. It does not validate the base poi
 
 ### 6.1 Internal Calling Convention (`fastcall` — Default)
 
-- **Register Args:** `r0`–`r7` (first 8 integer/pointer arguments) and `vr0`–`vr7` (first 8 scalar FP or 256-bit vector arguments).
+- **Register Args:** `r0`–`r7` (first 8 integer/pointer or `f32.gpr` arguments) and `vr0`–`vr7` (first 8 ordinary scalar FP or 256-bit vector arguments).
     
-- **Register Returns:** `r0`–`r1` (up to 2 integers/pointers or 128-bit value) and `vr0`–`vr1` (up to 2 scalars or 2 × 256-bit vectors).
+- **Register Returns:** `r0`–`r1` (up to 2 integers/pointers or `f32.gpr` values) and `vr0`–`vr1` (up to 2 ordinary scalars or 2 × 256-bit vectors).
     
 - **Caller-Saved (Volatile):** `r0`–`r9`, `vr0`–`vr9`, `vr14` (mask), `vr15` (scratch).
     
 - **Callee-Saved (Preserved):** `r10`–`r13`, `vr10`–`vr13`, and `sp` (`r15`).
     
-- **Overflow Stack Arguments:** Passed right-to-left on the stack, 8-byte aligned (32-byte aligned for 256-bit vectors).
+- **Overflow Stack Arguments:** Passed right-to-left on the stack, 8-byte aligned for GPR-class values (including `f32.gpr`) and 32-byte aligned for 256-bit vectors. `f32.gpr` consumes a GPR argument slot; ordinary `f32` continues to consume a `vr` slot.
     
 - **No Shadow Space & No Red Zone:** Callers never allocate Windows-style 32-byte shadow space, and leaf functions do not rely on a red zone below `sp` (keeping them signal-safe).
     
 - **Uniform Stack Alignment:** `sp` must be **32-byte aligned** at every `call`, `call.ind`, and `call.ffi` boundary so spilled `vr` registers can use aligned 32-byte loads/stores immediately without dynamic realignment prologues.
 
 - **Fixed-Frame Stack Pointer Updates:** The only direct update to `sp` is `addi sp, sp, imm12`; `imm12` must be a multiple of 8. The stack grows toward lower addresses. `.funcs.frame_bytes` is the maximum downward displacement from the function's entry `sp`, rounded up to 32 bytes. A normal `ret` must restore the entry `sp`; a tail call releases the current frame as part of the transfer. Implementations must reject stack accesses outside the allocated guest stack and enforce 32-byte alignment at call boundaries.
+
+Internal exception payloads use the same bank classification: `f32.gpr`
+payload fields are captured/restored in the GPR payload sequence, while
+ordinary `f32` payload fields remain in the vector-register payload sequence.
     
 
 ### 6.2 Boundary Calling Convention (`extern c`)
@@ -583,7 +650,8 @@ The `extern c` marker instructs the compiler/JIT to insert ABI adapters between 
     
 - **v1.0 `extern c` Restrictions:**
     
-    - **Supported by-value arguments and returns:** scalar integer types (`i8`–`u64`), `f32`, `f64`, and pointers. A signature may return at most one such value; a zero-result signature is `void`. Adapters must apply the host ABI's rules for scalar argument classification, extension, register assignment, stack placement, and return values.
+    - **Supported by-value arguments and returns:** scalar integer types (`i8`–`u64`), ordinary `f32`, `f64`, and pointers. A signature may return at most one such value; a zero-result signature is `void`. Adapters must apply the host ABI's rules for scalar argument classification, extension, register assignment, stack placement, and return values.
+    - `f32.gpr` is internal fastcall-only. It is illegal in `extern c` signatures until explicit host-ABI floating-point register marshalling is implemented; it must never be passed as an integer GPR merely because its internal representation uses a GPR.
     - **Aggregates and vectors:** no struct/union/array or `v256` values by value, including aggregate returns. The `.sigs` `struct` descriptor does not define a v1.0 C aggregate layout or ABI classification and must not be used to imply such support. Pass aggregate or SIMD data through pointers instead; the caller and callee must agree on the pointed-to memory layout.
     - **Non-variadic by default** in v1.0 (any future variadic `extern c` import must carry an explicit signature flag).
         
@@ -712,12 +780,14 @@ Because v1.0 instructions are fixed 32-bit, the verifier validates an entire mod
         
 2. **Opcode & Encoding Validity:**
     
-    - Every 32-bit word must decode to an allocated v1.0 opcode (`0x00`–`0x4B`, `0x4C`–`0x6E`, `0x70`–`0x7A`).
+    - Every 32-bit word must decode to an allocated v1.0 opcode (`0x00`–`0x4B`, `0x4C`–`0x6F`, `0x70`–`0x7D`).
         
-    - Reject unallocated opcodes (`0x6F`, `0x7B`–`0x7F`, and `0x6D`/`0x6E`/`0x74`/`0x77`–`0x79` unless their corresponding v1.0 capability is present), extension banks (`0x80`–`0xFD`) unless explicitly supported, and v2.0 escapes (`0xFE`, `0xFF`).
+    - Reject unallocated opcodes (`0x7E`–`0x7F`, and `0x6D`/`0x6E`/`0x74`/`0x77`–`0x79` unless their corresponding v1.0 capability is present), extension banks (`0x80`–`0xFD`) unless explicitly supported, and v2.0 escapes (`0xFE`, `0xFF`).
         
     - Reject unknown `type4`, `cond4`, `flags8` bits, or non-zero unused fields/operands.
         
+    - Require `CAP_GPR_TYPES` for every selector listed in Section 3.4 and for `.sigs` type `0x14`; reject type `0x14` in any `extern c` signature.
+
 3. **Register & Mask Discipline:**
     
     - Reject any direct read or write to `vr15` (backend scratch).
@@ -730,7 +800,7 @@ Because v1.0 instructions are fixed 32-bit, the verifier validates an entire mod
         
     - Validate `vpermute` uses only 32-bit or 64-bit `type4`, and `vfdiv`/`vfsqrt`/`vfma`/`vfround` use only `f32` or `f64`.
 
-    - Validate `prefetch.rd == 0` and `prefetch.type4 == 0`; `bswap` uses only `i32`/`u32`/`i64`/`u64`, with `rb == 0` and `flags8 == 0`; `rol`/`ror` require `rb`, `rd`, and `ra` != `r15`, with `type4 == 0` and `flags8 == 0`.
+    - Validate `prefetch.rd == 0` and `prefetch.type4 == 0`; `bswap` uses only `i32`/`u32`/`i64`/`u64`, with `rb == 0` and `flags8 == 0`; `rol`/`ror` require `rb`, `rd`, and `ra` != `r15`, with `type4` equal to `0` or capability-gated `4`, and `flags8 == 0`.
 
     - Validate `vavg.type4` is an integer type and `flags8 == 0`.
 
@@ -780,6 +850,10 @@ Because v1.0 instructions are fixed 32-bit, the verifier validates an entire mod
 
     - Reject `vdot4` (`0x6E`) unless `CAP_AI_ML` is present and supported. Require `flags8[1:0]` in `{0, 1, 2}`, `flags8[7:3] == 0`, and `rd`/`ra`/`rb`/`rc` in `vr0`–`vr13`.
 
+    - `vpopcnt` (`0x6F`) requires `type4` in `0..=7`, `rb == 0`, `flags8 == 0`, and `rd`/`ra` in `vr0`–`vr13`.
+
+    - `pext`/`pdep` (`0x7B`/`0x7C`) require `type4 == 0`, `flags8 == 0`, a non-`r15` destination, and valid GPR sources. `crc32c` (`0x7D`) requires `type4` in `0..=7`, `flags8 == 0`, a non-`r15` destination, and valid GPR sources.
+
     - Reject `tls.addr`, `.tdata`, or `.tbss` unless `CAP_TLS` is present and supported. `tls.addr.rd != r15`, and `imm20` must be less than `tdata_size + tbss_size`.
 
     - Reject `eh.throw`, `eh.throw.ref`, `eh.drop`, `.tags`, `.eh`, or `.sigs` type `0x13` unless `CAP_EH` is present and supported.
@@ -817,7 +891,7 @@ Because v1.0 instructions are fixed 32-bit, the verifier validates an entire mod
 |---|---|---|---|---|
 |`0x00`|4|`magic`|`u32`|`"KBC\0"` (`0x0043424B` little-endian)|
 |`0x04`|2|`version_major`|`u16`|`1` (breaking revisions)|
-|`0x06`|2|`version_minor`|`u16`|`0` for KBC v1.0 modules (including capability-gated `CAP_TLS`, `CAP_EH`, `CAP_VGATHER`, and `CAP_AI_ML`)|
+|`0x06`|2|`version_minor`|`u16`|`0` for KBC v1.0 modules (including capability-gated `CAP_TLS`, `CAP_EH`, `CAP_VGATHER`, `CAP_AI_ML`, and `CAP_GPR_TYPES`)|
 |`0x08`|8|`cap_required`|`u64`|Bitmask of features host **must** support|
 |`0x10`|8|`cap_optional`|`u64`|Bitmask of optimization hints host may ignore|
 |`0x18`|4|`section_count`|`u32`|Number of 16-byte section directory entries immediately following header at `0x40`|
@@ -847,7 +921,7 @@ Order hot runtime sections first and cold metadata last so release loaders can a
 |**12**|**`.tdata`**|**32-byte**|`CAP_TLS` (v1.0). Initialized TLS template bytes copied into each thread's private TLS block.|
 |**13**|**`.tbss`**|**32-byte** _(runtime)_|`CAP_TLS` (v1.0). Zero-initialized TLS byte count immediately following `.tdata`; 0 bytes are stored on disk.|
 |4|**`.reloc`**|4-byte|Load-time pointer fixups for `.data`, `.rodata`, and `.tdata` (vtables, function pointer arrays, global pointers). Canonical 16-byte record: `target_section: u32`, `target_offset: u32`, `kind: u32` (`0`=`addr_data`, `1`=`addr_bss`, `2`=`addr_rodata`, `3`=`addr_func`), `source_ref: u32` (byte offset or `.funcs` index).|
-|5|**`.sigs`**|4-byte|Deduplicated function signatures: `cc: u8` (`0`=`fastcall`, `1`=`extern c`), `flags: u8` (`0` in v1.x), `arg_count: u8`, `ret_count: u8`, followed by `arg_count` + `ret_count` 1-byte type descriptors (`0x0`–`0x9`, `0x10`=`ptr`, `0x11`=`v256`, `0x12`=`struct`, `CAP_EH` `0x13`=`exnref`), padded to 4-byte alignment.|
+|5|**`.sigs`**|4-byte|Deduplicated function signatures: `cc: u8` (`0`=`fastcall`, `1`=`extern c`), `flags: u8` (`0` in v1.x), `arg_count: u8`, `ret_count: u8`, followed by `arg_count` + `ret_count` 1-byte type descriptors (`0x0`–`0x9`, `0x10`=`ptr`, `0x11`=`v256`, `0x12`=`struct`, `CAP_EH` `0x13`=`exnref`, `CAP_GPR_TYPES` `0x14`=`f32.gpr`), padded to 4-byte alignment. Type `0x14` is internal fastcall-only and is invalid with `cc=1`.|
 |6|**`.imports`**|4-byte|External `extern c` functions resolved by host at load time. 8-byte record: `name_offset: u32` (into `.strings`), `sig_idx: u32` (into `.sigs`).|
 |7|**`.exports`**|4-byte|Functions callable by host. 8-byte record: `name_offset: u32` (into `.strings`), `func_idx: u32` (into `.funcs`).|
 |8|**`.funcs`**|8-byte|One 24-byte record per internal function: `code_word_offset: u32`, `insn_count: u32`, `sig_idx: u32`, `frame_bytes: u32` (multiple of 32), `callee_saved_mask: u32` (bits `10`–`13` = `r10`–`r13`, bits `26`–`29` = `vr10`–`vr13`), `flags: u32` (bit `0` = `extern c` callback/export trampoline required).|
@@ -874,7 +948,12 @@ _(Section IDs and wire layouts for `.reloc`, `.sigs`, `.imports`, `.exports`, `.
 |`8`|`CAP_EH`|Optional v1.0 WebAssembly 3.0-style structured exception handling|`cap_required`|
 |`9`|`CAP_VGATHER`|Optional v1.0 indexed vector gather loads (`vgather` `0x6D`)|`cap_required`|
 |`10`|`CAP_AI_ML`|Optional v1.0 quantized AI/ML dot-product (`vdot4` `0x6E`)|`cap_required`|
-|`11`–`63`|_(reserved)_|Must be `0`|—|
+|`11`|`CAP_GPR_TYPES`|Optional v1.0 typed i32 scalar selectors and GPR-held f32 scalar selectors/signature type `0x14`|`cap_required`|
+|`12`–`63`|_(reserved)_|Must be `0`|—|
+
+`CAP_GPR_TYPES` does not allocate opcodes or change the KBC v1.0 version.
+Modules using it are rejected by hosts that do not advertise this required
+capability.
 
 ### 10.4.1 x86-64 Runtime Feature Dispatch
 
@@ -884,6 +963,8 @@ CPU feature availability is independent of KBC module capabilities. Hosts must d
 |---|---|---|---|
 |`SSE4A`|AMD extended feature flag|Vendor-specific 128-bit insert/extract and non-temporal scalar/vector sequences may replace a measured slow lowering.|Portable XMM/scalar lowering; do not treat SSE4A as SSE4.1 or require SSE4.1 instructions.|
 |`POPCNT`|Standard feature flag|Use `popcnt` for the scalar `popcnt` sub-operation in `clz`/`ctz`/`popcnt` lowering.|Portable bit-count sequence.|
+|`BMI2`|Structured extended feature flag|Use `PEXT`/`PDEP` on Intel CPUs with BMI2 and AMD Zen 3-or-newer family 19h CPUs with BMI2.|Nibble-table software extraction/deposition; avoid slow PEXT/PDEP implementations on pre-Zen-3 AMD CPUs.|
+|`SSE4.2`|Standard feature flag|Use `CRC32` for CRC-32C when present.|Reflected polynomial `0x82F63B78` software update with identical accumulator semantics.|
 |`LZCNT`|Extended feature flag|Use `lzcnt` for scalar `clz`; verify input-zero behavior explicitly and preserve KBC's 64 result.|`bsr` plus 63-minus-result and a zero branch/selected result.|
 |`MOVBE`|Standard feature flag|Use `movbe` for direct big-endian scalar loads/stores or byte-swapping when the host ABI exposes such data.|Portable `bswap` plus load/store sequence.|
 |`CX16`|Standard feature flag|Use `lock cmpxchg16b` for 128-bit compare-and-swap when the host OS and data address permit it.|128-bit host lock emulation or a portable host-provided implementation.|
@@ -1027,6 +1108,9 @@ The capability is required whenever either conversion form is used, and hosts mu
 |**`rol` / `ror` (`0x4A`/`0x4B`)**|Native `ROL`/`ROR`|Native shifted-register `ROR`; left rotate uses right shift/OR|Native Zbb `rol`/`ror`, or shift/OR lowering for base RV64I|
 |**`pause` (`0x7A`)**|`PAUSE`|`YIELD`|`pause` HINT/Zihintpause, or a no-op|
 |**`vavg` (`0x6C`)**|Widening/vector averaging sequences or native selected AVX2 averaging instructions|NEON widening, shifts, and adds|RVV/native lane lowering or portable widening sequence|
+|**`vpopcnt` (`0x6F`)**|AVX2 byte-nibble lookup (`vpshufb`) plus widening pairwise sums|NEON `CNT` plus lane grouping|Scalar popcount per lane or RVV `vcpop.v`|
+|**`pext` / `pdep` (`0x7B`/`0x7C`)**|BMI2 on Intel or AMD Zen 3+; otherwise 4-bit lookup-table emulation|Portable bit-extract/deposit sequence|Portable bit-extract/deposit sequence|
+|**`crc32c` (`0x7D`)**|SSE4.2 `CRC32` when supported; otherwise reflected software update|Portable reflected polynomial update|Portable reflected polynomial update|
 |**`tls.addr` (`CAP_TLS`)**|ELF `fs:`, Mach-O TLV, or PE `.tls`|`TPIDR_EL0` or TLV lowering|Thread-pointer `tp` or host TLS getter|
 |**`eh.throw` / `eh.throw.ref` (`CAP_EH`)**|Compact side-table unwinder or host pending slot|Compact side-table unwinder or host pending slot|Compact side-table unwinder or host pending slot|
 |**`ld.idx` / `st.idx`**|Native SIB (`[ra + rb*scale]`)|Native shifted-register (`[ra, rb, lsl #s]`)|`sh*add` (`Zba`) + `ld`/`st`, or `slli` + `add` + `ld`/`st`|

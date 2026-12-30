@@ -58,14 +58,12 @@ fn specification_lists_every_allocated_v10_opcode_once() {
             continue;
         }
         let opcode = u8::from_str_radix(hex, 16).expect("opcode table cells must be hex");
-        if opcode <= 0x7A && opcode != 0x6F {
+        if opcode <= 0x7D {
             documented.push(opcode);
         }
     }
 
-    let expected = (0x00..=0x7A)
-        .filter(|opcode| *opcode != 0x6F)
-        .collect::<Vec<_>>();
+    let expected = (0x00..=0x7D).collect::<Vec<_>>();
     assert_eq!(documented, expected);
 }
 
@@ -76,7 +74,7 @@ fn verifier_and_disassembler_reject_reserved_opcode_ranges() {
     let valid = assemble(source).expect("baseline module must assemble and verify");
     let code_offset = code_section_offset(&valid);
 
-    for opcode in [0x6F, 0x7B, 0x7F, 0x80, 0xFD, 0xFE, 0xFF] {
+    for opcode in [0x7E, 0x7F, 0x80, 0xFD, 0xFE, 0xFF] {
         let mut invalid = valid.clone();
         invalid[code_offset + 3] = opcode;
         assert!(
@@ -127,6 +125,9 @@ fn assembles_verifies_disassembles_and_executes_scalar_vector_corpus() {
           clz r3, r1
           ctz r3, r1
           popcnt r3, r1
+          pext r3, r1, r2
+          pdep r3, r1, r2
+          crc32c.i64 r3, r1, r2
           sext.i8 r3, r1
           zext.i16 r3, r1
           bitcast.g2v.i64 vr0, r1
@@ -191,6 +192,7 @@ fn assembles_verifies_disassembles_and_executes_scalar_vector_corpus() {
           vcvt.widen.lo.i8 vr0, vr1
           vcvt.narrow.wrap.i16 vr0, vr1, vr2
           vavg.i32 vr0, vr1, vr2
+          vpopcnt.i32 vr0, vr1
           addi r0, r0, 42
           ret
         .end
@@ -201,6 +203,7 @@ fn assembles_verifies_disassembles_and_executes_scalar_vector_corpus() {
     expected_opcodes.extend(0x10..=0x27);
     expected_opcodes.extend(0x38..=0x47);
     expected_opcodes.extend(0x49..=0x6C);
+    expected_opcodes.extend([0x6F, 0x7B, 0x7C, 0x7D]);
     assert_eq!(instruction_opcodes(&first), expected_opcodes);
 
     let mut module = Module::parse(&first).expect("assembled corpus must verify");
@@ -355,6 +358,7 @@ fn roundtrips_control_memory_atomic_and_capability_opcodes() {
     combined.extend(0x10..=0x27);
     combined.extend(0x38..=0x47);
     combined.extend(0x49..=0x6C);
-    let expected = (0x00..=0x7A).filter(|opcode| *opcode != 0x6F).collect();
+    combined.extend([0x6F, 0x7B, 0x7C, 0x7D]);
+    let expected = (0x00..=0x7D).collect();
     assert_eq!(combined, expected);
 }

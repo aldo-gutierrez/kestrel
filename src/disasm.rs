@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 use std::fmt::Write;
 
 use crate::{
-    CAP_AI_ML, CAP_AI_TYPES, CAP_ATOMICS, CAP_EH, CAP_FMA_STRICT, CAP_TLS, CAP_VGATHER, KbcError,
-    Module,
+    CAP_AI_ML, CAP_AI_TYPES, CAP_ATOMICS, CAP_EH, CAP_FMA_STRICT, CAP_GPR_TYPES, CAP_TLS,
+    CAP_VGATHER, KbcError, Module,
 };
 
 const HEADER_SIZE: usize = 64;
@@ -62,6 +62,7 @@ pub fn disassemble(bytes: &[u8]) -> Result<String, KbcError> {
         (CAP_EH, "CAP_EH"),
         (CAP_VGATHER, "CAP_VGATHER"),
         (CAP_AI_ML, "CAP_AI_ML"),
+        (CAP_GPR_TYPES, "CAP_GPR_TYPES"),
     ] {
         if required_caps & bit != 0 {
             writeln!(out, ".cap {name}").unwrap();
@@ -435,8 +436,9 @@ fn disassemble_instruction(word: u32, pc: usize, import_names: &[String]) -> Str
         }
         0x0A => "ret".to_string(),
         0x0B => format!(
-            "set.{} {}, {}, {}",
+            "set.{}{} {}, {}, {}",
             int_cond_name(flags & 0xF),
+            if type4 == 4 { ".i32" } else { "" },
             format_gpr(rd),
             format_gpr(ra),
             format_gpr(rb)
@@ -458,7 +460,12 @@ fn disassemble_instruction(word: u32, pc: usize, import_names: &[String]) -> Str
             }
         }
         0x10 => format!("mov {}, {}", format_gpr(rd), format_gpr(ra)),
-        0x11 => format!("addi {}, {}, {i12_imm}", format_gpr(rd), format_gpr(ra)),
+        0x11 => format!(
+            "addi{} {}, {}, {i12_imm}",
+            if i12_type == 4 { ".i32" } else { "" },
+            format_gpr(rd),
+            format_gpr(ra)
+        ),
         0x12..=0x1D | 0x1F..=0x21 | 0x4A | 0x4B => {
             let name = match op {
                 0x12 => "add",
@@ -481,21 +488,33 @@ fn disassemble_instruction(word: u32, pc: usize, import_names: &[String]) -> Str
                 _ => unreachable!(),
             };
             format!(
-                "{name} {}, {}, {}",
+                "{name}{} {}, {}, {}",
+                if type4 == 4 { ".i32" } else { "" },
                 format_gpr(rd),
                 format_gpr(ra),
                 format_gpr(rb)
             )
         }
-        0x1E => format!("not {}, {}", format_gpr(rd), format_gpr(ra)),
+        0x1E => format!(
+            "not{} {}, {}",
+            if type4 == 4 { ".i32" } else { "" },
+            format_gpr(rd),
+            format_gpr(ra)
+        ),
         0x22 => format!(
-            "shli {}, {}, {}",
+            "shli{} {}, {}, {}",
+            if i12_type == 4 { ".i32" } else { "" },
             format_gpr(rd),
             format_gpr(ra),
             (word >> 4) & 0xFFF
         ),
         0x23 => {
-            let name = if i12_type == 0 { "shri.u" } else { "shri.s" };
+            let name = match i12_type {
+                0 => "shri.u",
+                1 => "shri.s",
+                4 => "shri.u.i32",
+                _ => "shri.s.i32",
+            };
             format!(
                 "{name} {}, {}, {}",
                 format_gpr(rd),
@@ -507,7 +526,10 @@ fn disassemble_instruction(word: u32, pc: usize, import_names: &[String]) -> Str
             let name = match i12_type {
                 0 => "andi",
                 1 => "ori",
-                _ => "xori",
+                2 => "xori",
+                4 => "andi.i32",
+                5 => "ori.i32",
+                _ => "xori.i32",
             };
             format!("{name} {}, {}, {i12_imm}", format_gpr(rd), format_gpr(ra))
         }
@@ -517,8 +539,27 @@ fn disassemble_instruction(word: u32, pc: usize, import_names: &[String]) -> Str
                 1 => "ctz",
                 _ => "popcnt",
             };
+            let name = if type4 == 4 {
+                format!("{name}.i32")
+            } else {
+                name.to_string()
+            };
             format!("{name} {}, {}", format_gpr(rd), format_gpr(ra))
         }
+        0x7B | 0x7C => format!(
+            "{} {}, {}, {}",
+            if op == 0x7B { "pext" } else { "pdep" },
+            format_gpr(rd),
+            format_gpr(ra),
+            format_gpr(rb)
+        ),
+        0x7D => format!(
+            "crc32c.{} {}, {}, {}",
+            type4_name(type4),
+            format_gpr(rd),
+            format_gpr(ra),
+            format_gpr(rb)
+        ),
         0x26 => {
             let name = if flags == 0 { "sext" } else { "zext" };
             format!(
@@ -625,7 +666,16 @@ fn disassemble_instruction(word: u32, pc: usize, import_names: &[String]) -> Str
                 0x41 => "fmax",
                 _ => unreachable!(),
             };
-            format!("{name}.{} vr{rd}, vr{ra}, vr{rb}", type4_name(type4))
+            if type4 == 12 {
+                format!(
+                    "{name}.f32.gpr {}, {}, {}",
+                    format_gpr(rd),
+                    format_gpr(ra),
+                    format_gpr(rb)
+                )
+            } else {
+                format!("{name}.{} vr{rd}, vr{ra}, vr{rb}", type4_name(type4))
+            }
         }
         0x3C | 0x51 => {
             let prefix = if op == 0x3C { "" } else { "v" };
@@ -635,48 +685,115 @@ fn disassemble_instruction(word: u32, pc: usize, import_names: &[String]) -> Str
                 2 => "fnmadd",
                 _ => "fnmsub",
             };
-            format!(
-                "{prefix}{name}.{} vr{rd}, vr{ra}, vr{rb}, vr{type4}",
-                type4_name(flags >> 4)
-            )
+            if op == 0x3C && flags >> 4 == 12 {
+                format!(
+                    "{prefix}{name}.f32.gpr {}, {}, {}, {}",
+                    format_gpr(rd),
+                    format_gpr(ra),
+                    format_gpr(rb),
+                    format_gpr(type4)
+                )
+            } else {
+                format!(
+                    "{prefix}{name}.{} vr{rd}, vr{ra}, vr{rb}, vr{type4}",
+                    type4_name(flags >> 4)
+                )
+            }
         }
-        0x3D => format!("fsqrt.{} vr{rd}, vr{ra}", type4_name(type4)),
+        0x3D => {
+            if type4 == 12 {
+                format!("fsqrt.f32.gpr {}, {}", format_gpr(rd), format_gpr(ra))
+            } else {
+                format!("fsqrt.{} vr{rd}, vr{ra}", type4_name(type4))
+            }
+        }
         0x3E => {
             let name = if flags == 0 { "fabs" } else { "fneg" };
-            format!("{name}.{} vr{rd}, vr{ra}", type4_name(type4))
+            if type4 == 12 {
+                format!("{name}.f32.gpr {}, {}", format_gpr(rd), format_gpr(ra))
+            } else {
+                format!("{name}.{} vr{rd}, vr{ra}", type4_name(type4))
+            }
         }
         0x42 | 0x57 => {
             let name = if op == 0x42 { "fround" } else { "vfround" };
-            format!(
-                "{name}.{}.{} vr{rd}, vr{ra}",
-                round_mode_name(flags & 3),
-                type4_name(type4)
-            )
+            if op == 0x42 && type4 == 12 {
+                format!(
+                    "{name}.{}.f32.gpr {}, {}",
+                    round_mode_name(flags & 3),
+                    format_gpr(rd),
+                    format_gpr(ra)
+                )
+            } else {
+                format!(
+                    "{name}.{}.{} vr{rd}, vr{ra}",
+                    round_mode_name(flags & 3),
+                    type4_name(type4)
+                )
+            }
         }
-        0x43 => format!(
-            "fset.{}.{} {}, vr{ra}, vr{rb}",
-            fp_cond_name(flags & 0xF),
-            type4_name(type4),
-            format_gpr(rd)
-        ),
-        0x44 => format!(
-            "fselect.{} vr{rd}, vr{ra}, vr{rb}, {}",
-            type4_name(flags >> 4),
-            format_gpr(type4)
-        ),
+        0x43 => {
+            if type4 == 12 {
+                format!(
+                    "fset.{}.f32.gpr {}, {}, {}",
+                    fp_cond_name(flags & 0xF),
+                    format_gpr(rd),
+                    format_gpr(ra),
+                    format_gpr(rb)
+                )
+            } else {
+                format!(
+                    "fset.{}.{} {}, vr{ra}, vr{rb}",
+                    fp_cond_name(flags & 0xF),
+                    type4_name(type4),
+                    format_gpr(rd)
+                )
+            }
+        }
+        0x44 => {
+            if flags >> 4 == 12 {
+                format!(
+                    "fselect.f32.gpr {}, {}, {}, {}",
+                    format_gpr(rd),
+                    format_gpr(ra),
+                    format_gpr(rb),
+                    format_gpr(type4)
+                )
+            } else {
+                format!(
+                    "fselect.{} vr{rd}, vr{ra}, vr{rb}, {}",
+                    type4_name(flags >> 4),
+                    format_gpr(type4)
+                )
+            }
+        }
         0x45 => format!(
-            "cvt.i2f.{}.{} vr{rd}, {}",
+            "cvt.i2f.{}.{} {}, {}",
             scalar_cvt_int_name(flags),
             type4_name(type4),
+            if type4 == 12 {
+                format_gpr(rd)
+            } else {
+                format!("vr{rd}")
+            },
             format_gpr(ra)
         ),
         0x46 => format!(
-            "cvt.f2i.sat.{}.{} {}, vr{ra}",
+            "cvt.f2i.sat.{}.{} {}, {}",
             type4_name(type4),
             scalar_cvt_int_name(flags),
-            format_gpr(rd)
+            format_gpr(rd),
+            if type4 == 12 {
+                format_gpr(ra)
+            } else {
+                format!("vr{ra}")
+            }
         ),
-        0x47 => format!("cvt.f2f.{} vr{rd}, vr{ra}", type4_name(type4)),
+        0x47 => match (type4, flags) {
+            (12, 0) => format!("cvt.f2f.f32.gpr {}, vr{ra}", format_gpr(rd)),
+            (9, 1) => format!("cvt.f2f.gpr.f64 vr{rd}, {}", format_gpr(ra)),
+            _ => format!("cvt.f2f.{} vr{rd}, vr{ra}", type4_name(type4)),
+        },
         0x48 => format!("prefetch {}", format_mem_imm(ra, i12_imm)),
         0x49 => format!(
             "bswap.{} {}, {}",
@@ -888,6 +1005,7 @@ fn disassemble_instruction(word: u32, pc: usize, import_names: &[String]) -> Str
             let ovf = if flags & 4 != 0 { "sat" } else { "wrap" };
             format!("vdot4.{mode}.{ovf} vr{rd}, vr{ra}, vr{rb}, vr{type4}")
         }
+        0x6F => format!("vpopcnt.{} vr{rd}, vr{ra}", type4_name(type4)),
         0x70 | 0x71 => {
             let name = if op == 0x70 { "ld.idx" } else { "st.idx" };
             let scale = 1u32 << (flags & 3);
@@ -971,6 +1089,7 @@ fn sig_type_name(t: u8) -> &'static str {
         0x11 => "v256",
         0x12 => "struct",
         0x13 => "exnref",
+        0x14 => "f32.gpr",
         _ => "?",
     }
 }
@@ -989,6 +1108,7 @@ fn type4_name(t: u32) -> &'static str {
         9 => "f64",
         0xA => "f16",
         0xB => "bf16",
+        12 => "f32.gpr",
         _ => "?",
     }
 }

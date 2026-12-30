@@ -19,7 +19,7 @@ workloads and benchmark contract.
 ## Rust reference interpreter
 
 The Rust reference interpreter parses and verifies KBC v1.0 modules before
-execution and implements all 122 allocated v1.0 opcodes (116 core + 6 optional
+execution and implements all 126 allocated v1.0 opcodes (120 core + 6 optional
 v1.0 capability-gated opcodes for `CAP_TLS`, `CAP_EH`, `CAP_VGATHER`, and
 `CAP_AI_ML`) plus `CAP_AI_TYPES` (`f16`/`bf16` ↔ `f32` via `vcvt.widen`/
 `vcvt.narrow`): scalar integer and control-flow instructions, scalar
@@ -32,9 +32,14 @@ constants, load-time relocations, library modules (`entry_func = 0xFFFFFFFF`),
 C11 atomics (`CAP_ATOMICS`) backed by synchronized Rust atomic operations,
 strict single-rounded FMA (`CAP_FMA_STRICT`), and the full v1.0 vector
 instruction set (arithmetic, memory, masked loads/stores, indexed `vgather`,
-quantized 8-bit `vdot4`, masks, conversions, shuffles, permutes,
+quantized 8-bit `vdot4`, lane-wise `vpopcnt`, masks, conversions, shuffles, permutes,
 widening/narrowing including `f16`/`bf16`, rounding averages, and horizontal
-reductions). Modules can resolve imports through the Rust `Host` callback
+reductions). Scalar integer instructions include `pext`, `pdep`, and width-selected
+CRC-32C updates. `CAP_GPR_TYPES` adds capability-gated i32 scalar selectors and
+GPR-held f32 scalar instructions plus the internal `f32.gpr` signature type;
+it reuses reserved selectors without allocating opcodes or changing KBC v1.0.
+Unsuffixed integer operations remain 64-bit, and ordinary f32 signatures and
+scalar FP instructions remain routed through `vr`. Modules can resolve imports through the Rust `Host` callback
 interface (with safe `GuestMemory` read/write access to `.rodata`, globals,
 stack, and TLS memory) or the zero-dependency `HostRegistry` (which binds
 typed Rust and `extern "C" fn` functions directly with signature checking),
@@ -43,9 +48,12 @@ internal calls and `extern c` signatures support stack-overflow arguments,
 while tail calls strictly enforce register-only arguments per the
 specification.
 
-Known scope boundaries: raw dynamic `*const c_void` OS C ABI trampolines are
+Known scope boundaries: `f32.gpr` is internal fastcall-only and is rejected
+for `extern c` signatures; raw dynamic `*const c_void` OS C ABI trampolines are
 deferred to the JIT/AOT backend, and v2.0 (`0xFE`/`0xFF`, `CAP_MATH_EXT`)
-extensions are not implemented. The reference interpreter limits global and
+extensions are not implemented. i32 and GPR-f32 semantics are architecture
+portable, but native ARM64 and RISC-V backends are not implemented in this
+repository. The reference interpreter limits global and
 TLS memory to 256 MiB each, each guest stack to 1 MiB, call depth to 1024, and
 execution to 10 million instructions.
 

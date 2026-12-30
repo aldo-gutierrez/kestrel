@@ -2,7 +2,7 @@
 
 Status reflects the requirements in `SPEC.md`, `ADDENDUM.md`, and `README.md`:
 
-- **Supported**: specified directly by the v1.0 architecture (including optional v1.0 capabilities `CAP_TLS`, `CAP_EH`, `CAP_VGATHER`).
+- **Supported**: specified directly by the v1.0 architecture (including optional v1.0 capabilities `CAP_TLS`, `CAP_EH`, `CAP_VGATHER`, `CAP_AI_TYPES`, `CAP_AI_ML`, and `CAP_GPR_TYPES`).
 - **Planned**: identified in the project description or intended by a capability, but no implementation is specified.
 - **Not specified**: no current specification or implementation claim found.
 - **N/A**: not applicable to that integration model.

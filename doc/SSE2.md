@@ -132,7 +132,8 @@ SSE2 represents a fixed 256-bit KBC vector as two 128-bit XMM halves. Integer ve
 | `pause` | `pause` | 1 | 1-3 | Spin-loop hint only. |
 | `vgather` (`0x6D`, `CAP_VGATHER`) | Extract indices + scalar `mov` + repack 2×XMM | 16-36 | 16-108 | SSE2 has no hardware gather; lower via scalar lane loop while keeping inactive lanes fault-safe. |
 | `vdot4` (`0x6E`, `CAP_AI_ML`) | Split XMM unpack/sign-extend + `pmaddwd` + `paddd` | 18-36 | 18-108 | Exact 32-bit accumulation across both 128-bit halves. |
-| `0x6F`, `0x7B-0x7F` | Illegal | 0 | 0 | Reserved opcode slots must be rejected. |
+| `vpopcnt` / `pext` / `pdep` / `crc32c` | Portable scalar or split-XMM software lowering | — | — | Allocated core opcodes; a backend without specialized lowerings must retain exact portable semantics. |
+| `0x7E-0x7F` | Illegal | 0 | 0 | Remaining reserved core opcode slots must be rejected. |
 | `0x80-0xFD` | Dispatch only when the matching capability is supported | 1-16 | 1-48 | Host feature and extension checks are required. |
 | `0xFE` / `0xFF` | Illegal in v1.0 | 0 | 0 | Reserved escape encodings. |
 | **Optional SSE3: horizontal FP/DAZ operations** | `haddps/haddpd`, `movddup`, `lddqu` | 1-8 | 1-24 | Use only if SSE3 CPUID is present. |

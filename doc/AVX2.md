@@ -1,14 +1,17 @@
 # KBC to AVX2 Mapping
 
-The mappings below assume the x86-64-v3 baseline: AVX2, FMA3, F16C, BMI1 (including TZCNT), BMI2, LZCNT, MOVBE, POPCNT, and SSE4.1/SSE4.2, with 256-bit YMM state enabled by the OS. These instruction-set features are independent CPUID flags, so runtime dispatch should still verify the exact flags used by a generated code path. AVX-512 is the only feature not guaranteed by AVX2/x86-64-v3. It may be detected and used for optional accelerations, but all mappings in this table must remain valid without AVX-512.
+The mapping table describes x86-64-v3-capable implementations (AVX2, FMA3, F16C, BMI1/2, LZCNT, MOVBE, POPCNT, SSE4.1/SSE4.2, and OS-enabled YMM state). The generated AOT program's baseline compilation flags are AVX2/FMA3/F16C; specialized BMI2 and SSE4.2 instructions are guarded by runtime CPUID dispatch. BMI2 PEXT/PDEP are used only on Intel CPUs and AMD family 19h or newer (Zen 3+); older AMD CPUs use the software fallback. AVX-512 is optional and is not required by any mapping in this table.
 
 The table is a lowering specification, not a claim that every row is implemented.
 The initial `kbc aot` C backend lowers scalar integer control flow, arithmetic,
 division/remainder, bit counts, extensions, loads/stores, bitcasts, rotates,
-byte swaps, overflow operations, and address calculations. Its scalar
+byte swaps, overflow operations, and address calculations, including the
+capability-gated i32 selectors. Its scalar
 floating-point lowering covers `f32`/`f64` arithmetic, explicit FMA, square
 root, sign operations, min/max, comparisons, rounding, and integer/float
-conversions. It also emits direct C for direct calls, branch tables, traps,
+conversions, including GPR-held f32 forms implemented by bit-moving between
+64-bit GPRs and host `float` values. GPR f32 results are emitted as
+zero-extended 32-bit bit patterns. It also emits direct C for direct calls, branch tables, traps,
 prefetch hints, and pause; indirect and tail calls are not yet lowered. The
 vector backend lowers all allocated vector opcodes, using AVX2 intrinsics for
 native operations and scalar C fallbacks where the mapping requires more
@@ -16,8 +19,8 @@ complex lane handling. The `cpu_instruction_conformance` program compiles and
 runs a representative encoding of each scalar/FP/vector opcode; it does not
 exhaust all types, flags, or edge cases. Other unsupported opcodes are rejected
 during generation rather than interpreted or silently approximated.
-It currently requires an entry function with no arguments and one integer
-result. It lowers TLS and local-tag exception handling, but rejects imports,
+It currently requires an entry function with no arguments and one GPR-class
+result (an integer or `f32.gpr` bit pattern). It lowers TLS and local-tag exception handling, but rejects imports,
 relocations, and imported exception tags.
 The generated program must be compiled for AVX2, FMA3, and F16C (for example,
 with GCC's `-mavx2 -mfma -mf16c`) and run on an x86-64 machine supporting them.
@@ -66,6 +69,8 @@ math-library functions and must be linked accordingly (for GCC, add `-lm`).
 | `clz` | `lzcnt r64,r64` | 1 | 1-3 | LZCNT is guaranteed by the assumed x86-64-v3 baseline. |
 | `ctz` | `tzcnt r64,r64` | 1 | 1-3 | TZCNT is part of BMI1 and is guaranteed by the assumed baseline. |
 | `popcnt` | `popcnt r64,r64` | 1 | 1-3 | POPCNT is guaranteed by the assumed x86-64-v3 baseline. |
+| `pext` / `pdep` (`0x7B`/`0x7C`) | BMI2 `pext`/`pdep` on Intel or AMD Zen 3+; otherwise 4-bit table emulation | 1-16 | 1-64 | Runtime dispatch checks BMI2 and the CPU vendor/family because pre-Zen-3 AMD implementations are slow. |
+| `crc32c` (`0x7D`) | SSE4.2 `crc32` intrinsic; reflected software fallback otherwise | 1-8 | 1-64 | Runtime dispatch preserves the same raw accumulator semantics on CPUs without SSE4.2. |
 | `sext` | `movsxb`/`movsxw`/`movsxd r64,r/m` | 1 | 1-3 | Source width is selected by `type4`. |
 | `zext` | `movzxb`/`movzxw`/`mov r32,r32` | 1 | 1-3 | The 32-bit `mov` zeroes the upper 64 bits. |
 | `bitcast.g2v` | `vmovq xmm/ymm, r64` | 1-2 | 2-6 | `vmovq` plus lane replication according to `type4`; zero/clear untouched lanes if required. |
@@ -139,6 +144,7 @@ math-library functions and must be linked accordingly (for GCC, add `-lm`).
 | `vcvt.widen` | i8→i16: `vpmovsxbw/vpmovzxbw`; i16→i32; i32→i64; f32→f64; `f16→f32` (`vcvtph2ps` F16C); `bf16→f32` (`vpmovzxwd`+`vpslld 16`) | 1-8 | 2-24 | Low/high half; `f16`/`bf16` require `CAP_AI_TYPES`. |
 | `vcvt.narrow` | `vpackss*/vpackus*` for integers; `vcvtpd2ps`/pair packing for FP; `f32→f16` (`vcvtps2ph` F16C); `f32→bf16` (AVX2 RNE) | 2-10 | 2-30 | Integer saturation is selected by signedness; FP uses RNE (`f32→f16`/`bf16` require `CAP_AI_TYPES`). |
 | `vavg` | u8 `vpavgb`; u16 `vpavgw`; i32/i64 bitwise average sequences | 2-16 | 2-48 | Signed i8/i16 retain scalar handling; wide integer averages avoid overflow using xor/and, shifts, and a rounding correction. |
+| `vpopcnt` (`0x6F`) | `vpshufb` nibble lookup, byte counts, then pairwise widening sums | 4-10 | 4-30 | AVX2 has no packed population-count instruction; implementation preserves per-lane counts for 8/16/32/64-bit integer lanes. |
 | `ld.idx` | `lea r, [base+index*scale]` + `mov` | 2 | 2-6 | Scale is exactly 1/2/4/8; load is unaligned-safe. |
 | `st.idx` | `lea r, [base+index*scale]` + `mov [mem],source` | 2 | 2-6 | Scale is exactly 1/2/4/8; store is unaligned-safe. |
 | `lea.global` | Address pool/TLS or `mov r64,rip-relative` | 1-2 | 2-6 | Load-time relocation patches the global address. |
@@ -152,7 +158,7 @@ math-library functions and must be linked accordingly (for GCC, add `-lm`).
 | `pause` | `pause` | 1 | 1-3 | Spin-loop hint only; no observable synchronization. |
 | `vgather` (`0x6D`, `CAP_VGATHER`) | `vpgatherdd/qq`, `vgatherdps/qpd` (copy `vr14`→`vr15` if masked) | 2-8 | 6-32 | AOT retains a checked scalar loop; signed-i32 AVX2 gather was 29/30 paired wins and was reverted. |
 | `vdot4` (`0x6E`, `CAP_AI_ML`) | AVX-VNNI/INT8 `vpdpb{ss,uu,us}d[s]`; AVX2 fallback: widening `vpmovsxbw`/`vpmovzxbw` + `vpmaddwd` + `vpaddd` | 1-14 | 3-42 | Exact 32-bit sum; do not use raw `vpmaddubsw` when `-128 × -128` saturation can occur. |
-| `0x6F`, `0x7B-0x7F` | Illegal | 0 | 0 | These opcode slots are reserved and must be rejected by the verifier. |
+| `0x7E-0x7F` | Illegal | 0 | 0 | These are the remaining reserved core opcode slots and must be rejected by the verifier. |
 | `0x80-0xFD` | Dispatch only when the matching capability is supported | 1-16 | 1-48 | Use host feature checks and the later extension specification. |
 | `0xFE` / `0xFF` | Illegal in v1.0 | 0 | 0 | Reserved escape encodings; do not emit in v1.0. |
 | **AVX-512 optional: `vload.masked` / `vstore.masked`** | AVX-512BW/F/D/Q masked loads and stores | 1-8 | 1-24 | Accelerates 8/16/32/64-bit masked memory operations; not required for the AVX2 lowering. |

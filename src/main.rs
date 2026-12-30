@@ -154,6 +154,7 @@ fn main() -> ExitCode {
                 (kestrel::CAP_EH, "CAP_EH"),
                 (kestrel::CAP_VGATHER, "CAP_VGATHER"),
                 (kestrel::CAP_AI_ML, "CAP_AI_ML"),
+                (kestrel::CAP_GPR_TYPES, "CAP_GPR_TYPES"),
             ]
             .into_iter()
             .filter_map(|(bit, name)| (caps & bit != 0).then_some(name))
@@ -205,7 +206,7 @@ fn main() -> ExitCode {
                     let mut vr_index = 0usize;
                     for ty in &signature.return_types {
                         match *ty {
-                            0..=7 | 0x10 => {
+                            0..=7 | 0x10 | 0x14 => {
                                 println!("r{gpr_index} = {}", result.gpr[gpr_index]);
                                 gpr_index += 1;
                             }

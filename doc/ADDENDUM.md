@@ -1,6 +1,6 @@
 # Kestrel Bytecode (KBC) — Optional and Future Capability Extensions
 
-This document specifies optional KBC v1.0 capabilities (`CAP_AI_TYPES`, `CAP_TLS`, `CAP_EH`, `CAP_VGATHER`, `CAP_AI_ML`). The mandatory v1.0 instruction set, including its normative addendum changes, is defined in [SPEC.md](SPEC.md). These extensions are gated by `cap_required`; hosts that do not support a required capability must reject the module. Instructions remain fixed-width 32-bit little-endian.
+This document specifies optional KBC v1.0 capabilities (`CAP_AI_TYPES`, `CAP_TLS`, `CAP_EH`, `CAP_VGATHER`, `CAP_AI_ML`, `CAP_GPR_TYPES`). The mandatory v1.0 instruction set, including its normative addendum changes, is defined in [SPEC.md](SPEC.md). These extensions are gated by `cap_required`; hosts that do not support a required capability must reject the module. Instructions remain fixed-width 32-bit little-endian.
 
 ## v1.0 Core Opcode Allocation
 
@@ -15,7 +15,7 @@ The following instructions are core v1.0 opcodes, not capability-gated additions
 |`0x6C`|`vavg`|Integer vector rounding average.|
 |`0x7A`|`pause`|Spin-loop pause/yield hint.|
 
-These allocations plus the optional v1.0 capability opcodes (`vgather` `0x6D`, `CAP_VGATHER`; `vdot4` `0x6E`, `CAP_AI_ML`; `tls.addr` `0x74`, `CAP_TLS`; `eh.throw`/`eh.throw.ref`/`eh.drop` `0x77`–`0x79`, `CAP_EH`) leave **6 unallocated opcode slots** in `0x00`–`0x7F`: `0x6F` and `0x7B`–`0x7F`. Integer vector division is intentionally not an opcode; use scalar `div.s`/`div.u` in a lane loop or explicit lane-wise lowering. Scalar rotates `rol` and `ror` are core v1.0 opcodes `0x4A` and `0x4B`.
+The optional v1.0 capability opcodes are `vgather` (`0x6D`, `CAP_VGATHER`), `vdot4` (`0x6E`, `CAP_AI_ML`), `tls.addr` (`0x74`, `CAP_TLS`), and `eh.throw`/`eh.throw.ref`/`eh.drop` (`0x77`–`0x79`, `CAP_EH`). The remaining reserved slots in `0x00`–`0x7F` are `0x7E` and `0x7F`; `0x6F` is `vpopcnt`, `0x7B` is `pext`, `0x7C` is `pdep`, and `0x7D` is `crc32c`. Integer vector division is intentionally not an opcode; use scalar `div.s`/`div.u` in a lane loop or explicit lane-wise lowering. Scalar rotates `rol` and `ror` are core v1.0 opcodes `0x4A` and `0x4B`.
 
 # Optional Extensions
 
@@ -268,3 +268,27 @@ Vector gather loads read one element for every active vector lane from addresses
 - **`vcvt.widen` (`0x6A`):** `type4 = 0xA` (`f16`) or `0xB` (`bf16`), `flags8[0]` = `0` (low 8 lanes) / `1` (high 8 lanes), `rb = 0` → widens 8 half-precision lanes into 8 `f32` lanes.
 - **`vcvt.narrow` (`0x6B`):** `type4 = 8` (`f32`), `flags8[0]` = `0` (`f32 → f16` RNE) / `1` (`f32 → bf16` RNE) → packs 8 `f32` lanes from `vr[ra]` (low half) and 8 `f32` lanes from `vr[rb]` (high half) into 16 half-precision lanes.
 - **Lowering:** x86-64 F16C (`vcvtph2ps` / `vcvtps2ph`), ARM64 baseline NEON (`fcvtl`/`fcvtl2`, `fcvtn`/`fcvtn2`, and `bfcvtn` on BF16), RISC-V `Zvfhmin` (`vfwcvt.f.f.v` / `vfncvt.f.f.w`), or exact IEEE-754 RNE software fallback.
+
+## `CAP_GPR_TYPES` (Bit `11`) — Typed i32 and GPR-Held f32
+
+This optional v1.0 capability reuses reserved scalar opcode selector fields;
+it adds no opcode IDs and does not change the KBC version. The canonical
+selector encodings and exact behavior are specified in [SPEC.md](SPEC.md),
+Section 3.4.
+
+- **Typed integers:** `.i32` forms of scalar ALU, division/remainder, bitwise,
+  shifts, immediate operations, bit counts, rotates, and `set.cond` consume
+  the low 32 bits and zero-extend results. Signed operations interpret the
+  bits as `i32`; unsigned operations interpret them as `u32`. Signed division
+  traps on `INT32_MIN / -1`; signed remainder returns zero for
+  `INT32_MIN % -1`.
+- **GPR f32:** selector `0xC` denotes an IEEE-754 binary32 bit pattern in the
+  low 32 bits of a GPR. Scalar f32 operations perform actual f32 arithmetic
+  and zero-extend output bits. Existing f32 scalar instructions and signatures
+  continue to use `vr`; `.sigs` type `0x14` (`f32.gpr`) is internal fastcall-only.
+- **Host ABI:** `f32.gpr` is rejected in `extern c` signatures. It must not be
+  marshalled as an integer host argument; host floating-point register
+  marshalling for this descriptor is not implemented.
+- **Backend status:** These semantics are portable. This repository implements
+  them in the reference interpreter and x86-64 AVX2 AOT backend; native ARM64
+  and RISC-V backends are not currently implemented or tested.

@@ -4,6 +4,20 @@ fn module_with_code(code: &[u32]) -> Vec<u8> {
     module_with_memory(code, &[], &[], 0)
 }
 
+fn run_gpr_type_program(body: &str, registers: GuestRegisters) -> Result<GuestRegisters, KbcError> {
+    let source = format!(
+        ".cap CAP_GPR_TYPES\n\
+         .sig main_sig () -> (u64)\n\
+         .entry main\n\
+         .func main main_sig\n\
+         {body}\n\
+         ret\n\
+         .end\n"
+    );
+    let mut module = Module::parse(&assemble(&source)?)?;
+    module.run_with_registers(registers)
+}
+
 fn module_with_import(code: &[u32]) -> Vec<u8> {
     let sigs = [0, 0, 0, 1, 7, 0, 0, 0, 1, 0, 1, 1, 7, 7, 0, 0];
     let imports = [0, 0, 0, 0, 1, 0, 0, 0];
@@ -1388,19 +1402,23 @@ fn covers_fp_rounding_fma_and_saturating_edge_cases() {
     write_fp64(&mut vr, 0, 2.0);
     write_fp64(&mut vr, 1, 3.0);
     write_fp64(&mut vr, 2, 4.0);
-    execute_fp_fma(&mut vr, 3, 0, 1, 2, 0x90).unwrap();
+    let mut regs = [0; 16];
+    execute_fp_fma(&mut vr, &mut regs, 3, 0, 1, 2, 0x90).unwrap();
     assert_eq!(read_fp64(&vr, 3), 10.0);
 
     write_fp32(&mut vr, 4, f32::NAN);
-    assert_eq!(execute_f2i(&vr, 4, 8, 0).unwrap(), 0);
+    assert_eq!(execute_f2i(&vr, &regs, 4, 8, 0).unwrap(), 0);
     write_fp64(&mut vr, 4, f64::INFINITY);
-    assert_eq!(execute_f2i(&vr, 4, 9, 6).unwrap(), i8::MAX as u64);
+    assert_eq!(execute_f2i(&vr, &regs, 4, 9, 6).unwrap(), i8::MAX as u64);
     write_fp64(&mut vr, 4, f64::NEG_INFINITY);
-    assert_eq!(execute_f2i(&vr, 4, 9, 6).unwrap(), i8::MIN as i64 as u64);
-    assert_eq!(execute_f2i(&vr, 4, 9, 7).unwrap(), 0);
+    assert_eq!(
+        execute_f2i(&vr, &regs, 4, 9, 6).unwrap(),
+        i8::MIN as i64 as u64
+    );
+    assert_eq!(execute_f2i(&vr, &regs, 4, 9, 7).unwrap(), 0);
 
     write_fp32(&mut vr, 5, 1.25);
-    execute_f2f(&mut vr, 6, 5, 9).unwrap();
+    execute_f2f(&mut vr, &mut regs, 6, 5, 9, 0).unwrap();
     assert_eq!(read_fp64(&vr, 6), 1.25);
 }
 
@@ -2944,6 +2962,76 @@ fn validates_vdot4_verifier_rules() {
 }
 
 #[test]
+fn executes_new_bit_operations_and_generates_avx2_lowerings() {
+    let source = include_str!("../tests/fixtures/new_bit_instructions.kasm");
+    let binary = assemble(source).unwrap();
+    let mut module = Module::parse(&binary).unwrap();
+
+    let crc_sum = [0xC69F_7B68u32, 0xEBD9_54D6, 0xC461_3A5B, 0xA755_E2F9]
+        .into_iter()
+        .map(u64::from)
+        .sum::<u64>();
+    assert_eq!(module.run().unwrap().r0, 237 + 480 + crc_sum);
+
+    let generated = aot::generate_c(&module).unwrap();
+    assert!(generated.contains("kbc_pext_hw"));
+    assert!(generated.contains("kbc_pdep_soft"));
+    assert!(generated.contains("_mm_crc32_u64"));
+    assert!(generated.contains("_mm256_shuffle_epi8"));
+}
+
+#[test]
+fn pext_and_pdep_match_bitwise_reference_for_sparse_and_dense_masks() {
+    let cases = [
+        (0, 0),
+        (u64::MAX, u64::MAX),
+        (0x0123_4567_89AB_CDEF, 0xF0F0_F0F0_0F0F_0F0F),
+        (0xFEDC_BA98_7654_3210, 0x8000_0000_0000_0001),
+        (0xAAAA_AAAA_AAAA_AAAA, 0x5555_5555_5555_5555),
+        (0xFFFF_0000_FFFF_0000, 0x0000_FFFF_0000_FFFF),
+    ];
+    for (value, mask) in cases {
+        let mut extracted = 0;
+        let mut deposited = 0;
+        let mut packed_bit = 0;
+        for bit in 0..64 {
+            let mask_bit = 1u64 << bit;
+            if mask & mask_bit != 0 {
+                if value & mask_bit != 0 {
+                    extracted |= 1u64 << packed_bit;
+                }
+                if value & (1u64 << packed_bit) != 0 {
+                    deposited |= mask_bit;
+                }
+                packed_bit += 1;
+            }
+        }
+        assert_eq!(
+            pext64(value, mask),
+            extracted,
+            "value={value:#x}, mask={mask:#x}"
+        );
+        assert_eq!(
+            pdep64(value, mask),
+            deposited,
+            "value={value:#x}, mask={mask:#x}"
+        );
+    }
+}
+
+#[test]
+fn validates_new_bit_instruction_encodings() {
+    for word in [
+        (0x6F << 24) | (1 << 20) | (1 << 16) | (8 << 8),
+        (0x7B << 24) | (1 << 20) | (1 << 16) | (1 << 8),
+        (0x7C << 24) | (15 << 20) | (1 << 16) | (2 << 12),
+        (0x7D << 24) | (1 << 20) | (1 << 16) | (2 << 12) | (8 << 8),
+    ] {
+        assert!(Module::parse(&module_with_code(&[word, 0x0A00_0000])).is_err());
+    }
+}
+
+#[test]
 fn executes_f16_and_bf16_widen_and_narrow_with_ieee_rne() {
     // Test edge-case f16/bf16 conversions directly + through KBC vcvt.narrow / vcvt.widen:
     assert_eq!(f16_to_f32(0x3C00), 1.0);
@@ -3189,4 +3277,441 @@ fn aot_generates_tls_and_exception_lowerings() {
     assert!(generated.contains("kbc_exception_take(r[8])"));
     assert!(generated.contains("kbc_exception_release(kbc_exception_take(r[8]))"));
     assert!(generated.contains("kbc_exception_register(*pending)"));
+}
+
+#[test]
+fn typed_i32_operations_wrap_mask_counts_and_zero_extend() {
+    let run_i32 = |instruction: &str, a: u64, b: u64| -> Result<u64, KbcError> {
+        let mut registers = GuestRegisters::default();
+        registers.gpr[1] = a;
+        registers.gpr[2] = b;
+        Ok(run_gpr_type_program(instruction, registers)?.gpr[0])
+    };
+
+    assert_eq!(
+        run_i32(
+            "add.i32 r0, r1, r2",
+            0x1234_5678_FFFF_FFFF,
+            0xABCD_EF01_0000_0001
+        )
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        run_i32("sub.i32 r0, r1, r2", 0, 1).unwrap(),
+        u32::MAX as u64
+    );
+    assert_eq!(
+        run_i32("mul.i32 r0, r1, r2", 0xFFFF_FFFF, 3).unwrap(),
+        0xFFFF_FFFD
+    );
+    assert_eq!(
+        run_i32("mulh.s.i32 r0, r1, r2", 0xFFFF_FFFE, 3).unwrap(),
+        u32::MAX as u64
+    );
+    assert_eq!(
+        run_i32("mulh.u.i32 r0, r1, r2", 0xFFFF_FFFF, 0xFFFF_FFFF).unwrap(),
+        0xFFFF_FFFE
+    );
+    assert_eq!(
+        run_i32("div.s.i32 r0, r1, r2", 0xAAAA_AAAA_FFFF_FFF9, 3).unwrap(),
+        0xFFFF_FFFE
+    );
+    assert_eq!(
+        run_i32("div.u.i32 r0, r1, r2", 0xFFFF_FFFF, 2).unwrap(),
+        0x7FFF_FFFF
+    );
+    assert_eq!(
+        run_i32("rem.s.i32 r0, r1, r2", 0xFFFF_FFF9, 3).unwrap(),
+        u32::MAX as u64
+    );
+    assert_eq!(
+        run_i32("rem.s.i32 r0, r1, r2", 0x8000_0000, 0xFFFF_FFFF).unwrap(),
+        0
+    );
+    assert!(
+        run_i32("div.s.i32 r0, r1, r2", 0x8000_0000, 0xFFFF_FFFF)
+            .unwrap_err()
+            .0
+            .contains("division overflow")
+    );
+    assert!(
+        run_i32("div.u.i32 r0, r1, r2", 10, 0x1_0000_0000)
+            .unwrap_err()
+            .0
+            .contains("division by zero")
+    );
+
+    assert_eq!(run_i32("shl.i32 r0, r1, r2", 0x8000_0001, 33).unwrap(), 2);
+    assert_eq!(
+        run_i32("shr.u.i32 r0, r1, r2", 0x8000_0000, 32).unwrap(),
+        0x8000_0000
+    );
+    assert_eq!(
+        run_i32("shr.s.i32 r0, r1, r2", 0xFFFF_FFF8, 2).unwrap(),
+        0xFFFF_FFFE
+    );
+    assert_eq!(run_i32("shli.i32 r0, r1, 33", 0x8000_0001, 0).unwrap(), 2);
+    assert_eq!(
+        run_i32("shri.s.i32 r0, r1, 2", 0xFFFF_FFF8, 0).unwrap(),
+        0xFFFF_FFFE
+    );
+    assert_eq!(
+        run_i32("andi.i32 r0, r1, 0xFF", 0xABCD_1234, 0).unwrap(),
+        0x34
+    );
+    assert_eq!(
+        run_i32("ori.i32 r0, r1, -1", 0x1234_5678, 0).unwrap(),
+        u32::MAX as u64
+    );
+    assert_eq!(
+        run_i32("xori.i32 r0, r1, 0xFF", 0x1234_12FF, 0).unwrap(),
+        0x1234_1200
+    );
+    assert_eq!(
+        run_i32("addi.i32 r0, r1, 1", u32::MAX as u64, 0).unwrap(),
+        0
+    );
+
+    assert_eq!(
+        run_i32("and.i32 r0, r1, r2", 0xFFFF_0000, 0x1234_5678).unwrap(),
+        0x1234_0000
+    );
+    assert_eq!(
+        run_i32("or.i32 r0, r1, r2", 0x8000_0000, 0x1234).unwrap(),
+        0x8000_1234
+    );
+    assert_eq!(
+        run_i32("xor.i32 r0, r1, r2", 0xFFFF_0000, 0x1234_5678).unwrap(),
+        0xEDCB_5678
+    );
+    assert_eq!(
+        run_i32("not.i32 r0, r1", 0x1234_5678, 0).unwrap(),
+        0xEDCB_A987
+    );
+    assert_eq!(run_i32("clz.i32 r0, r1", 0, 0).unwrap(), 32);
+    assert_eq!(run_i32("ctz.i32 r0, r1", 0, 0).unwrap(), 32);
+    assert_eq!(run_i32("popcnt.i32 r0, r1", 0x8001_0000, 0).unwrap(), 2);
+    assert_eq!(run_i32("rol.i32 r0, r1, r2", 0x8000_0001, 1).unwrap(), 3);
+    assert_eq!(
+        run_i32("ror.i32 r0, r1, r2", 0x8000_0001, 1).unwrap(),
+        0xC000_0000
+    );
+    assert_eq!(
+        run_i32("set.lt.s.i32 r0, r1, r2", 0xFFFF_FFFF, 0).unwrap(),
+        1
+    );
+    assert_eq!(
+        run_i32("set.lt.u.i32 r0, r1, r2", 0xFFFF_FFFF, 0).unwrap(),
+        0
+    );
+    assert_eq!(
+        run_i32("set.eq.i32 r0, r1, r2", 0xFFFF_FFFF_0000_0001, 0x1).unwrap(),
+        1
+    );
+}
+
+#[test]
+fn gpr_f32_operations_use_ieee_values_and_zero_extend_bits() {
+    let mut registers = GuestRegisters::default();
+    registers.gpr[1] = 0xDEAD_BEEF_3FC0_0000;
+    registers.gpr[2] = 0xFFFF_FFFF_4010_0000;
+    let result = run_gpr_type_program("fadd.f32.gpr r1, r1, r2", registers).unwrap();
+    assert_eq!(result.gpr[1], 0x4070_0000);
+
+    for (instruction, expected) in [
+        ("fsub.f32.gpr r0, r1, r2", 4.0f32),
+        ("fmul.f32.gpr r0, r1, r2", 12.0f32),
+        ("fdiv.f32.gpr r0, r1, r2", 3.0f32),
+    ] {
+        let mut registers = GuestRegisters::default();
+        registers.gpr[1] = u64::from(6.0f32.to_bits());
+        registers.gpr[2] = u64::from(2.0f32.to_bits());
+        let result = run_gpr_type_program(instruction, registers).unwrap();
+        assert_eq!(result.gpr[0], u64::from(expected.to_bits()));
+    }
+
+    let a = f32::from_bits(0x3F80_0001);
+    let b = f32::from_bits(0x3F7F_FFFE);
+    let c = -1.0f32;
+    let mut registers = GuestRegisters::default();
+    registers.gpr[1] = u64::from(a.to_bits());
+    registers.gpr[2] = u64::from(b.to_bits());
+    registers.gpr[3] = u64::from(c.to_bits());
+    let result = run_gpr_type_program("fmadd.f32.gpr r1, r1, r2, r3", registers).unwrap();
+    assert_eq!(result.gpr[1], u64::from(a.mul_add(b, c).to_bits()));
+    assert_ne!(result.gpr[1], 0);
+
+    let mut registers = GuestRegisters::default();
+    registers.gpr[1] = u64::from((-0.0f32).to_bits());
+    let result = run_gpr_type_program("fabs.f32.gpr r0, r1", registers.clone()).unwrap();
+    assert_eq!(result.gpr[0], 0);
+    let result = run_gpr_type_program("fneg.f32.gpr r0, r1", registers.clone()).unwrap();
+    assert_eq!(result.gpr[0], 0);
+    registers.gpr[1] = 0;
+    let result = run_gpr_type_program("fneg.f32.gpr r0, r1", registers).unwrap();
+    assert_eq!(result.gpr[0], 0x8000_0000);
+
+    let mut registers = GuestRegisters::default();
+    registers.gpr[1] = u64::from(9.0f32.to_bits());
+    let result = run_gpr_type_program("fsqrt.f32.gpr r0, r1", registers).unwrap();
+    assert_eq!(result.gpr[0], u64::from(3.0f32.to_bits()));
+
+    let mut registers = GuestRegisters::default();
+    registers.gpr[1] = u64::from(3.5f32.to_bits());
+    registers.gpr[2] = u64::from((-0.0f32).to_bits());
+    let result = run_gpr_type_program("fcopysign.f32.gpr r0, r1, r2", registers).unwrap();
+    assert_eq!(result.gpr[0], u64::from((-3.5f32).to_bits()));
+
+    let mut registers = GuestRegisters::default();
+    registers.gpr[1] = u64::from(f32::NAN.to_bits());
+    registers.gpr[2] = u64::from(2.0f32.to_bits());
+    let result = run_gpr_type_program("fmin.f32.gpr r0, r1, r2", registers.clone()).unwrap();
+    assert_eq!(result.gpr[0], u64::from(2.0f32.to_bits()));
+    let result = run_gpr_type_program("fmax.f32.gpr r0, r2, r1", registers).unwrap();
+    assert_eq!(result.gpr[0], u64::from(2.0f32.to_bits()));
+
+    let mut registers = GuestRegisters::default();
+    registers.gpr[1] = u64::from((-0.0f32).to_bits());
+    registers.gpr[2] = u64::from(0.0f32.to_bits());
+    let result = run_gpr_type_program("fmin.f32.gpr r0, r1, r2", registers.clone()).unwrap();
+    assert_eq!(result.gpr[0], 0x8000_0000);
+    let result = run_gpr_type_program("fmax.f32.gpr r0, r1, r2", registers).unwrap();
+    assert_eq!(result.gpr[0], 0);
+
+    let mut registers = GuestRegisters::default();
+    registers.gpr[1] = u64::from(2.5f32.to_bits());
+    let result = run_gpr_type_program("fround.roundeven.f32.gpr r0, r1", registers).unwrap();
+    assert_eq!(result.gpr[0], u64::from(2.0f32.to_bits()));
+
+    let mut registers = GuestRegisters::default();
+    registers.gpr[1] = u64::from(f32::NAN.to_bits());
+    registers.gpr[2] = u64::from(1.0f32.to_bits());
+    assert_eq!(
+        run_gpr_type_program("fset.ne.f32.gpr r0, r1, r2", registers.clone())
+            .unwrap()
+            .gpr[0],
+        1
+    );
+    assert_eq!(
+        run_gpr_type_program("fset.eq.f32.gpr r0, r1, r2", registers)
+            .unwrap()
+            .gpr[0],
+        0
+    );
+
+    let mut registers = GuestRegisters::default();
+    registers.gpr[1] = 0xFFFF_FFFF_3FA0_0000;
+    registers.gpr[2] = 0xABCD_EF01_4020_0000;
+    registers.gpr[3] = 1;
+    let result = run_gpr_type_program("fselect.f32.gpr r0, r1, r2, r3", registers.clone()).unwrap();
+    assert_eq!(result.gpr[0], 0x3FA0_0000);
+    registers.gpr[3] = 0;
+    let result = run_gpr_type_program("fselect.f32.gpr r0, r1, r2, r3", registers).unwrap();
+    assert_eq!(result.gpr[0], 0x4020_0000);
+
+    let mut registers = GuestRegisters::default();
+    registers.gpr[1] = 0xFFFF_FFFF_FFFF_FFFB;
+    let result = run_gpr_type_program("cvt.i2f.i32.f32.gpr r1, r1", registers).unwrap();
+    assert_eq!(result.gpr[1], u64::from((-5.0f32).to_bits()));
+
+    let mut registers = GuestRegisters::default();
+    registers.gpr[1] = u64::from(f32::INFINITY.to_bits());
+    let result = run_gpr_type_program("cvt.f2i.sat.f32.gpr.i32 r1, r1", registers.clone()).unwrap();
+    assert_eq!(result.gpr[1], i32::MAX as u32 as u64);
+    registers.gpr[1] = u64::from(f32::NEG_INFINITY.to_bits());
+    let result = run_gpr_type_program("cvt.f2i.sat.f32.gpr.i32 r0, r1", registers.clone()).unwrap();
+    assert_eq!(result.gpr[0], i32::MIN as u32 as u64);
+    registers.gpr[1] = u64::from(f32::NAN.to_bits());
+    let result = run_gpr_type_program("cvt.f2i.sat.f32.gpr.u32 r0, r1", registers).unwrap();
+    assert_eq!(result.gpr[0], 0);
+
+    let mut registers = GuestRegisters::default();
+    registers.gpr[1] = u64::from(1.25f32.to_bits());
+    let result = run_gpr_type_program("cvt.f2f.gpr.f64 vr0, r1", registers).unwrap();
+    assert_eq!(read_fp64(&result.vector, 0), 1.25);
+    let mut registers = result;
+    registers.vector[0][..8].copy_from_slice(&(-3.5f64).to_bits().to_le_bytes());
+    let result = run_gpr_type_program("cvt.f2f.f32.gpr r0, vr0", registers).unwrap();
+    assert_eq!(result.gpr[0], u64::from((-3.5f32).to_bits()));
+}
+
+#[test]
+fn gpr_type_encodings_require_capability_and_roundtrip_canonically() {
+    let source = include_str!("../examples/programs/gpr_type_conformance.kasm");
+    let binary = assemble(source).unwrap();
+    let disassembled = disassemble(&binary).unwrap();
+    assert_eq!(binary, assemble(&disassembled).unwrap());
+
+    let mut module = Module::parse(&binary).unwrap();
+    let expected_fma = f32::from_bits(0x3F80_0001)
+        .mul_add(f32::from_bits(0x3F7F_FFFE), -1.0)
+        .to_bits();
+    assert_eq!(
+        module.run().unwrap().r0,
+        u64::from(33.0f32.to_bits() ^ expected_fma)
+    );
+    let generated = aot::generate_c(&module).unwrap();
+    assert!(generated.contains("kbc_get_r_f32"));
+    assert!(generated.contains("fmaf("));
+    assert!(generated.contains("kbc_clz32"));
+
+    let typed_without_cap = module_with_code(&[(0x12 << 24) | (4 << 8), 0x0A00_0000]);
+    assert!(
+        Module::parse(&typed_without_cap)
+            .unwrap_err()
+            .0
+            .contains("requires CAP_GPR_TYPES")
+    );
+    let mut invalid_selector = module_with_code(&[(0x12 << 24) | (13 << 8), 0x0A00_0000]);
+    invalid_selector[8..16].copy_from_slice(&CAP_GPR_TYPES.to_le_bytes());
+    assert!(Module::parse(&invalid_selector).is_err());
+
+    let mut missing_signature_cap = assemble(
+        ".cap CAP_GPR_TYPES\n.sig main_sig () -> (f32.gpr)\n.entry main\n.func main main_sig\nret\n.end\n",
+    )
+    .unwrap();
+    missing_signature_cap[8..16].fill(0);
+    assert!(
+        Module::parse(&missing_signature_cap)
+            .unwrap_err()
+            .0
+            .contains("requires CAP_GPR_TYPES")
+    );
+    let extern_gpr_float = assemble(
+        ".cap CAP_GPR_TYPES\n.sig cb_sig extern_c (f32.gpr) -> ()\n.entry none\n.func cb cb_sig extern_c\nret\n.end\n",
+    )
+    .unwrap_err();
+    assert!(
+        extern_gpr_float
+            .0
+            .contains("extern c signature cannot use f32.gpr")
+    );
+}
+
+#[test]
+fn gpr_f32_signatures_follow_gpr_calling_convention_and_exception_payloads() {
+    let direct_source = r#"
+        .cap CAP_GPR_TYPES
+        .sig main_sig () -> (u64)
+        .sig fp_sig (f32.gpr) -> (f32.gpr)
+        .entry main
+        .rodata
+        .align 8
+        input:
+          .u64 0x3FA00000
+        .end
+        .func main main_sig
+          ld.const r0, input
+          call worker
+          ret
+        .end
+        .func worker fp_sig
+          fadd.f32.gpr r0, r0, r0
+          ret
+        .end
+    "#;
+    let direct_binary = assemble(direct_source).unwrap();
+    let direct_disassembly = disassemble(&direct_binary).unwrap();
+    assert_eq!(direct_binary, assemble(&direct_disassembly).unwrap());
+    let mut direct = Module::parse(&direct_binary).unwrap();
+    assert_eq!(direct.run().unwrap().r0, u64::from(2.5f32.to_bits()));
+
+    let indirect_source =
+        direct_source.replace("call worker", "lea.func r8, worker\n  call.ind r8, fp_sig");
+    let mut indirect = Module::parse(&assemble(&indirect_source).unwrap()).unwrap();
+    assert_eq!(indirect.run().unwrap().r0, u64::from(2.5f32.to_bits()));
+
+    let tail_source = r#"
+        .cap CAP_GPR_TYPES
+        .sig result_sig () -> (f32.gpr)
+        .entry main
+        .rodata
+        .align 8
+        input:
+          .u64 0x3FA00000
+        .end
+        .func main result_sig
+          ld.const r0, input
+          call.tail worker
+        .end
+        .func worker result_sig
+          fadd.f32.gpr r0, r0, r0
+          ret
+        .end
+    "#;
+    let mut tail = Module::parse(&assemble(tail_source).unwrap()).unwrap();
+    assert_eq!(
+        tail.run_with_registers(GuestRegisters::default())
+            .unwrap()
+            .gpr[0],
+        u64::from(2.5f32.to_bits())
+    );
+
+    let stack_args = (0..9).map(|_| "f32.gpr").collect::<Vec<_>>().join(", ");
+    let stack_source = format!(
+        ".cap CAP_GPR_TYPES\n\
+         .sig main_sig () -> (u64)\n\
+         .sig worker_sig ({stack_args}) -> (u64)\n\
+         .entry main\n\
+         .func main main_sig frame=32\n\
+           addi r8, r0, 77\n\
+           addi sp, sp, -32\n\
+           st.u64 r8, [sp]\n\
+           call worker\n\
+           addi sp, sp, 32\n\
+           ret\n\
+         .end\n\
+         .func worker worker_sig\n\
+           ld.u64 r0, [sp]\n\
+           ret\n\
+         .end\n"
+    );
+    let mut stack = Module::parse(&assemble(&stack_source).unwrap()).unwrap();
+    assert_eq!(stack.run().unwrap().r0, 77);
+
+    let tail_overflow_args = (0..9).map(|_| "f32.gpr").collect::<Vec<_>>().join(", ");
+    let invalid_tail = format!(
+        ".cap CAP_GPR_TYPES\n\
+         .sig main_sig () -> (u64)\n\
+         .sig worker_sig ({tail_overflow_args}) -> (u64)\n\
+         .entry main\n\
+         .func main main_sig\n\
+           call.tail worker\n\
+         .end\n\
+         .func worker worker_sig\n\
+           ret\n\
+         .end\n"
+    );
+    assert!(
+        assemble(&invalid_tail)
+            .unwrap_err()
+            .0
+            .contains("unsupported signature")
+    );
+
+    let eh_source = r#"
+        .cap CAP_GPR_TYPES CAP_EH
+        .sig main_sig () -> (u64)
+        .sig payload_sig (f32.gpr) -> ()
+        .tag payload payload_sig local
+        .entry main
+        .rodata
+        .align 8
+        payload_value:
+          .u64 0x7FC12345
+        .end
+        .func main main_sig
+          .eh_region try_start try_end { catch payload -> caught }
+        try_start:
+          ld.const r0, payload_value
+          eh.throw payload
+        try_end:
+          ret
+        caught:
+          ret
+        .end
+    "#;
+    let mut exception = Module::parse(&assemble(eh_source).unwrap()).unwrap();
+    assert_eq!(exception.run().unwrap().r0, 0x7FC1_2345);
 }

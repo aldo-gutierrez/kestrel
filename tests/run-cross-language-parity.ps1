@@ -163,6 +163,29 @@ try {
         Write-Host "  matched result=$cResult (C, Rust, KBC interpreter, AOT C)"
     }
 
+    Write-Host 'Building and comparing portable i32/GPR-f32 lowerings...'
+    $typedAsm = Join-Path $programDir 'gpr_type_conformance.kasm'
+    $typedKbc = Join-Path $buildDir 'gpr_type_conformance.kbc'
+    $typedC = Join-Path $buildDir 'gpr_type_conformance_aot.c'
+    $typedExe = Join-Path $buildDir 'gpr_type_conformance_aot.exe'
+    $null = Invoke-Checked -FilePath $kbcExe `
+        -ArgumentList @('asm', $typedAsm, '-o', $typedKbc) `
+        -Label 'Assembling portable i32/GPR-f32 fixture'
+    $null = Invoke-Checked -FilePath $kbcExe `
+        -ArgumentList @('aot', $typedAsm, '-o', $typedC) `
+        -Label 'Generating portable i32/GPR-f32 AOT C'
+    $null = Invoke-Checked -FilePath $GccPath `
+        -ArgumentList @('-std=c11', '-O2', '-mavx2', '-mfma', '-mf16c', $typedC, '-lm', '-o', $typedExe) `
+        -Label 'Compiling portable i32/GPR-f32 AOT C'
+    $typedKbcResult = Get-KbcFingerprint (Invoke-Checked -FilePath $kbcExe `
+        -ArgumentList @('run', $typedKbc) -Label 'Running portable i32/GPR-f32 interpreter fixture')
+    $typedAotResult = Get-ResultFingerprint (Invoke-Checked -FilePath $typedExe `
+        -Label 'Running portable i32/GPR-f32 AOT fixture') 'Portable i32/GPR-f32 AOT'
+    if ($typedKbcResult -cne $typedAotResult) {
+        throw "Portable i32/GPR-f32 result mismatch: KBC=$typedKbcResult AOT=$typedAotResult"
+    }
+    Write-Host "  matched result=$typedKbcResult (KBC interpreter, AOT C)"
+
     Write-Host 'Building and comparing the TLS/EH AOT regression...'
     $capAsm = Join-Path $programDir 'aot_tls_eh.kasm'
     $capKbc = Join-Path $buildDir 'aot_tls_eh.kbc'

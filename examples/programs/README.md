@@ -39,6 +39,9 @@ implementations:
 - `cpu_instruction_conformance.c` — scalar C reference for the expected
   VDOT4/GATHER reduction result.
 - `cpu_instruction_conformance.rs` — Rust reference for the same result.
+- `gpr_type_conformance.kasm` — representative portable i32 and GPR-held f32
+  arithmetic, comparison, and conversion workload used for interpreter/AOT
+  parity.
 - `aot_tls_eh.kasm` — AOT regression fixture for TLS memory access, nested
   exception catches, `exnref` rethrow, and drop; the parity script compiles and
   runs its generated C.
@@ -64,6 +67,8 @@ rustc --edition=2024 examples\programs\particle_simulation.rs -o target\debug\pa
 target\debug\particle_simulation_rs.exe
 cargo run -- asm examples\programs\cpu_instruction_conformance.kasm -o target\debug\cpu_instructions.kbc
 cargo run -- run target\debug\cpu_instructions.kbc
+cargo run -- asm examples\programs\gpr_type_conformance.kasm -o target\debug\gpr_types.kbc
+cargo run -- run target\debug\gpr_types.kbc
 rustc --edition=2024 examples\programs\cpu_instruction_conformance.rs -o target\debug\cpu_instructions_rs.exe
 target\debug\cpu_instructions_rs.exe
 cargo test --test programs host_integration_matches_reference_fingerprint
@@ -110,11 +115,15 @@ gcc -std=c11 -O2 -mavx2 -mfma -mf16c target\debug\cpu_instructions_aot.c -lm -o 
 target\debug\cpu_instructions_aot.exe
 ```
 
-The corpus is a no-purpose smoke test: every scalar/FP/vector instruction
+The CPU corpus is a no-purpose smoke test: every scalar/FP/vector instruction
 opcode appears in the KBC module, but only the VDOT4 and GATHER reductions
 contribute to `result=594`. It checks assembly, AOT generation, compilation,
 and execution; it is not exhaustive coverage of every instruction's lane
 types, flags, or edge cases.
+
+The GPR-type fixture separately exercises capability-gated i32 and GPR-held
+f32 instructions and is compiled and compared by the cross-language parity
+script.
 
 The references print their detailed byte output, summaries, and checksums. Each
 KBC entry returns the same 64-bit result fingerprint as `result=` in its
