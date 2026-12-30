@@ -8,8 +8,8 @@ extern "C" fn host_transform(worker_id: u64, job_index: u64) -> u64 {
 }
 
 #[test]
-fn rle_kbcasm_matches_reference_fingerprint() {
-    let source = include_str!("../examples/programs/rle_codec.kbcasm");
+fn rle_kasm_matches_reference_fingerprint() {
+    let source = include_str!("../examples/programs/rle_codec.kasm");
     let bytes = kestrel::assemble(source).unwrap();
     let mut module = kestrel::Module::parse(&bytes).unwrap();
 
@@ -18,7 +18,7 @@ fn rle_kbcasm_matches_reference_fingerprint() {
 
 #[test]
 fn host_integration_matches_reference_fingerprint() {
-    let source = include_str!("../examples/programs/host_integration.kbcasm");
+    let source = include_str!("../examples/programs/host_integration.kasm");
     let bytes = kestrel::assemble(source).unwrap();
     let mut module = Module::parse(&bytes).unwrap();
     assert_eq!(module.run().unwrap().r0, 0);
@@ -68,7 +68,7 @@ fn host_integration_matches_reference_fingerprint() {
 
 #[test]
 fn ppm_image_pipeline_matches_reference_fingerprint() {
-    let source = include_str!("../examples/programs/ppm_image_pipeline.kbcasm");
+    let source = include_str!("../examples/programs/ppm_image_pipeline.kasm");
     let bytes = kestrel::assemble(source).unwrap();
     let mut module = kestrel::Module::parse(&bytes).unwrap();
 
@@ -77,7 +77,7 @@ fn ppm_image_pipeline_matches_reference_fingerprint() {
 
 #[test]
 fn ppm_image_pipeline_generates_avx2_aot_c() {
-    let source = include_str!("../examples/programs/ppm_image_pipeline.kbcasm");
+    let source = include_str!("../examples/programs/ppm_image_pipeline.kasm");
     let bytes = kestrel::assemble(source).unwrap();
     let module = kestrel::Module::parse(&bytes).unwrap();
 
@@ -89,7 +89,7 @@ fn ppm_image_pipeline_generates_avx2_aot_c() {
 
 #[test]
 fn quantized_mlp_matches_reference_fingerprint() {
-    let source = include_str!("../examples/programs/quantized_mlp.kbcasm");
+    let source = include_str!("../examples/programs/quantized_mlp.kasm");
     let bytes = kestrel::assemble(source).unwrap();
     let mut module = kestrel::Module::parse(&bytes).unwrap();
 
@@ -98,7 +98,7 @@ fn quantized_mlp_matches_reference_fingerprint() {
 
 #[test]
 fn quantized_mlp_generates_aot_c() {
-    let source = include_str!("../examples/programs/quantized_mlp.kbcasm");
+    let source = include_str!("../examples/programs/quantized_mlp.kasm");
     let bytes = kestrel::assemble(source).unwrap();
     let module = kestrel::Module::parse(&bytes).unwrap();
 
@@ -109,7 +109,7 @@ fn quantized_mlp_generates_aot_c() {
 
 #[test]
 fn particle_simulation_matches_reference_fingerprint() {
-    let source = include_str!("../examples/programs/particle_simulation.kbcasm");
+    let source = include_str!("../examples/programs/particle_simulation.kasm");
     let bytes = kestrel::assemble(source).unwrap();
     let mut module = kestrel::Module::parse(&bytes).unwrap();
 
@@ -118,7 +118,7 @@ fn particle_simulation_matches_reference_fingerprint() {
 
 #[test]
 fn particle_simulation_generates_fp_aot_c() {
-    let source = include_str!("../examples/programs/particle_simulation.kbcasm");
+    let source = include_str!("../examples/programs/particle_simulation.kasm");
     let bytes = kestrel::assemble(source).unwrap();
     let module = kestrel::Module::parse(&bytes).unwrap();
 
@@ -129,8 +129,8 @@ fn particle_simulation_generates_fp_aot_c() {
 }
 
 #[test]
-fn rle_kbcasm_generates_direct_aot_c() {
-    let source = include_str!("../examples/programs/rle_codec.kbcasm");
+fn rle_kasm_generates_direct_aot_c() {
+    let source = include_str!("../examples/programs/rle_codec.kasm");
     let bytes = kestrel::assemble(source).unwrap();
     let module = kestrel::Module::parse(&bytes).unwrap();
 
@@ -321,7 +321,7 @@ words_b:
 
 #[test]
 fn cpu_instruction_conformance_runs_in_interpreter_and_generates_aot() {
-    let source = include_str!("../examples/programs/cpu_instruction_conformance.kbcasm");
+    let source = include_str!("../examples/programs/cpu_instruction_conformance.kasm");
     let bytes = kestrel::assemble(source).unwrap();
     let mut module = kestrel::Module::parse(&bytes).unwrap();
 

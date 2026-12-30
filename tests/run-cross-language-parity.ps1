@@ -108,7 +108,7 @@ try {
         Write-Host "Building and comparing $name..."
         $sourceC = Join-Path $programDir "$name.c"
         $sourceRs = Join-Path $programDir "$name.rs"
-        $sourceAsm = Join-Path $programDir "$name.kbcasm"
+        $sourceAsm = Join-Path $programDir "$name.kasm"
         $cExe = Join-Path $buildDir "${name}_c.exe"
         $rsExe = Join-Path $buildDir "${name}_rs.exe"
         $kbcFile = Join-Path $buildDir "$name.kbc"
@@ -164,7 +164,7 @@ try {
     }
 
     Write-Host 'Building and comparing the TLS/EH AOT regression...'
-    $capAsm = Join-Path $programDir 'aot_tls_eh.kbcasm'
+    $capAsm = Join-Path $programDir 'aot_tls_eh.kasm'
     $capKbc = Join-Path $buildDir 'aot_tls_eh.kbc'
     $capC = Join-Path $buildDir 'aot_tls_eh_aot.c'
     $capExe = Join-Path $buildDir 'aot_tls_eh_aot.exe'
@@ -184,7 +184,7 @@ try {
     Write-Host 'Building and comparing the host-integration references...'
     $hostC = Join-Path $programDir 'host_integration.c'
     $hostRs = Join-Path $programDir 'host_integration.rs'
-    $hostAsm = Join-Path $programDir 'host_integration.kbcasm'
+    $hostAsm = Join-Path $programDir 'host_integration.kasm'
     $hostCExe = Join-Path $buildDir 'host_integration_c.exe'
     $hostRsExe = Join-Path $buildDir 'host_integration_rs.exe'
     $hostKbc = Join-Path $buildDir 'host_integration.kbc'

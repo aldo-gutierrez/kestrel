@@ -1,12 +1,11 @@
 # kestrel
 Kestrel VM
 
-Kestrel is a portable, low-level CPU bytecode format called Kestrel Bytecode (KBC). It provides a deterministic, fixed-width binary target for compiling and running code across x86-64, ARM64, and RISC-V (RV64GC with RVV 1.0, minimum VLEN 128 bits) using interpreters, JITs, or AOT compilers.
+Kestrel is an experimental project for a portable, low-level CPU bytecode format called Kestrel Bytecode (KBC). KBC is designed as a deterministic, fixed-width binary target. This repository currently provides the KBC v1.0 specification, a Rust reference interpreter, an assembler and disassembler, a verifier, and an x86-64 AVX2 AOT-to-C backend.
 
-Kestrel's interpreter and JIT can be very small and fast because every instruction is fixed-width, modules are statically verified in a linear pass, and backend lowering is straightforward across supported CPUs.
-C and Rust code can be compiled into KBC. The project plans to support running .NET CLR, Java Virtual Machine bytecode, Python, PHP, WebAssembly, and other bytecode formats on top of KBC, with future bytecode-to-bytecode translation.
+The fixed-width instructions and linear-pass verification are intended to make KBC straightforward to implement. This repository does not yet include a JIT or C, C++, or Rust source-to-KBC compiler frontend. The C and Rust programs in `examples/programs` are standalone reference workloads, not compiler frontends. Native AOT generation currently targets AVX2 through generated C; ARM64 and RISC-V native backends are not implemented.
 
-KBC can also be translated into C as a separate AOT route, potentially using portable SIMD through SIMDe (C) or Google Highway (C++), then compiled by an existing C/C++ toolchain.
+The project roadmap includes exploring support for running .NET CLR, Java Virtual Machine bytecode, Python, PHP, WebAssembly, and other bytecode formats on top of KBC, as well as future bytecode-to-bytecode translation. These are planned directions, not capabilities provided by the current implementation.
 
 See
 
@@ -52,7 +51,7 @@ execution to 10 million instructions.
 
 ```text
 cargo test
-cargo run -- asm path\to\program.kbcasm -o path\to\module.kbc
+cargo run -- asm path\to\program.kasm -o path\to\module.kbc
 cargo run -- disasm path\to\module.kbc
 cargo run -- verify path\to\module.kbc
 cargo run -- info path\to\module.kbc
@@ -95,7 +94,7 @@ have to be on `PATH` when invoked through `$gcc`. From the repository root,
 generate and build the RLE program in the same PowerShell session:
 
 ```powershell
-cargo run --release -- aot examples\programs\rle_codec.kbcasm -o "$env:TEMP\rle_codec_aot.c"
+cargo run --release -- aot examples\programs\rle_codec.kasm -o "$env:TEMP\rle_codec_aot.c"
 & $gcc -std=c11 -O2 -mavx2 -mfma -mf16c "$env:TEMP\rle_codec_aot.c" -o "$env:TEMP\rle_codec_aot.exe"
 & "$env:TEMP\rle_codec_aot.exe"
 ```

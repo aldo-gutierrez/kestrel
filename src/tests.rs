@@ -3054,7 +3054,7 @@ fn executes_end_to_end_int8_q8_block_dot_product_with_f16_scale() {
 }
 
 #[test]
-fn assembles_and_roundtrips_kbcasm_programs() {
+fn assembles_and_roundtrips_kasm_programs() {
     let factorial_src = r#"
             ; Compute 6! = 720 using a loop and labels
             .checksum crc32c
@@ -3176,7 +3176,7 @@ fn validates_crc32c_when_present() {
 
 #[test]
 fn aot_generates_tls_and_exception_lowerings() {
-    let source = include_str!("../examples/programs/aot_tls_eh.kbcasm");
+    let source = include_str!("../examples/programs/aot_tls_eh.kasm");
     let mut module = Module::parse(&assemble(source).unwrap()).unwrap();
     assert_eq!(module.run().unwrap().r0, 42);
 

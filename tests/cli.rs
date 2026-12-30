@@ -143,10 +143,10 @@ fn cli_reports_v10_capabilities_and_runs_vdot4_module() {
 }
 
 #[test]
-fn cli_assembles_disassembles_and_runs_kbcasm() {
+fn cli_assembles_disassembles_and_runs_kasm() {
     let id = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
     let asm_path =
-        std::env::temp_dir().join(format!("kestrel-cli-{}-{id}.kbcasm", std::process::id()));
+        std::env::temp_dir().join(format!("kestrel-cli-{}-{id}.kasm", std::process::id()));
     let bin_path =
         std::env::temp_dir().join(format!("kestrel-cli-{}-{id}.kbc", std::process::id()));
     fs::write(

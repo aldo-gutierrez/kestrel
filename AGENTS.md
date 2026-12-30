@@ -19,7 +19,7 @@ Build the KBC CLI and assemble/run a program with:
 
 ```powershell
 cargo build --bin kbc
-target\debug\kbc.exe asm examples\programs\rle_codec.kbcasm -o target\debug\rle_codec.kbc
+target\debug\kbc.exe asm examples\programs\rle_codec.kasm -o target\debug\rle_codec.kbc
 target\debug\kbc.exe run target\debug\rle_codec.kbc
 ```
 
@@ -52,7 +52,7 @@ For a one-off C or AOT build, set `$gcc` to the compiler path found using
 ```powershell
 & $gcc -std=c11 -O2 examples\programs\rle_codec.c -o target\debug\rle_codec_c.exe
 target\debug\rle_codec_c.exe
-cargo run -- aot examples\programs\rle_codec.kbcasm -o target\debug\rle_codec_aot.c
+cargo run -- aot examples\programs\rle_codec.kasm -o target\debug\rle_codec_aot.c
 & $gcc -std=c11 -O2 -mavx2 -mfma -mf16c target\debug\rle_codec_aot.c -lm -o target\debug\rle_codec_aot.exe
 target\debug\rle_codec_aot.exe
 ```

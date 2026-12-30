@@ -8,8 +8,8 @@ fn usage() -> ExitCode {
     eprintln!("  kbc run <module.kbc>");
     eprintln!("  kbc verify <module.kbc>");
     eprintln!("  kbc info <module.kbc>");
-    eprintln!("  kbc asm <input.kbcasm> [-o <output.kbc>]");
-    eprintln!("  kbc aot <input.kbcasm> [-o <output.c>]");
+    eprintln!("  kbc asm <input.kasm> [-o <output.kbc>]");
+    eprintln!("  kbc aot <input.kasm> [-o <output.c>]");
     eprintln!("  kbc disasm <module.kbc>");
     ExitCode::from(2)
 }
