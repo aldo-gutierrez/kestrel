@@ -38,8 +38,9 @@ The suite currently checks:
   conversion of every 16-bit input pattern. A generated differential corpus
   covers `vdot4`, `vpopcnt`, byte multiplication and shuffles, 32-bit add
   reductions, saturating conversions, integer add/subtract and sign operations,
-  widening/narrowing, i64 shifts, bitwise operations, and zip/unzip across
-  widths, modes, and register aliases. Gather checks cover permutations,
+  widening/narrowing, i64 multiplication and shifts, bitwise operations, and
+  dependent select, masked-memory, and zip/unzip sequences across widths,
+  modes, and register aliases. Gather checks cover permutations,
   duplicates, signed and unsigned indices, partial masks, unaligned addresses,
   boundary fallbacks, and out-of-bounds traps. F32 min/max checks include NaNs,
   signed zeros, infinities, and subnormals. The parity runner also checks

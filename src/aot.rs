@@ -2089,7 +2089,7 @@ fn emit_instruction(
                     output,
                     pc,
                     instruction,
-                    arm64_add_in_bitwise_chain(module, function, pc, instruction),
+                    arm64_add_in_vector_chain(module, function, pc, instruction),
                 )?
             {
                 crate::aot_x86::emit_vector_instruction(
@@ -2258,7 +2258,7 @@ fn emit_instruction(
     Ok(())
 }
 
-fn arm64_add_in_bitwise_chain(
+fn arm64_add_in_vector_chain(
     module: &Module,
     function: &Function,
     pc: usize,
@@ -2273,15 +2273,21 @@ fn arm64_add_in_bitwise_chain(
         .checked_sub(1)
         .map(|index| Instruction::decode(words[index]));
     let next = words.get(pc + 1).copied().map(Instruction::decode);
-    // Keep dependent logic and add operations in NEON without changing isolated adds.
+    // Keep dependent NEON operations together without changing isolated adds.
     previous.is_some_and(|op| {
-        op.opcode == 0x54
+        matches!(op.opcode, 0x31 | 0x54 | 0x5E | 0x62 | 0x63)
             && op.vector_bytes == instruction.vector_bytes
             && (op.rd() == instruction.ra() || op.rd() == instruction.rb())
     }) || next.is_some_and(|op| {
-        op.opcode == 0x54
-            && op.vector_bytes == instruction.vector_bytes
-            && (op.ra() == instruction.rd() || (op.flags() != 3 && op.rb() == instruction.rd()))
+        op.vector_bytes == instruction.vector_bytes
+            && match op.opcode {
+                0x32 => op.rd() == instruction.rd(),
+                0x54 => {
+                    op.ra() == instruction.rd() || (op.flags() != 3 && op.rb() == instruction.rd())
+                }
+                0x5E | 0x62 | 0x63 => op.ra() == instruction.rd() || op.rb() == instruction.rd(),
+                _ => false,
+            }
     })
 }
 

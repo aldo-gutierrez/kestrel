@@ -115,6 +115,24 @@ fn arm64_logic_and_checked_gather_fixtures() {
 }
 
 #[test]
+fn arm64_vector_chains_multiply_and_shift() {
+    let bytes = kestrel::assemble(&arm64_vector_fastpaths::vector_chain_source()).unwrap();
+    let mut module = Module::parse(&bytes).unwrap();
+    assert_eq!(module.run().unwrap().r0, 0xcfed_6d1a_50cb_8fc3);
+    let generated = kestrel::aot::generate_c_for(&module, kestrel::aot::AotCpu::Arm64).unwrap();
+    for intrinsic in [
+        "kbc_mul_a_",
+        "vshlq_s64(",
+        "vandq_u64(",
+        "vreinterpretq_u8_u32(vaddq_u32(",
+        "kbc_can_read(",
+        "kbc_can_write(",
+    ] {
+        assert!(generated.contains(intrinsic), "missing {intrinsic}");
+    }
+}
+
+#[test]
 fn arm64_isolated_i32_add_keeps_existing_lowering() {
     let source = "\
 .sig main_sig () -> (u64)
@@ -294,6 +312,12 @@ fn vector_ray_scene_matches_reference_image() {
         "../examples/programs/ray_scene/ray_scene.kasm"
     ))
     .unwrap();
+    let disassembled = kestrel::disassemble(&bytes).unwrap();
+    assert!(disassembled.contains("(ptr, v256, v256)"));
+    assert!(!disassembled.contains(".v128"));
+    for register in 0..3 {
+        assert!(disassembled.contains(&format!("vextract.i32 r6, vr{register}[7]")));
+    }
     let mut module = Module::parse(&bytes).unwrap();
     let mut host = SceneHost {
         images: Vec::new(),

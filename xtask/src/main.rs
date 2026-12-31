@@ -187,6 +187,10 @@ fn check_arm64_targets(
             "arm64_logic_gather",
             arm64_vector_fastpaths::logic_gather_source(),
         ),
+        (
+            "arm64_vector_chains",
+            arm64_vector_fastpaths::vector_chain_source(),
+        ),
     ] {
         fs::write(build_dir.join(format!("{name}.kasm")), source)
             .map_err(|error| format!("writing {name} fixture: {error}"))?;
@@ -201,6 +205,7 @@ fn check_arm64_targets(
         "arm64_vector_optimizations",
         "arm64_f32_minmax",
         "arm64_logic_gather",
+        "arm64_vector_chains",
     ]) {
         let source = if matches!(
             name,
@@ -209,6 +214,7 @@ fn check_arm64_targets(
                 | "arm64_vector_optimizations"
                 | "arm64_f32_minmax"
                 | "arm64_logic_gather"
+                | "arm64_vector_chains"
         ) {
             build_dir.join(format!("{name}.kasm"))
         } else {

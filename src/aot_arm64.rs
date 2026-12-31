@@ -122,6 +122,31 @@ pub(crate) fn emit_vector_instruction(
                 format!("vmulq_u8({a}, {b})")
             });
         }
+        0x4F if matches!(instruction.type4(), 6 | 7) => {
+            for lane in 0..vector_bytes / 8 {
+                writeln!(
+                    output,
+                    "    uint64_t kbc_mul_a_{pc}_{lane}, kbc_mul_b_{pc}_{lane};\n\
+                     \x20   memcpy(&kbc_mul_a_{pc}_{lane}, vr[{ra}] + {}u, 8u);\n\
+                     \x20   memcpy(&kbc_mul_b_{pc}_{lane}, vr[{rb}] + {}u, 8u);",
+                    lane * 8,
+                    lane * 8
+                )
+                .unwrap();
+            }
+            for lane in 0..vector_bytes / 8 {
+                writeln!(
+                    output,
+                    "    const uint64_t kbc_mul_result_{pc}_{lane} = kbc_mul_a_{pc}_{lane} * kbc_mul_b_{pc}_{lane};\n\
+                     \x20   memcpy(vr[{rd}] + {}u, &kbc_mul_result_{pc}_{lane}, 8u);",
+                    lane * 8
+                )
+                .unwrap();
+            }
+            if vector_bytes == 16 {
+                writeln!(output, "    memset(vr[{rd}] + 16u, 0, 16u);").unwrap();
+            }
+        }
         0x53 if instruction.type4() <= 7 => {
             let bits = vector_width(instruction.type4()).expect("verified integer type") * 8;
             let negate = instruction.flags() & 1 != 0;
@@ -170,6 +195,13 @@ pub(crate) fn emit_vector_instruction(
             emit_unary_halves(output, pc, rd, ra, vector_bytes, |input| {
                 format!(
                     "vreinterpretq_u8_s64(vshlq_s64(vreinterpretq_s64_u8({input}), kbc_shift_count_{pc}))"
+                )
+            });
+        }
+        0x59 if instruction.type4() == 6 && instruction.flags() == 2 => {
+            emit_binary_halves(output, pc, rd, ra, rb, vector_bytes, |a, b| {
+                format!(
+                    "vreinterpretq_u8_s64(vshlq_s64(vreinterpretq_s64_u8({a}), vnegq_s64(vreinterpretq_s64_u64(vandq_u64(vreinterpretq_u64_u8({b}), vdupq_n_u64(63))))))"
                 )
             });
         }

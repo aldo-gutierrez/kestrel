@@ -52,6 +52,11 @@ shift_count_max:
 shift_count_high:
   .u64 0x8000000000000041
 .align 32
+shift_lanes:
+  .u64 0, 1, 63, 64
+shift_lanes_edges:
+  .u64 65, 127, 0xffffffffffffffff, 0x8000000000000040
+.align 32
 poison:
   .u64 0xfedcba9876543210, 0x0123456789abcdef, 0xa5a5a5a5a5a5a5a5, 0x5a5a5a5a5a5a5a5a
 fnv_offset:
@@ -250,6 +255,96 @@ pub fn minmax_source() -> String {
                     }
                 }
             }
+        }
+    }
+    source.push_str("  mov r0, r10\n  ret\n.end\n");
+    source
+}
+
+pub fn vector_chain_source() -> String {
+    let mut source = PREAMBLE.to_owned();
+    for suffix in ["", ".v128"] {
+        for ty in ["i64", "u64"] {
+            for destination in [1, 2, 4] {
+                let operation = format!("vmul.{ty}{suffix} vr{destination}, vr1, vr2");
+                probe(
+                    &mut source,
+                    &operation,
+                    destination,
+                    "integer_edges",
+                    "sample_b",
+                );
+            }
+            for destination in [1, 4] {
+                let operation = format!("vmul.{ty}{suffix} vr{destination}, vr1, vr1");
+                probe(
+                    &mut source,
+                    &operation,
+                    destination,
+                    "integer_edges",
+                    "sample_b",
+                );
+            }
+        }
+        for counts in ["shift_lanes", "shift_lanes_edges"] {
+            for destination in [1, 2, 4] {
+                let operation = format!("vshift.vr.sra.i64{suffix} vr{destination}, vr1, vr2");
+                probe(
+                    &mut source,
+                    &operation,
+                    destination,
+                    "integer_edges",
+                    counts,
+                );
+            }
+        }
+        for destination in [1, 4] {
+            let operation = format!("vshift.vr.sra.i64{suffix} vr{destination}, vr1, vr1");
+            probe(
+                &mut source,
+                &operation,
+                destination,
+                "integer_edges",
+                "sample_b",
+            );
+        }
+        for mask in [0, 5, 15, 85, 255] {
+            writeln!(
+                source,
+                "  xor r5, r5, r5\n  addi r5, r5, {mask}\n  vmask.from_gpr.i32{suffix} vr14, r5"
+            )
+            .unwrap();
+            for destination in [1, 2, 4] {
+                let operation = format!(
+                    "vselect.i32{suffix} vr{destination}, vr1, vr2\n  vadd.i32{suffix} vr{destination}, vr{destination}, vr2"
+                );
+                probe(&mut source, &operation, destination, "sample_a", "sample_b");
+            }
+        }
+        for destination in [1, 2, 4] {
+            let operation = format!(
+                "vzip.lo.i32{suffix} vr{destination}, vr1, vr2\n  vunzip.hi.i32{suffix} vr2, vr{destination}, vr1\n  vadd.i32{suffix} vr{destination}, vr{destination}, vr2"
+            );
+            probe(&mut source, &operation, destination, "sample_a", "sample_b");
+        }
+        for mask in [0, 5, 15, 85, 255] {
+            writeln!(
+                source,
+                "  vload.const vr2, sample_b\n\
+                 \x20 lea.global r8, gather_values\n\
+                 \x20 xor r5, r5, r5\n\
+                 \x20 addi r5, r5, {mask}\n\
+                 \x20 vmask.from_gpr.i32{suffix} vr14, r5\n\
+                 \x20 vload.masked.i32{suffix} vr1, [r8]\n\
+                 \x20 vadd.i32{suffix} vr1, vr1, vr2\n\
+                 \x20 vstore.masked.i32{suffix} vr1, [r8]\n\
+                 \x20 vstore vr1, [r11]\n\
+                 \x20 mov r0, r10\n\
+                 \x20 mov r1, r11\n\
+                 \x20 call hash\n\
+                 \x20 mov r10, r0"
+            )
+            .unwrap();
         }
     }
     source.push_str("  mov r0, r10\n  ret\n.end\n");

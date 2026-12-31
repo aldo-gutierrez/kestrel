@@ -36,7 +36,7 @@ implementations:
 - `programs/host_integration/host_integration.rs` — Rust thread-local, atomic, and tagged-error reference.
 - `programs/invoices/invoices_c.kasm`, `programs/invoices/invoices_rust.kasm` — identical KBC invoice workloads
   linked against `programs/invoices/invoices_host.c` or `programs/invoices/invoices_host.rs`, respectively.
-- `programs/ray_scene/ray_scene.kasm` — four-pixel V128 ray tracer with an interactive camera.
+- `programs/ray_scene/ray_scene.kasm` — eight-pixel V256 ray tracer with an interactive camera.
 - `programs/ray_scene/ray_scene.c`, `programs/ray_scene/ray_scene.rs` — scalar reference renderers; the C source
   also provides the AOT host's terminal and image-file services.
 - `conformance/cpu_instruction_conformance.kasm` — a no-purpose instruction smoke
@@ -86,7 +86,7 @@ implementations:
 ## Interactive ray scene
 
 This orthographic ray tracer renders three colored spheres and their directional
-shadows on a backdrop. KBC computes four pixels at a time using V128 floating-point
+shadows on a backdrop. KBC computes eight pixels at a time using V256 floating-point
 arithmetic, comparisons, masks, and square roots. The C and Rust programs are
 scalar references. All three produce a 320-by-180 binary PPM image.
 

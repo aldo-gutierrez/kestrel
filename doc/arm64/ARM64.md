@@ -29,7 +29,9 @@ integer absolute value and negation, 8-bit multiplies, integer widening and
 wrapping i16 narrowing, uniform arithmetic i64 shifts, widening multiplies,
 Q15 multiplies, i16 dot products, pairwise extended adds, `vdot4`, `vpopcnt`,
 byte shuffles, bitwise operations, and zip/unzip use one or two NEON halves.
-Dependent i32 adds adjacent to bitwise operations also use NEON. F32 min/max use
+Per-lane arithmetic i64 shifts use NEON; i64 multiplication uses native scalar
+64-bit multiplication for each lane. Dependent i32 adds adjacent to bitwise,
+select, zip/unzip, or masked-memory operations also use NEON. F32 min/max use
 integer NEON comparisons to preserve NaN payloads, signed zero, and subnormals
 independently of FPCR.
 The V256 32-bit integer add reduction also uses NEON. F16/BF16 widening and

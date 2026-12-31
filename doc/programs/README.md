@@ -38,7 +38,7 @@ The separate [threaded invoices example](../../examples/README.md#threaded-invoi
 uses C and Rust host libraries with the same KBC workload to exercise the AOT
 native boundary and a shared heap.
 The [interactive ray scene](../../examples/README.md#interactive-ray-scene)
-compares a V128 KBC ray tracer against C and Rust reference renderers.
+compares a V256 KBC ray tracer against C and Rust reference renderers.
 
 These examples complement rather than replace the opcode conformance corpus.
 The conformance suite remains responsible for exercising every allocated
