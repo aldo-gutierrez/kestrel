@@ -12,6 +12,14 @@ path = "src/lib.rs"
 name = "kbc"
 path = "src/main.rs"
 
+[[example]]
+name = "extmul_benchmark"
+path = "examples/conformance/extmul_benchmark.rs"
+
+[[example]]
+name = "qmath_benchmark"
+path = "examples/conformance/qmath_benchmark.rs"
+
 [workspace]
 members = ["xtask"]
 resolver = "3"

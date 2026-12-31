@@ -114,5 +114,4 @@ reference system.
    the existing AOT-to-C backend is an optional development path, not a
    requirement for Wasm-to-KBC compilation or execution.
 
-The detailed mapping and phase gates are in [WASM3_PLAN.md](WASM3_PLAN.md).
 The KBC opcode and container contract is in [doc/SPEC.md](doc/SPEC.md).

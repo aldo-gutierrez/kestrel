@@ -1,6 +1,6 @@
 # Program Implementations
 
-The workload specifications are in [`doc/programs`](../../doc/programs/README.md).
+The workload specifications are in [`../doc/programs`](../doc/programs/README.md).
 For compiler-backed builds and parity checks across the C, Rust, KBC, and AOT
 implementations, run `cargo run -p xtask -- parity` from the repository root.
 The runner uses GCC or Clang from `CC` or `PATH`; pass `--cc <compiler-path>`
@@ -10,77 +10,77 @@ The RLE codec, PPM image pipeline, quantized MLP, particle simulation, host
 integration workload, and CPU instruction conformance workload have
 implementations:
 
-- `rle_codec.kasm` — KBC assembly, including deterministic input generation,
+- `programs/rle_codec/rle_codec.kasm` — KBC assembly, including deterministic input generation,
   encoding, decoding, byte-for-byte roundtrip verification, and the result
   fingerprint in `r0`.
-- `rle_codec.c` — standalone C reference.
-- `rle_codec.rs` — standalone Rust reference.
-- `ppm_image_pipeline.kasm` — KBC implementation of the 19-by-13 image
+- `programs/rle_codec/rle_codec.c` — standalone C reference.
+- `programs/rle_codec/rle_codec.rs` — standalone Rust reference.
+- `programs/ppm-image-pipeline/ppm_image_pipeline.kasm` — KBC implementation of the 19-by-13 image
   pipeline, returning a fingerprint over output bytes, histogram, and lit count.
-- `ppm_image_pipeline.c` — standalone C reference.
-- `ppm_image_pipeline.rs` — standalone Rust reference.
-- `quantized_mlp.kasm` — KBC implementation of the deterministic 70-16-10
+- `programs/ppm-image-pipeline/ppm_image_pipeline.c` — standalone C reference.
+- `programs/ppm-image-pipeline/ppm_image_pipeline.rs` — standalone Rust reference.
+- `programs/quantized_mlp/quantized_mlp.kasm` — KBC implementation of the deterministic 70-16-10
   quantized MLP; returns a fingerprint over accumulators, binary16 score bits,
   and predicted class.
-- `quantized_mlp.c` — standalone C reference.
-- `quantized_mlp.rs` — standalone Rust reference.
-- `particle_simulation.kasm` — KBC implementation of the 9-particle,
+- `programs/quantized_mlp/quantized_mlp.c` — standalone C reference.
+- `programs/quantized_mlp/quantized_mlp.rs` — standalone Rust reference.
+- `programs/particle_simulation/particle_simulation.kasm` — KBC implementation of the 9-particle,
   10-step binary64 simulation; returns a tolerance-stable state fingerprint.
-- `particle_simulation.c` — standalone C reference.
-- `particle_simulation.rs` — standalone Rust reference.
-- `host_integration.kasm` — KBC module with a host `transform` import,
+- `programs/particle_simulation/particle_simulation.c` — standalone C reference.
+- `programs/particle_simulation/particle_simulation.rs` — standalone Rust reference.
+- `programs/host_integration/host_integration.kasm` — KBC module with a host `transform` import,
   exported worker and summary functions, atomics, per-thread TLS, and tagged
   exception handling.
-- `host_integration.c` — C11 atomics/thread reference (uses `CreateThread` on
+- `programs/host_integration/host_integration.c` — C11 atomics/thread reference (uses `CreateThread` on
   Windows, pthreads on macOS, and C11 threads on other platforms).
-- `host_integration.rs` — Rust thread-local, atomic, and tagged-error reference.
-- `invoices_c.kasm`, `invoices_rust.kasm` — identical KBC invoice workloads
-  linked against `invoices_host.c` or `invoices_host.rs`, respectively.
-- `ray_scene.kasm` — four-pixel V128 ray tracer with an interactive camera.
-- `ray_scene.c`, `ray_scene.rs` — scalar reference renderers; the C source
+- `programs/host_integration/host_integration.rs` — Rust thread-local, atomic, and tagged-error reference.
+- `programs/invoices/invoices_c.kasm`, `programs/invoices/invoices_rust.kasm` — identical KBC invoice workloads
+  linked against `programs/invoices/invoices_host.c` or `programs/invoices/invoices_host.rs`, respectively.
+- `programs/ray_scene/ray_scene.kasm` — four-pixel V128 ray tracer with an interactive camera.
+- `programs/ray_scene/ray_scene.c`, `programs/ray_scene/ray_scene.rs` — scalar reference renderers; the C source
   also provides the AOT host's terminal and image-file services.
-- `cpu_instruction_conformance.kasm` — a no-purpose instruction smoke
+- `conformance/cpu_instruction_conformance.kasm` — a no-purpose instruction smoke
   program spanning scalar integer/FP and vector opcode families, with a
   reduction from VDOT4 and VGATHER as its observable result.
-- `cpu_instruction_conformance.c` — scalar C reference for the expected
+- `conformance/cpu_instruction_conformance.c` — scalar C reference for the expected
   VDOT4/GATHER reduction result.
-- `cpu_instruction_conformance.rs` — Rust reference for the same result.
-- `v128_width.kasm` — always-available V128 smoke fixture covering a V256 input passed
+- `conformance/cpu_instruction_conformance.rs` — Rust reference for the same result.
+- `conformance/v128_width.kasm` — always-available V128 smoke fixture covering a V256 input passed
   through a V128 fastcall signature, V128 permute/reduction, and upper-half
   normalization, masked gather, dot product, FMA, and conversion; it returns
   `569`.
-- `gpr_type_conformance.kasm` — representative portable i32 and GPR-held f32
+- `conformance/gpr_type_conformance.kasm` — representative portable i32 and GPR-held f32
   arithmetic, comparison, and conversion workload used for interpreter/AOT
   parity.
-- `q15mulr_sat.kasm` — V128 proof of concept for Wasm's signed Q15 rounded,
+- `instructions/q15mulr_sat.kasm` — V128 proof of concept for Wasm's signed Q15 rounded,
   saturating multiply using the core `vq15mulr.sat.i16` opcode; returns `1`
   when all eight result lanes match.
-- `i16_dot.kasm` — V128 proof of concept for Wasm's signed i16 pairwise dot
+- `instructions/i16_dot.kasm` — V128 proof of concept for Wasm's signed i16 pairwise dot
   product using the core `vdot2.i16.s` opcode; returns `1` when all four i32
   result lanes match, including i32 wraparound.
-- `qmath_conformance.kasm` — V256 conformance fixture for Q15 saturation and
+- `conformance/qmath_conformance.kasm` — V256 conformance fixture for Q15 saturation and
   signed i16 dot wraparound; exercises both core opcodes.
-- `extmul_conformance.kasm` — V256 conformance fixture for all signed/unsigned
+- `conformance/extmul_conformance.kasm` — V256 conformance fixture for all signed/unsigned
   widths and low/high halves of `vextmul`; returns `1` when all result lanes
   match.
-- `pairwise_extadd.kasm` — V128 conformance example for the core
+- `instructions/pairwise_extadd.kasm` — V128 conformance example for the core
   `vextadd.pair` opcode, covering signed/unsigned i8→i16 and i16→i32 forms.
-- `aot_tls_eh.kasm` — AOT regression fixture for TLS memory access, nested
+- `conformance/aot_tls_eh.kasm` — AOT regression fixture for TLS memory access, nested
   exception catches, `exnref` rethrow, and drop; the parity script compiles and
   runs its generated C.
-- `aot_call_state.kasm` — direct-call register restoration and exception-unwind
+- `conformance/aot_call_state.kasm` — direct-call register restoration and exception-unwind
   regression across AOT targets.
-- `arm64_v128_boundaries.kasm` — ARM64 V128 selection, conversion, arithmetic,
+- `conformance/arm64_v128_boundaries.kasm` — ARM64 V128 selection, conversion, arithmetic,
   and masked-memory regression, including mixed-width masks and upper-half zeroing.
-- `arm64_v256_boundaries.kasm` — ARM64 V256 selection, arithmetic, aliasing,
+- `conformance/arm64_v256_boundaries.kasm` — ARM64 V256 selection, arithmetic, aliasing,
   and masked-memory regression, including mixed-width masks and partial stores.
-- `arm64_v128_fp16_exhaustive.kasm`, `arm64_v256_fp16_exhaustive.kasm` —
+- `conformance/arm64_v128_fp16_exhaustive.kasm`, `conformance/arm64_v256_fp16_exhaustive.kasm` —
   F16/BF16 widening and narrowing regressions over every 16-bit input pattern
   plus selected F32 rounding and NaN cases.
-- `arm64_v128_masked_load_trap.kasm`, `arm64_v128_masked_store_trap.kasm`,
-  `arm64_v256_masked_load_trap.kasm`, `arm64_v256_masked_store_trap.kasm` —
+- `conformance/arm64_v128_masked_load_trap.kasm`, `conformance/arm64_v128_masked_store_trap.kasm`,
+  `conformance/arm64_v256_masked_load_trap.kasm`, `conformance/arm64_v256_masked_store_trap.kasm` —
   active out-of-bounds masked-memory trap regressions.
-- `vector_roundeven.kasm` — AOT regression for preserving negative zero when
+- `conformance/vector_roundeven.kasm` — AOT regression for preserving negative zero when
   rounding vector lanes to nearest, ties to even.
 
 ## Interactive ray scene
@@ -100,16 +100,16 @@ On macOS ARM64, build and run the KBC AOT version from the repository root:
 
 ```sh
 cargo build --bin kbc
-target/debug/kbc aot examples/programs/ray_scene.kasm --cpu arm64 -o target/ray_scene_aot.c
-cc -std=c11 -O2 -ffp-contract=off -DKBC_SCENE_HOST target/ray_scene_aot.c examples/programs/ray_scene.c -lm -o target/ray_scene_aot
+target/debug/kbc aot examples/programs/ray_scene/ray_scene.kasm --cpu arm64 -o target/ray_scene_aot.c
+cc -std=c11 -O2 -ffp-contract=off -DKBC_SCENE_HOST target/ray_scene_aot.c examples/programs/ray_scene/ray_scene.c -lm -o target/ray_scene_aot
 target/ray_scene_aot
 ```
 
 Build and run either reference with:
 
 ```sh
-cc -std=c11 -O2 -ffp-contract=off examples/programs/ray_scene.c -lm -o target/ray_scene_c
-rustc --edition=2024 -O examples/programs/ray_scene.rs -o target/ray_scene_rust
+cc -std=c11 -O2 -ffp-contract=off examples/programs/ray_scene/ray_scene.c -lm -o target/ray_scene_c
+rustc --edition=2024 -O examples/programs/ray_scene/ray_scene.rs -o target/ray_scene_rust
 target/ray_scene_c
 # or: target/ray_scene_rust
 ```
@@ -136,12 +136,12 @@ On macOS ARM64, build and run each variant from the repository root:
 
 ```sh
 cargo build --bin kbc
-target/debug/kbc aot examples/programs/invoices_c.kasm --cpu arm64 -o target/invoices_c.c
-cc -std=c11 -O2 -ffp-contract=off target/invoices_c.c examples/programs/invoices_host.c -pthread -lm -o target/invoices_c
+target/debug/kbc aot examples/programs/invoices/invoices_c.kasm --cpu arm64 -o target/invoices_c.c
+cc -std=c11 -O2 -ffp-contract=off target/invoices_c.c examples/programs/invoices/invoices_host.c -pthread -lm -o target/invoices_c
 target/invoices_c
 
-target/debug/kbc aot examples/programs/invoices_rust.kasm --cpu arm64 -o target/invoices_rust.c
-rustc --edition=2024 -O --crate-type staticlib examples/programs/invoices_host.rs -o target/libinvoices_host.a
+target/debug/kbc aot examples/programs/invoices/invoices_rust.kasm --cpu arm64 -o target/invoices_rust.c
+rustc --edition=2024 -O --crate-type staticlib examples/programs/invoices/invoices_host.rs -o target/libinvoices_host.a
 cc -std=c11 -O2 -ffp-contract=off target/invoices_rust.c target/libinvoices_host.a -pthread -lm -o target/invoices_rust
 target/invoices_rust
 ```
@@ -149,7 +149,7 @@ target/invoices_rust
 `cargo run -p xtask -- invoices` builds and checks both hosts, including
 input, totals, worker progress, and the output file. The broader parity command
 also runs these checks on Linux and macOS. On x86-64, use the CPU target and compiler flags in
-`doc/x86/AOT_TARGETS.md` and a Rust static library compatible with the C linker.
+`../doc/x86/AOT_TARGETS.md` and a Rust static library compatible with the C linker.
 
 The AOT native boundary currently supports `kbc_host_`/`kbc_export_` C symbol
 names with up to eight `u64` arguments and one `u64` result. The host calls
@@ -168,40 +168,40 @@ heap/threaded workload.
 From the repository root, run the KBC and Rust versions with:
 
 ```powershell
-cargo run -- asm examples\programs\rle_codec.kasm -o target\debug\rle_codec.kbc
+cargo run -- asm examples\programs\rle_codec\rle_codec.kasm -o target\debug\rle_codec.kbc
 cargo run -- run target\debug\rle_codec.kbc
-rustc --edition=2024 examples\programs\rle_codec.rs -o target\debug\rle_codec_rs.exe
+rustc --edition=2024 examples\programs\rle_codec\rle_codec.rs -o target\debug\rle_codec_rs.exe
 target\debug\rle_codec_rs.exe
-cargo run -- asm examples\programs\ppm_image_pipeline.kasm -o target\debug\ppm.kbc
+cargo run -- asm examples\programs\ppm-image-pipeline\ppm_image_pipeline.kasm -o target\debug\ppm.kbc
 cargo run -- run target\debug\ppm.kbc
-rustc --edition=2024 examples\programs\ppm_image_pipeline.rs -o target\debug\ppm_rs.exe
+rustc --edition=2024 examples\programs\ppm-image-pipeline\ppm_image_pipeline.rs -o target\debug\ppm_rs.exe
 target\debug\ppm_rs.exe
-cargo run -- asm examples\programs\quantized_mlp.kasm -o target\debug\quantized_mlp.kbc
+cargo run -- asm examples\programs\quantized_mlp\quantized_mlp.kasm -o target\debug\quantized_mlp.kbc
 cargo run -- run target\debug\quantized_mlp.kbc
-rustc --edition=2024 examples\programs\quantized_mlp.rs -o target\debug\quantized_mlp_rs.exe
+rustc --edition=2024 examples\programs\quantized_mlp\quantized_mlp.rs -o target\debug\quantized_mlp_rs.exe
 target\debug\quantized_mlp_rs.exe
-cargo run -- asm examples\programs\particle_simulation.kasm -o target\debug\particle_simulation.kbc
+cargo run -- asm examples\programs\particle_simulation\particle_simulation.kasm -o target\debug\particle_simulation.kbc
 cargo run -- run target\debug\particle_simulation.kbc
-rustc --edition=2024 examples\programs\particle_simulation.rs -o target\debug\particle_simulation_rs.exe
+rustc --edition=2024 examples\programs\particle_simulation\particle_simulation.rs -o target\debug\particle_simulation_rs.exe
 target\debug\particle_simulation_rs.exe
-cargo run -- asm examples\programs\cpu_instruction_conformance.kasm -o target\debug\cpu_instructions.kbc
+cargo run -- asm examples\conformance\cpu_instruction_conformance.kasm -o target\debug\cpu_instructions.kbc
 cargo run -- run target\debug\cpu_instructions.kbc
-cargo run -- asm examples\programs\gpr_type_conformance.kasm -o target\debug\gpr_types.kbc
+cargo run -- asm examples\conformance\gpr_type_conformance.kasm -o target\debug\gpr_types.kbc
 cargo run -- run target\debug\gpr_types.kbc
-cargo run -- asm examples\programs\q15mulr_sat.kasm -o target\debug\q15mulr_sat.kbc
+cargo run -- asm examples\instructions\q15mulr_sat.kasm -o target\debug\q15mulr_sat.kbc
 cargo run -- run target\debug\q15mulr_sat.kbc
-cargo run -- asm examples\programs\i16_dot.kasm -o target\debug\i16_dot.kbc
+cargo run -- asm examples\instructions\i16_dot.kasm -o target\debug\i16_dot.kbc
 cargo run -- run target\debug\i16_dot.kbc
-cargo run -- asm examples\programs\qmath_conformance.kasm -o target\debug\qmath_conformance.kbc
+cargo run -- asm examples\conformance\qmath_conformance.kasm -o target\debug\qmath_conformance.kbc
 cargo run -- run target\debug\qmath_conformance.kbc
-cargo run -- asm examples\programs\extmul_conformance.kasm -o target\debug\extmul_conformance.kbc
+cargo run -- asm examples\conformance\extmul_conformance.kasm -o target\debug\extmul_conformance.kbc
 cargo run -- run target\debug\extmul_conformance.kbc
-cargo run -- asm examples\programs\pairwise_extadd.kasm -o target\debug\pairwise_extadd.kbc
+cargo run -- asm examples\instructions\pairwise_extadd.kasm -o target\debug\pairwise_extadd.kbc
 cargo run -- run target\debug\pairwise_extadd.kbc
-rustc --edition=2024 examples\programs\cpu_instruction_conformance.rs -o target\debug\cpu_instructions_rs.exe
+rustc --edition=2024 examples\conformance\cpu_instruction_conformance.rs -o target\debug\cpu_instructions_rs.exe
 target\debug\cpu_instructions_rs.exe
 cargo test --test programs host_integration_matches_reference_fingerprint
-rustc --edition=2024 examples\programs\host_integration.rs -o target\debug\host_integration_rs.exe
+rustc --edition=2024 examples\programs\host_integration\host_integration.rs -o target\debug\host_integration_rs.exe
 target\debug\host_integration_rs.exe
 cargo test --test programs
 ```
@@ -209,15 +209,15 @@ cargo test --test programs
 With MSVC available, build and run the C reference with:
 
 ```powershell
-cl /nologo /std:c11 /O2 /W4 examples\programs\rle_codec.c /Fe:target\debug\rle_codec_c.exe
+cl /nologo /std:c11 /O2 /W4 examples\programs\rle_codec\rle_codec.c /Fe:target\debug\rle_codec_c.exe
 target\debug\rle_codec_c.exe
-cl /nologo /std:c11 /O2 /W4 examples\programs\ppm_image_pipeline.c /Fe:target\debug\ppm_c.exe
+cl /nologo /std:c11 /O2 /W4 examples\programs\ppm-image-pipeline\ppm_image_pipeline.c /Fe:target\debug\ppm_c.exe
 target\debug\ppm_c.exe
-cl /nologo /std:c11 /O2 /W4 examples\programs\quantized_mlp.c /Fe:target\debug\quantized_mlp_c.exe
+cl /nologo /std:c11 /O2 /W4 examples\programs\quantized_mlp\quantized_mlp.c /Fe:target\debug\quantized_mlp_c.exe
 target\debug\quantized_mlp_c.exe
-cl /nologo /std:c11 /O2 /W4 examples\programs\particle_simulation.c /Fe:target\debug\particle_simulation_c.exe
+cl /nologo /std:c11 /O2 /W4 examples\programs\particle_simulation\particle_simulation.c /Fe:target\debug\particle_simulation_c.exe
 target\debug\particle_simulation_c.exe
-cl /nologo /std:c11 /O2 /W4 examples\programs\cpu_instruction_conformance.c /Fe:target\debug\cpu_instructions_c.exe
+cl /nologo /std:c11 /O2 /W4 examples\conformance\cpu_instruction_conformance.c /Fe:target\debug\cpu_instructions_c.exe
 target\debug\cpu_instructions_c.exe
 ```
 
@@ -232,14 +232,14 @@ Build the host C reference with MinGW (with CLion's MinGW `bin` directory on
 `PATH`):
 
 ```powershell
-gcc -std=c11 -O2 examples\programs\host_integration.c -o target\debug\host_integration_c.exe
+gcc -std=c11 -O2 examples\programs\host_integration\host_integration.c -o target\debug\host_integration_c.exe
 target\debug\host_integration_c.exe
 ```
 
 The CPU instruction corpus builds through the AVX2 AOT backend:
 
 ```powershell
-cargo run -- aot examples\programs\cpu_instruction_conformance.kasm -o target\debug\cpu_instructions_aot.c
+cargo run -- aot examples\conformance\cpu_instruction_conformance.kasm -o target\debug\cpu_instructions_aot.c
 gcc -std=c11 -O2 -mavx2 -mfma -mf16c target\debug\cpu_instructions_aot.c -lm -o target\debug\cpu_instructions_aot.exe
 target\debug\cpu_instructions_aot.exe
 ```
@@ -258,9 +258,9 @@ The V128 fixture is compiled and compared between the interpreter and AVX2 AOT
 by the cross-language parity script. It can also be run manually with:
 
 ```powershell
-cargo run -- asm examples\programs\v128_width.kasm -o target\debug\v128_width.kbc
+cargo run -- asm examples\conformance\v128_width.kasm -o target\debug\v128_width.kbc
 cargo run -- run target\debug\v128_width.kbc
-cargo run -- aot examples\programs\v128_width.kasm -o target\debug\v128_width_aot.c
+cargo run -- aot examples\conformance\v128_width.kasm -o target\debug\v128_width_aot.c
 gcc -std=c11 -O2 -mavx2 -mfma -mf16c target\debug\v128_width_aot.c -lm -o target\debug\v128_width_aot.exe
 target\debug\v128_width_aot.exe
 ```
@@ -301,7 +301,7 @@ the 23-byte tail.
 Generate and compile the PPM AOT version with an AVX2/FMA3/F16C-enabled C compiler:
 
 ```powershell
-cargo run -- aot examples\programs\ppm_image_pipeline.kasm -o target\debug\ppm_aot.c
+cargo run -- aot examples\programs\ppm-image-pipeline\ppm_image_pipeline.kasm -o target\debug\ppm_aot.c
 gcc -std=c11 -O2 -mavx2 -mfma -mf16c target\debug\ppm_aot.c -o target\debug\ppm_aot.exe
 target\debug\ppm_aot.exe
 ```
@@ -309,7 +309,7 @@ target\debug\ppm_aot.exe
 The quantized MLP also builds through `kbc aot` and the AVX2/FMA3/F16C-enabled C compiler:
 
 ```powershell
-cargo run -- aot examples\programs\quantized_mlp.kasm -o target\debug\quantized_mlp_aot.c
+cargo run -- aot examples\programs\quantized_mlp\quantized_mlp.kasm -o target\debug\quantized_mlp_aot.c
 gcc -std=c11 -O2 -mavx2 -mfma -mf16c target\debug\quantized_mlp_aot.c -o target\debug\quantized_mlp_aot.exe
 target\debug\quantized_mlp_aot.exe
 ```
@@ -318,7 +318,7 @@ The particle simulation AOT executable uses scalar floating-point lowering and
 links the math library:
 
 ```powershell
-cargo run -- aot examples\programs\particle_simulation.kasm -o target\debug\particle_simulation_aot.c
+cargo run -- aot examples\programs\particle_simulation\particle_simulation.kasm -o target\debug\particle_simulation_aot.c
 gcc -std=c11 -O2 -mavx2 -mfma -mf16c -ffp-contract=off target\debug\particle_simulation_aot.c -lm -o target\debug\particle_simulation_aot.exe
 target\debug\particle_simulation_aot.exe
 ```
@@ -326,7 +326,7 @@ target\debug\particle_simulation_aot.exe
 Generate and compile the instruction corpus AOT version:
 
 ```powershell
-cargo run -- aot examples\programs\cpu_instruction_conformance.kasm -o target\debug\cpu_instructions_aot.c
+cargo run -- aot examples\conformance\cpu_instruction_conformance.kasm -o target\debug\cpu_instructions_aot.c
 gcc -std=c11 -O2 -mavx2 -mfma -mf16c target\debug\cpu_instructions_aot.c -lm -o target\debug\cpu_instructions_aot.exe
 target\debug\cpu_instructions_aot.exe
 ```

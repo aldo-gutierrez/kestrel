@@ -1231,7 +1231,7 @@ fn executes_pairwise_extended_add_for_all_types_and_widths() {
 
 #[test]
 fn q15_and_i16_dot_examples_use_qmath_opcodes() {
-    let q15_bytes = assemble(include_str!("../examples/programs/q15mulr_sat.kasm")).unwrap();
+    let q15_bytes = assemble(include_str!("../examples/instructions/q15mulr_sat.kasm")).unwrap();
     let mut q15_module = Module::parse(&q15_bytes).unwrap();
     assert_eq!(q15_module.version(), (1, 0));
     assert_eq!(q15_module.run().unwrap().r0, 1);
@@ -1241,7 +1241,7 @@ fn q15_and_i16_dot_examples_use_qmath_opcodes() {
             .contains("vq15mulr.sat.i16.v128")
     );
 
-    let dot_bytes = assemble(include_str!("../examples/programs/i16_dot.kasm")).unwrap();
+    let dot_bytes = assemble(include_str!("../examples/instructions/i16_dot.kasm")).unwrap();
     let mut dot_module = Module::parse(&dot_bytes).unwrap();
     assert_eq!(dot_module.run().unwrap().r0, 1);
     assert!(
@@ -1253,7 +1253,10 @@ fn q15_and_i16_dot_examples_use_qmath_opcodes() {
 
 #[test]
 fn qmath_v256_matches_v128_lane_semantics() {
-    let bytes = assemble(include_str!("../examples/programs/qmath_conformance.kasm")).unwrap();
+    let bytes = assemble(include_str!(
+        "../examples/conformance/qmath_conformance.kasm"
+    ))
+    .unwrap();
     let mut module = Module::parse(&bytes).unwrap();
     assert_eq!(module.run().unwrap().r0, 1);
 }
@@ -3915,7 +3918,7 @@ fn validates_crc32c_when_present() {
 
 #[test]
 fn aot_generates_tls_and_exception_lowerings() {
-    let source = include_str!("../examples/programs/aot_tls_eh.kasm");
+    let source = include_str!("../examples/conformance/aot_tls_eh.kasm");
     let mut module = Module::parse(&assemble(source).unwrap()).unwrap();
     assert_eq!(module.run().unwrap().r0, 42);
 
@@ -4189,7 +4192,7 @@ fn gpr_f32_operations_use_ieee_values_and_zero_extend_bits() {
 
 #[test]
 fn gpr_type_encodings_are_always_enabled_and_roundtrip_canonically() {
-    let source = include_str!("../examples/programs/gpr_type_conformance.kasm");
+    let source = include_str!("../examples/conformance/gpr_type_conformance.kasm");
     let binary = assemble(source).unwrap();
     let disassembled = disassemble(&binary).unwrap();
     assert_eq!(binary, assemble(&disassembled).unwrap());

@@ -33,6 +33,21 @@ const AOT_TARGET_PROGRAMS: [&str; 15] = [
     "vector_roundeven",
 ];
 const FULL_OUTPUT_PROGRAMS: [&str; 3] = ["rle_codec", "ppm_image_pipeline", "quantized_mlp"];
+
+fn example_source(root: &Path, name: &str, extension: &str) -> PathBuf {
+    let directory = match name {
+        "rle_codec" | "quantized_mlp" | "particle_simulation" => {
+            format!("programs/{name}")
+        }
+        "ppm_image_pipeline" => "programs/ppm-image-pipeline".to_owned(),
+        "i16_dot" | "pairwise_extadd" | "q15mulr_sat" => "instructions".to_owned(),
+        _ => "conformance".to_owned(),
+    };
+    root.join("examples")
+        .join(directory)
+        .join(format!("{name}.{extension}"))
+}
+
 const SSE2_ONLY_CFLAGS: &[&str] = &[
     "-msse2",
     "-mno-sse3",
@@ -112,10 +127,7 @@ fn check_sse2_targets(
     }
 
     for name in AOT_TARGET_PROGRAMS {
-        let source = root
-            .join("examples")
-            .join("programs")
-            .join(format!("{name}.kasm"));
+        let source = example_source(root, name, "kasm");
         let aot_c = build_dir.join(format!("{name}_sse2.c"));
         generate_aot(kbc, &source, &aot_c, name, "sse2")?;
 
@@ -180,9 +192,7 @@ fn check_arm64_targets(
         let source = if matches!(name, "arm64_vector_fastpaths" | "arm64_v256_f32_to_i32") {
             build_dir.join(format!("{name}.kasm"))
         } else {
-            root.join("examples")
-                .join("programs")
-                .join(format!("{name}.kasm"))
+            example_source(root, name, "kasm")
         };
         let aot_c = build_dir.join(format!("{name}_arm64.c"));
         generate_aot(kbc, &source, &aot_c, name, "arm64")?;
@@ -286,7 +296,7 @@ fn check_arm64_masked_traps(
             "memory write is outside writable module memory",
         ),
     ] {
-        let source = root.join("examples/programs").join(format!("{name}.kasm"));
+        let source = example_source(root, name, "kasm");
         let binary = build_dir.join(format!("{name}.kbc"));
         let generated = build_dir.join(format!("{name}.c"));
         let executable = executable_path(build_dir, name);
@@ -357,7 +367,8 @@ fn check_arm64_fpcr(
 }
 "#,
     );
-    fs::write(&driver, source).map_err(|error| format!("writing FPCR test driver: {error}"))?;
+    fs::write(&driver, source)
+        .map_err(|error| format!("writing FPCR conformance driver: {error}"))?;
     checked_output(
         Command::new(compiler)
             .args(["-std=c11", "-O2", "-ffp-contract=off"])
@@ -365,20 +376,20 @@ fn check_arm64_fpcr(
             .arg("-lm")
             .arg("-o")
             .arg(&executable),
-        "Compiling FPCR test",
+        "Compiling FPCR conformance",
     )?;
     let mut tested = 0;
     for mode in ["0x80000", "0x400000", "0x100", "0x400", "0x1000"] {
         let output = Command::new(&executable)
             .arg(mode)
             .output()
-            .map_err(|error| format!("running FPCR test: {error}"))?;
+            .map_err(|error| format!("running FPCR conformance: {error}"))?;
         if output.status.code() == Some(77) {
             println!("  FPCR mode {mode} unavailable on this host; skipped");
             continue;
         }
-        let output = check_output(output, "FPCR test")?;
-        let actual = result_fingerprint(&String::from_utf8_lossy(&output), "FPCR test")?;
+        let output = check_output(output, "FPCR conformance")?;
+        let actual = result_fingerprint(&String::from_utf8_lossy(&output), "FPCR conformance")?;
         if actual != expected {
             return Err(format!(
                 "{fixture} FPCR mode {mode} mismatch: expected {expected}, got {actual}"
@@ -412,10 +423,7 @@ fn check_avx_targets(
     }
 
     for name in AOT_TARGET_PROGRAMS {
-        let source = root
-            .join("examples")
-            .join("programs")
-            .join(format!("{name}.kasm"));
+        let source = example_source(root, name, "kasm");
         let aot_c = build_dir.join(format!("{name}_avx.c"));
         generate_aot(kbc, &source, &aot_c, name, "avx")?;
 
@@ -467,10 +475,7 @@ fn check_sse41_targets(
     }
 
     for name in AOT_TARGET_PROGRAMS {
-        let source = root
-            .join("examples")
-            .join("programs")
-            .join(format!("{name}.kasm"));
+        let source = example_source(root, name, "kasm");
         let aot_c = build_dir.join(format!("{name}_sse41.c"));
         generate_aot(kbc, &source, &aot_c, name, "sse4.1")?;
 
@@ -618,7 +623,7 @@ fn check_ray_scene(root: &Path, build_dir: &Path, cc: &Path, kbc: &Path) -> Resu
         println!("Ray scene AOT execution is not supported on this host.");
         return Ok(());
     };
-    let programs = root.join("examples/programs");
+    let programs = root.join("examples/programs/ray_scene");
     let dir = build_dir.join("ray_scene");
     fs::create_dir_all(&dir).map_err(|e| format!("creating ray scene directory: {e}"))?;
     let c_source = programs.join("ray_scene.c");
@@ -751,9 +756,9 @@ fn check_invoices(root: &Path, build_dir: &Path, cc: &Path, kbc: &Path) -> Resul
         println!("Invoice AOT execution is not supported on this host.");
         return Ok(());
     };
-    let programs = root.join("examples/programs");
+    let programs = root.join("examples/programs/invoices");
     let dir = build_dir.join("invoices");
-    fs::create_dir_all(&dir).map_err(|e| format!("creating invoice test directory: {e}"))?;
+    fs::create_dir_all(&dir).map_err(|e| format!("creating invoice conformance directory: {e}"))?;
     let rustlib = dir.join("libinvoices_host.a");
     checked_output(
         Command::new("rustc")
@@ -908,7 +913,7 @@ fn check_invoices(root: &Path, build_dir: &Path, cc: &Path, kbc: &Path) -> Resul
             .arg("-lm")
             .arg("-o")
             .arg(&bounds_exe),
-        "Compiling heap bounds test",
+        "Compiling heap bounds conformance",
     )?;
     let output = run_with_input(&bounds_exe, &dir, "")?;
     if output.status.success()
@@ -957,7 +962,7 @@ fn check_invoices(root: &Path, build_dir: &Path, cc: &Path, kbc: &Path) -> Resul
             .arg("-lm")
             .arg("-o")
             .arg(&fenv_exe),
-        "Compiling floating point environment test",
+        "Compiling floating point environment conformance",
     )?;
     let output = run_with_input(&fenv_exe, &dir, "")?;
     if !output.status.success()
@@ -1057,10 +1062,9 @@ fn check_program(
     can_run_aot: bool,
 ) -> Result<(), String> {
     println!("Building and comparing {name}...");
-    let program_dir = root.join("examples").join("programs");
-    let source_c = program_dir.join(format!("{name}.c"));
-    let source_rs = program_dir.join(format!("{name}.rs"));
-    let source_asm = program_dir.join(format!("{name}.kasm"));
+    let source_c = example_source(root, name, "c");
+    let source_rs = example_source(root, name, "rs");
+    let source_asm = example_source(root, name, "kasm");
     let c_exe = executable_path(build_dir, &format!("{name}_c"));
     let rs_exe = executable_path(build_dir, &format!("{name}_rs"));
     let kbc_file = build_dir.join(format!("{name}.kbc"));
@@ -1132,10 +1136,7 @@ fn check_fixture(
     can_run_aot: bool,
 ) -> Result<(), String> {
     println!("Checking {name}...");
-    let source = root
-        .join("examples")
-        .join("programs")
-        .join(format!("{name}.kasm"));
+    let source = example_source(root, name, "kasm");
     let kbc_file = build_dir.join(format!("{name}.kbc"));
     let aot_c = build_dir.join(format!("{name}_aot.c"));
     assemble(kbc, &source, &kbc_file, name)?;
@@ -1182,7 +1183,7 @@ fn check_host_integration(
     kbc: &Path,
 ) -> Result<(), String> {
     println!("Building and comparing host-integration references...");
-    let program_dir = root.join("examples").join("programs");
+    let program_dir = root.join("examples/programs/host_integration");
     let c_source = program_dir.join("host_integration.c");
     let rs_source = program_dir.join("host_integration.rs");
     let asm_source = program_dir.join("host_integration.kasm");

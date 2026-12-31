@@ -18,7 +18,7 @@ The suite currently checks:
 - The CPU instruction smoke corpus executes in the interpreter and passes
   through the AOT C generator. It covers one representative encoding of each
   scalar integer, scalar floating-point, and vector opcode; a MinGW command in
-  `examples/programs/README.md` compiles and runs its generated C.
+  `../examples/README.md` compiles and runs its generated C.
 - The `gpr_type_conformance.kasm` fixture exercises always-enabled i32 and
   GPR-held f32 selector families and is compared between the interpreter and
   generated AOT C by the cross-language parity script.

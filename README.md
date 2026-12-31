@@ -7,9 +7,6 @@ The fixed-width instructions and linear-pass verification are intended to make K
 
 The project roadmap includes exploring support for running .NET CLR, Java Virtual Machine bytecode, Python, PHP, WebAssembly, and other bytecode formats on top of KBC, as well as future bytecode-to-bytecode translation. These are planned directions, not capabilities provided by the current implementation.
 
-See [WASM3_PLAN.md](WASM3_PLAN.md) for the proposed WebAssembly Core 3.0
-comparison and bytecode translation roadmap.
-
 See [WASM3_PATH.md](WASM3_PATH.md) for the KBC support categories, host-runtime
 boundary, and planned Wasm-to-KBC execution path.
 
@@ -98,7 +95,7 @@ from the repository root run:
 ```sh
 cargo fmt --all --check
 cargo test
-cargo run -- asm examples/programs/rle_codec.kasm -o target/debug/rle_codec.kbc
+cargo run -- asm examples/programs/rle_codec/rle_codec.kasm -o target/debug/rle_codec.kbc
 cargo run -- run target/debug/rle_codec.kbc
 ```
 
@@ -107,13 +104,14 @@ These Rust commands do not require a system C compiler. A native C compiler
 generated AOT C. On Apple Silicon macOS, generate and compile native output with:
 
 ```sh
-cargo run -- aot examples/programs/rle_codec.kasm --cpu arm64 -o target/rle_arm64.c
+cargo run -- aot examples/programs/rle_codec/rle_codec.kasm --cpu arm64 -o target/rle_arm64.c
 cc -std=c11 -O2 -ffp-contract=off target/rle_arm64.c -lm -o target/rle_arm64
 target/rle_arm64
 ```
 
 The pull-request workflow runs formatting, the full Rust test suite, and
-cross-language parity checks on Linux x86-64 and macOS ARM64. The parity command
+cross-language parity checks on Linux x86-64 and macOS ARM64, plus the ARM64
+benchmark regression on macOS ARM64. The parity command
 uses GCC or Clang from `PATH`, `CC`, or `--cc`; it compiles and runs the ARM64
 corpus on Apple Silicon and checks x86-64 C generation without compiling it there.
 
@@ -137,7 +135,7 @@ compiler flags, [ARM64.md](doc/arm64/ARM64.md) for the macOS ARM64 target, and
 [doc/arm64/AOT_TARGETS.md](doc/arm64/AOT_TARGETS.md) for ARM64 vector benchmarks.
 The AOT backend also supports a restricted native import/export boundary and one
 host-managed shared heap allocation; see the invoice example in
-[examples/programs/README.md](examples/programs/README.md) for its ABI and
+[examples/README.md](examples/README.md) for its ABI and
 thread-lifetime restrictions.
 
 ## Building C examples with CLion MinGW (Windows)
@@ -152,7 +150,7 @@ repository root, locate the compiler and build the RLE example with:
 $gcc = Get-ChildItem 'C:\Program Files\JetBrains\CLion*\bin\mingw\bin\gcc.exe' -File -ErrorAction SilentlyContinue |
     Select-Object -First 1 -ExpandProperty FullName
 if (-not $gcc) { throw 'CLion MinGW gcc.exe was not found' }
-& $gcc -std=c11 -Wall -Wextra -Wpedantic -O2 examples\programs\rle_codec.c -o "$env:TEMP\rle_codec.exe"
+& $gcc -std=c11 -Wall -Wextra -Wpedantic -O2 examples\programs\rle_codec\rle_codec.c -o "$env:TEMP\rle_codec.exe"
 ```
 
 If the compiler is not found, check CLion's installation location and look
@@ -164,7 +162,7 @@ have to be on `PATH` when invoked through `$gcc`. From the repository root,
 generate and build the RLE program in the same PowerShell session:
 
 ```powershell
-cargo run --release -- aot examples\programs\rle_codec.kasm --cpu avx2 -o "$env:TEMP\rle_codec_aot.c"
+cargo run --release -- aot examples\programs\rle_codec\rle_codec.kasm --cpu avx2 -o "$env:TEMP\rle_codec_aot.c"
 & $gcc -std=c11 -O2 -mavx2 -mfma -mf16c "$env:TEMP\rle_codec_aot.c" -o "$env:TEMP\rle_codec_aot.exe"
 & "$env:TEMP\rle_codec_aot.exe"
 ```

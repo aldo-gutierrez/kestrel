@@ -34,10 +34,10 @@ thread count and host callbacks are part of its input contract.
 | [Particle simulation](particle-simulation.md) | Floating-point numerical workload | Scalar/vector FP, FMA, reductions |
 | [Host integration](host-integration.md) | Runtime and ABI demonstration | Imports/exports, atomics, TLS, exceptions |
 
-The separate [threaded invoices example](../../examples/programs/README.md#threaded-invoices)
+The separate [threaded invoices example](../../examples/README.md#threaded-invoices)
 uses C and Rust host libraries with the same KBC workload to exercise the AOT
 native boundary and a shared heap.
-The [interactive ray scene](../../examples/programs/README.md#interactive-ray-scene)
+The [interactive ray scene](../../examples/README.md#interactive-ray-scene)
 compares a V128 KBC ray tracer against C and Rust reference renderers.
 
 These examples complement rather than replace the opcode conformance corpus.

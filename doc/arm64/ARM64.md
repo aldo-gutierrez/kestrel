@@ -32,7 +32,7 @@ is not in the required mode.
 
 An entry function with no arguments and one GPR-class return value is required.
 Native imports and exports are limited to the integer-only boundary documented
-in [examples/programs/README.md](../../examples/programs/README.md#threaded-invoices);
+in [examples/README.md](../../examples/README.md#threaded-invoices);
 imported exception tags and relocations are not supported. Generation reports
 unsupported instructions rather than falling back to the interpreter. Run
 `cargo run -p xtask -- parity` on macOS ARM64 for interpreter/native comparisons.

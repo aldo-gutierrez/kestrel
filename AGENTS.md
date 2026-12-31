@@ -3,7 +3,7 @@
 Read [README.md](README.md) first for the project overview and the documented
 CLion MinGW compiler location. The example workload source files and their
 manual build commands are documented in
-[examples/programs/README.md](examples/programs/README.md).
+[examples/README.md](examples/README.md).
 
 ## Rust and KBC
 
@@ -19,14 +19,14 @@ Build the KBC CLI and assemble/run a program with:
 
 ```powershell
 cargo build --bin kbc
-target\debug\kbc.exe asm examples\programs\rle_codec.kasm -o target\debug\rle_codec.kbc
+target\debug\kbc.exe asm examples\programs\rle_codec\rle_codec.kasm -o target\debug\rle_codec.kbc
 target\debug\kbc.exe run target\debug\rle_codec.kbc
 ```
 
 Build a Rust reference directly with:
 
 ```powershell
-rustc --edition=2024 -O examples\programs\rle_codec.rs -o target\debug\rle_codec_rs.exe
+rustc --edition=2024 -O examples\programs\rle_codec\rle_codec.rs -o target\debug\rle_codec_rs.exe
 target\debug\rle_codec_rs.exe
 ```
 
@@ -54,9 +54,9 @@ For a one-off C or AOT build, set `$gcc` to the compiler path found using
 `README.md`, then use:
 
 ```powershell
-& $gcc -std=c11 -O2 examples\programs\rle_codec.c -o target\debug\rle_codec_c.exe
+& $gcc -std=c11 -O2 examples\programs\rle_codec\rle_codec.c -o target\debug\rle_codec_c.exe
 target\debug\rle_codec_c.exe
-cargo run -- aot examples\programs\rle_codec.kasm --cpu avx2 -o target\debug\rle_codec_aot.c
+cargo run -- aot examples\programs\rle_codec\rle_codec.kasm --cpu avx2 -o target\debug\rle_codec_aot.c
 & $gcc -std=c11 -O2 -mavx2 -mfma -mf16c target\debug\rle_codec_aot.c -lm -o target\debug\rle_codec_aot.exe
 target\debug\rle_codec_aot.exe
 ```

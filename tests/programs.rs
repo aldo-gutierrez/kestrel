@@ -6,7 +6,7 @@ use kestrel::{
 };
 
 #[allow(dead_code)]
-#[path = "../examples/programs/ray_scene.rs"]
+#[path = "../examples/programs/ray_scene/ray_scene.rs"]
 mod ray_scene_reference;
 
 #[path = "support/arm64_vector_fastpaths.rs"]
@@ -41,7 +41,7 @@ fn arm64_vector_fastpaths_cover_modes_widths_and_aliases() {
 #[test]
 fn arm64_v256_select_arithmetic_and_masked_memory_boundaries() {
     let bytes = kestrel::assemble(include_str!(
-        "../examples/programs/arm64_v256_boundaries.kasm"
+        "../examples/conformance/arm64_v256_boundaries.kasm"
     ))
     .unwrap();
     let mut module = Module::parse(&bytes).unwrap();
@@ -53,11 +53,11 @@ fn arm64_v256_select_arithmetic_and_masked_memory_boundaries() {
 
     for (source, error) in [
         (
-            include_str!("../examples/programs/arm64_v256_masked_load_trap.kasm"),
+            include_str!("../examples/conformance/arm64_v256_masked_load_trap.kasm"),
             "memory load is outside module memory",
         ),
         (
-            include_str!("../examples/programs/arm64_v256_masked_store_trap.kasm"),
+            include_str!("../examples/conformance/arm64_v256_masked_store_trap.kasm"),
             "memory store is outside writable module memory",
         ),
     ] {
@@ -76,7 +76,7 @@ fn arm64_v256_select_arithmetic_and_masked_memory_boundaries() {
 #[test]
 fn arm64_v256_f16_and_bf16_exhaustive_roundtrip_matches_interpreter() {
     let bytes = kestrel::assemble(include_str!(
-        "../examples/programs/arm64_v256_fp16_exhaustive.kasm"
+        "../examples/conformance/arm64_v256_fp16_exhaustive.kasm"
     ))
     .unwrap();
     let mut module = Module::parse(&bytes).unwrap();
@@ -91,7 +91,7 @@ fn arm64_v256_f16_and_bf16_exhaustive_roundtrip_matches_interpreter() {
 #[test]
 fn arm64_v128_f16_and_bf16_exhaustive_roundtrip_matches_interpreter() {
     let bytes = kestrel::assemble(include_str!(
-        "../examples/programs/arm64_v128_fp16_exhaustive.kasm"
+        "../examples/conformance/arm64_v128_fp16_exhaustive.kasm"
     ))
     .unwrap();
     let mut module = Module::parse(&bytes).unwrap();
@@ -106,7 +106,7 @@ fn arm64_v128_f16_and_bf16_exhaustive_roundtrip_matches_interpreter() {
 #[test]
 fn arm64_v128_selection_and_conversion_boundaries_match_interpreter() {
     let bytes = kestrel::assemble(include_str!(
-        "../examples/programs/arm64_v128_boundaries.kasm"
+        "../examples/conformance/arm64_v128_boundaries.kasm"
     ))
     .unwrap();
     let mut module = Module::parse(&bytes).unwrap();
@@ -126,11 +126,11 @@ fn arm64_v128_selection_and_conversion_boundaries_match_interpreter() {
     }
     for (source, error) in [
         (
-            include_str!("../examples/programs/arm64_v128_masked_load_trap.kasm"),
+            include_str!("../examples/conformance/arm64_v128_masked_load_trap.kasm"),
             "memory load is outside module memory",
         ),
         (
-            include_str!("../examples/programs/arm64_v128_masked_store_trap.kasm"),
+            include_str!("../examples/conformance/arm64_v128_masked_store_trap.kasm"),
             "memory store is outside writable module memory",
         ),
     ] {
@@ -149,7 +149,7 @@ fn arm64_v128_selection_and_conversion_boundaries_match_interpreter() {
 #[test]
 fn aot_direct_calls_preserve_state_and_unwind_without_full_snapshots() {
     let bytes =
-        kestrel::assemble(include_str!("../examples/programs/aot_call_state.kasm")).unwrap();
+        kestrel::assemble(include_str!("../examples/conformance/aot_call_state.kasm")).unwrap();
     let mut module = Module::parse(&bytes).unwrap();
     assert_eq!(module.run().unwrap().r0, 1);
     for cpu in [kestrel::aot::AotCpu::Arm64, kestrel::aot::AotCpu::Sse2] {
@@ -192,7 +192,10 @@ fn vector_ray_scene_matches_reference_image() {
         }
     }
 
-    let bytes = kestrel::assemble(include_str!("../examples/programs/ray_scene.kasm")).unwrap();
+    let bytes = kestrel::assemble(include_str!(
+        "../examples/programs/ray_scene/ray_scene.kasm"
+    ))
+    .unwrap();
     let mut module = Module::parse(&bytes).unwrap();
     let mut host = SceneHost {
         images: Vec::new(),
@@ -242,8 +245,8 @@ fn vector_ray_scene_matches_reference_image() {
 
 #[test]
 fn invoice_variants_assemble_identically_and_generate_native_boundaries() {
-    let c = include_str!("../examples/programs/invoices_c.kasm");
-    let rust = include_str!("../examples/programs/invoices_rust.kasm");
+    let c = include_str!("../examples/programs/invoices/invoices_c.kasm");
+    let rust = include_str!("../examples/programs/invoices/invoices_rust.kasm");
     assert_eq!(c, rust);
     let module = Module::parse(&kestrel::assemble(c).unwrap()).unwrap();
     for cpu in [kestrel::aot::AotCpu::Arm64, kestrel::aot::AotCpu::Sse2] {
@@ -308,8 +311,10 @@ fn verified_program_instances_execute_with_independent_globals() {
 
 #[test]
 fn vector_roundeven_preserves_negative_zero() {
-    let bytes =
-        kestrel::assemble(include_str!("../examples/programs/vector_roundeven.kasm")).unwrap();
+    let bytes = kestrel::assemble(include_str!(
+        "../examples/conformance/vector_roundeven.kasm"
+    ))
+    .unwrap();
     assert_eq!(
         Module::parse(&bytes).unwrap().run().unwrap().r0,
         0x1_0000_0000
@@ -318,7 +323,7 @@ fn vector_roundeven_preserves_negative_zero() {
 
 #[test]
 fn rle_kasm_matches_reference_fingerprint() {
-    let source = include_str!("../examples/programs/rle_codec.kasm");
+    let source = include_str!("../examples/programs/rle_codec/rle_codec.kasm");
     let bytes = kestrel::assemble(source).unwrap();
     let mut module = kestrel::Module::parse(&bytes).unwrap();
 
@@ -327,7 +332,7 @@ fn rle_kasm_matches_reference_fingerprint() {
 
 #[test]
 fn extended_multiply_conformance_covers_all_avx2_forms() {
-    let source = include_str!("../examples/programs/extmul_conformance.kasm");
+    let source = include_str!("../examples/conformance/extmul_conformance.kasm");
     let bytes = kestrel::assemble(source).unwrap();
     let mut module = Module::parse(&bytes).unwrap();
     assert_eq!(module.run().unwrap().r0, 1);
@@ -351,7 +356,7 @@ fn extended_multiply_conformance_covers_all_avx2_forms() {
 
 #[test]
 fn pairwise_extended_add_example_matches_expected_lanes() {
-    let source = include_str!("../examples/programs/pairwise_extadd.kasm");
+    let source = include_str!("../examples/instructions/pairwise_extadd.kasm");
     let bytes = kestrel::assemble(source).unwrap();
     let mut module = Module::parse(&bytes).unwrap();
     assert_eq!(module.version(), (1, 0));
@@ -394,7 +399,7 @@ fn pairwise_extended_add_example_matches_expected_lanes() {
 #[test]
 fn qmath_examples_generate_avx2_hardware_intrinsics() {
     let q15_bytes =
-        kestrel::assemble(include_str!("../examples/programs/q15mulr_sat.kasm")).unwrap();
+        kestrel::assemble(include_str!("../examples/instructions/q15mulr_sat.kasm")).unwrap();
     let q15_c = kestrel::aot::generate_c_for(
         &Module::parse(&q15_bytes).unwrap(),
         kestrel::aot::AotCpu::Avx2,
@@ -402,7 +407,8 @@ fn qmath_examples_generate_avx2_hardware_intrinsics() {
     .unwrap();
     assert!(q15_c.contains("_mm_mulhrs_epi16"));
 
-    let dot_bytes = kestrel::assemble(include_str!("../examples/programs/i16_dot.kasm")).unwrap();
+    let dot_bytes =
+        kestrel::assemble(include_str!("../examples/instructions/i16_dot.kasm")).unwrap();
     let dot_c = kestrel::aot::generate_c_for(
         &Module::parse(&dot_bytes).unwrap(),
         kestrel::aot::AotCpu::Avx2,
@@ -410,8 +416,10 @@ fn qmath_examples_generate_avx2_hardware_intrinsics() {
     .unwrap();
     assert!(dot_c.contains("_mm_madd_epi16"));
 
-    let v256_bytes =
-        kestrel::assemble(include_str!("../examples/programs/qmath_conformance.kasm")).unwrap();
+    let v256_bytes = kestrel::assemble(include_str!(
+        "../examples/conformance/qmath_conformance.kasm"
+    ))
+    .unwrap();
     let mut v256_module = Module::parse(&v256_bytes).unwrap();
     assert_eq!(v256_module.run().unwrap().r0, 1);
     let v256_c = kestrel::aot::generate_c_for(
@@ -426,7 +434,7 @@ fn qmath_examples_generate_avx2_hardware_intrinsics() {
 #[test]
 fn qmath_examples_generate_avx2_intrinsics() {
     let q15_bytes =
-        kestrel::assemble(include_str!("../examples/programs/q15mulr_sat.kasm")).unwrap();
+        kestrel::assemble(include_str!("../examples/instructions/q15mulr_sat.kasm")).unwrap();
     let q15_c = kestrel::aot::generate_c_for(
         &Module::parse(&q15_bytes).unwrap(),
         kestrel::aot::AotCpu::Avx2,
@@ -434,7 +442,8 @@ fn qmath_examples_generate_avx2_intrinsics() {
     .unwrap();
     assert!(q15_c.contains("_mm_mulhrs_epi16"));
 
-    let dot_bytes = kestrel::assemble(include_str!("../examples/programs/i16_dot.kasm")).unwrap();
+    let dot_bytes =
+        kestrel::assemble(include_str!("../examples/instructions/i16_dot.kasm")).unwrap();
     let dot_c = kestrel::aot::generate_c_for(
         &Module::parse(&dot_bytes).unwrap(),
         kestrel::aot::AotCpu::Avx2,
@@ -463,7 +472,7 @@ fn qmath_examples_generate_avx2_intrinsics() {
 
 #[test]
 fn host_integration_matches_reference_fingerprint() {
-    let source = include_str!("../examples/programs/host_integration.kasm");
+    let source = include_str!("../examples/programs/host_integration/host_integration.kasm");
     let bytes = kestrel::assemble(source).unwrap();
     let mut module = Module::parse(&bytes).unwrap();
     assert_eq!(module.run().unwrap().r0, 0);
@@ -513,7 +522,7 @@ fn host_integration_matches_reference_fingerprint() {
 
 #[test]
 fn ppm_image_pipeline_matches_reference_fingerprint() {
-    let source = include_str!("../examples/programs/ppm_image_pipeline.kasm");
+    let source = include_str!("../examples/programs/ppm-image-pipeline/ppm_image_pipeline.kasm");
     let bytes = kestrel::assemble(source).unwrap();
     let mut module = kestrel::Module::parse(&bytes).unwrap();
 
@@ -522,7 +531,7 @@ fn ppm_image_pipeline_matches_reference_fingerprint() {
 
 #[test]
 fn ppm_image_pipeline_generates_avx2_aot_c() {
-    let source = include_str!("../examples/programs/ppm_image_pipeline.kasm");
+    let source = include_str!("../examples/programs/ppm-image-pipeline/ppm_image_pipeline.kasm");
     let bytes = kestrel::assemble(source).unwrap();
     let module = kestrel::Module::parse(&bytes).unwrap();
 
@@ -534,7 +543,7 @@ fn ppm_image_pipeline_generates_avx2_aot_c() {
 
 #[test]
 fn quantized_mlp_matches_reference_fingerprint() {
-    let source = include_str!("../examples/programs/quantized_mlp.kasm");
+    let source = include_str!("../examples/programs/quantized_mlp/quantized_mlp.kasm");
     let bytes = kestrel::assemble(source).unwrap();
     let mut module = kestrel::Module::parse(&bytes).unwrap();
 
@@ -543,7 +552,7 @@ fn quantized_mlp_matches_reference_fingerprint() {
 
 #[test]
 fn quantized_mlp_generates_aot_c() {
-    let source = include_str!("../examples/programs/quantized_mlp.kasm");
+    let source = include_str!("../examples/programs/quantized_mlp/quantized_mlp.kasm");
     let bytes = kestrel::assemble(source).unwrap();
     let module = kestrel::Module::parse(&bytes).unwrap();
 
@@ -554,7 +563,7 @@ fn quantized_mlp_generates_aot_c() {
 
 #[test]
 fn particle_simulation_matches_reference_fingerprint() {
-    let source = include_str!("../examples/programs/particle_simulation.kasm");
+    let source = include_str!("../examples/programs/particle_simulation/particle_simulation.kasm");
     let bytes = kestrel::assemble(source).unwrap();
     let mut module = kestrel::Module::parse(&bytes).unwrap();
 
@@ -563,7 +572,7 @@ fn particle_simulation_matches_reference_fingerprint() {
 
 #[test]
 fn particle_simulation_generates_fp_aot_c() {
-    let source = include_str!("../examples/programs/particle_simulation.kasm");
+    let source = include_str!("../examples/programs/particle_simulation/particle_simulation.kasm");
     let bytes = kestrel::assemble(source).unwrap();
     let module = kestrel::Module::parse(&bytes).unwrap();
 
@@ -575,7 +584,7 @@ fn particle_simulation_generates_fp_aot_c() {
 
 #[test]
 fn rle_kasm_generates_direct_aot_c() {
-    let source = include_str!("../examples/programs/rle_codec.kasm");
+    let source = include_str!("../examples/programs/rle_codec/rle_codec.kasm");
     let bytes = kestrel::assemble(source).unwrap();
     let module = kestrel::Module::parse(&bytes).unwrap();
 
@@ -616,7 +625,7 @@ buffer:
 
 #[test]
 fn v128_width_fixture_matches_interpreter_and_generates_width_limited_aot() {
-    let source = include_str!("../examples/programs/v128_width.kasm");
+    let source = include_str!("../examples/conformance/v128_width.kasm");
     let bytes = kestrel::assemble(source).unwrap();
     let mut module = kestrel::Module::parse(&bytes).unwrap();
     assert_eq!(module.run().unwrap().r0, 569);
@@ -788,7 +797,7 @@ words_b:
 
 #[test]
 fn cpu_instruction_conformance_runs_in_interpreter_and_generates_aot() {
-    let source = include_str!("../examples/programs/cpu_instruction_conformance.kasm");
+    let source = include_str!("../examples/conformance/cpu_instruction_conformance.kasm");
     let bytes = kestrel::assemble(source).unwrap();
     let mut module = kestrel::Module::parse(&bytes).unwrap();
 

@@ -7,6 +7,7 @@ import re
 import sys
 
 sys.dont_write_bytecode = True
+import arm64_scalar_benchmark as scalar
 import target_cpu_benchmark as bench
 
 
@@ -38,7 +39,14 @@ def vector_width(source, width):
 
 
 def write_function(case, index, width):
-    setup = bench.COMMON_SETUP + case.extra_setup + "  ld.const r13, iterations\n"
+    setup = (
+        bench.COMMON_SETUP
+        + "  ld.const r10, bench_seed\n"
+        + "  vbroadcast.i32 vr0, r10\n"
+        + "  vxor vr5, vr5, vr0\n"
+        + case.extra_setup
+        + "  ld.const r13, iterations\n"
+    )
     if width == 128:
         setup = setup.replace("addi r7, r0, 8", "addi r7, r0, 4")
     if case.post.startswith("vextract."):
@@ -46,6 +54,7 @@ def write_function(case, index, width):
         register = case.post.split()[2].split("[")[0]
         lanes = width // int(lane_type[1:])
         observation = "".join(
+            f"  shli r9, r0, 5\n  add r0, r9, r0\n"
             f"  vextract.{lane_type} r8, {register}[{lane}]\n  add r0, r0, r8\n"
             for lane in range(lanes)
         )
@@ -66,15 +75,74 @@ def write_function(case, index, width):
     )
 
 
-def write_module(cases, width):
+def write_module(cases, width, seed):
+    data = bench.build_data().replace(
+        ".end\n.data\n", f"bench_seed:\n  .u64 {seed}\n.end\n.data\n", 1
+    )
     return (
         ".sig bench_sig () -> (u64)\n.entry bench0\n"
-        + bench.build_data()
+        + data
         + "".join(write_function(case, index, width) for index, case in enumerate(cases))
     )
 
 
-def measure(compiler):
+def instrument_aot(source, width, seed):
+    for register, value, replacement in (
+        (10, seed, "kbc_bench_seed"),
+        (13, bench.ITERATIONS, "kbc_bench_iterations"),
+    ):
+        original = f"    r[{register}] = UINT64_C(0x{value:016X});"
+        if source.count(original) != len(CASES):
+            raise RuntimeError(f"unexpected r{register} initialization in generated C")
+        source = source.replace(original, f"    r[{register}] = {replacement};")
+
+    for index, case in enumerate(CASES):
+        setup = write_function(case, index, width).split(f"loop_{case.name}:\n", 1)[0]
+        pc = sum(
+            bool(line.strip()) and not line.strip().startswith(".")
+            for line in setup.splitlines()
+        )
+        signature = f"static inline bool kbc_fn{index}("
+        start = source.find(signature)
+        start = source.find(signature, start + len(signature))
+        end = source.find("\n}\n", start)
+        label = f"kbc_L{pc}: ;\n"
+        position = source.find(label, start, end)
+        if start < 0 or end < 0 or position < 0:
+            raise RuntimeError(f"could not locate loop for {case.name}/V{width}")
+        position += len(label)
+        register = scalar.output_register(case)
+        barrier = (
+            f'    __asm__ __volatile__("" : "+m" '
+            f'(*(uint8_t (*)[{width // 8}])vr[{register}]));\n'
+        )
+        source = source[:position] + barrier + source[position:]
+    return source
+
+
+def runtime_wrapper(c_source):
+    wrapper = bench.wrapper_source(c_source)
+    marker = "#define main kbc_generated_main\n"
+    entry = "int main(void) {\n"
+    if wrapper.count(marker) != 1 or wrapper.count(entry) != 1:
+        raise RuntimeError("unexpected benchmark wrapper structure")
+    wrapper = wrapper.replace(marker, scalar.RUNTIME + "\n" + marker)
+    return wrapper.replace(
+        entry,
+        "int main(int argc, char **argv) {\n"
+        "    if (!kbc_bench_parse(argc, argv)) {\n"
+        '        fputs("expected positive iteration count and seed in 0..15\\n", stderr);\n'
+        "        return 2;\n"
+        "    }\n",
+    )
+
+
+def per_iteration(elapsed):
+    value = elapsed / bench.ITERATIONS
+    return "<0.01" if value < 0.005 else f"{value:.2f}"
+
+
+def measure(compiler, seed=7):
     bench.checked(["cargo", "build", "--bin", "kbc"], "building KBC CLI")
     bench.checked(
         ["cargo", "build", "--release", "--example", "target_cpu_benchmark"],
@@ -82,15 +150,16 @@ def measure(compiler):
     )
     bench.CASES = CASES
     results = {}
+    scalar_results = {}
     for width in (128, 256):
         directory = BENCH / str(width)
         directory.mkdir(parents=True, exist_ok=True)
         combined = directory / "all_cases.kasm"
-        combined.write_text(write_module(CASES, width), encoding="utf-8")
+        combined.write_text(write_module(CASES, width, seed), encoding="utf-8")
         for case in CASES:
             source = directory / f"{case.name}.kasm"
             binary = directory / f"{case.name}.kbc"
-            source.write_text(write_module([case], width), encoding="utf-8")
+            source.write_text(write_module([case], width, seed), encoding="utf-8")
             bench.checked(
                 [str(bench.KBC), "asm", str(source), "-o", str(binary)],
                 f"assembling V{width}/{case.name}",
@@ -109,7 +178,11 @@ def measure(compiler):
             [str(bench.KBC), "aot", str(combined), "--cpu", "arm64", "-o", str(c_source)],
             f"generating V{width} ARM64 C",
         )
-        wrapper.write_text(bench.wrapper_source(c_source), encoding="utf-8")
+        c_source.write_text(
+            instrument_aot(c_source.read_text(encoding="utf-8"), width, seed),
+            encoding="utf-8",
+        )
+        wrapper.write_text(runtime_wrapper(c_source), encoding="utf-8")
         bench.checked(
             [
                 str(compiler), "-std=c11", "-O2", "-ffp-contract=off",
@@ -117,7 +190,8 @@ def measure(compiler):
             ],
             f"compiling V{width} ARM64 benchmark",
         )
-        output = bench.checked([str(executable)], f"timing V{width} ARM64 benchmark")
+        arguments = [str(bench.ITERATIONS), str(seed)]
+        output = bench.checked([str(executable), *arguments], f"timing V{width} ARM64 benchmark")
         times = {}
         for line in output.splitlines():
             name, elapsed, result = line.split("\t")
@@ -132,35 +206,81 @@ def measure(compiler):
         if times.keys() != references.keys():
             raise RuntimeError(f"V{width} benchmark result set mismatch")
         results[width] = times
-        print(f"V{width}: {len(times)} kernels verified", flush=True)
+
+        scalar_source = directory / "all_scalar.c"
+        scalar_executable = directory / "all_scalar_bench"
+        scalar_source.write_text(
+            scalar.source(CASES, width, bench.SAMPLES), encoding="utf-8"
+        )
+        bench.checked(
+            [
+                str(compiler), "-std=c11", "-O2", "-ffp-contract=off",
+                "-fno-tree-vectorize", "-fno-tree-slp-vectorize",
+                str(scalar_source), "-lm", "-o", str(scalar_executable),
+            ],
+            f"compiling V{width} scalar benchmark",
+        )
+        output = bench.checked(
+            [str(scalar_executable), *arguments], f"timing V{width} scalar benchmark"
+        )
+        scalar_times = {}
+        for line in output.splitlines():
+            name, elapsed, result = line.split("\t")
+            if name in scalar_times or name not in references:
+                raise RuntimeError(f"unexpected or duplicate V{width} scalar result: {name}")
+            if result.lower() != references[name].lower():
+                raise RuntimeError(
+                    f"{name}/V{width} scalar result mismatch: "
+                    f"KBC={references[name]} scalar={result}"
+                )
+            scalar_times[name] = int(elapsed)
+        if scalar_times.keys() != references.keys():
+            raise RuntimeError(f"V{width} scalar benchmark result set mismatch")
+        scalar_results[width] = scalar_times
+        print(f"V{width}: {len(times)} vector and scalar kernels verified", flush=True)
 
     with (BENCH / "medians.tsv").open("w", encoding="utf-8", newline="") as output:
         writer = csv.writer(output, delimiter="\t", lineterminator="\n")
-        writer.writerow(["case", "v128_ns", "v256_ns"])
+        writer.writerow(["case", "scalar128_ns", "v128_ns", "scalar256_ns", "v256_ns"])
         for case in CASES:
-            writer.writerow([case.name, results[128][case.name], results[256][case.name]])
+            writer.writerow([
+                case.name, scalar_results[128][case.name], results[128][case.name],
+                scalar_results[256][case.name], results[256][case.name],
+            ])
     lines = [
-        "| Instruction / kernel | V128 ns/iteration | V256 ns/iteration |",
-        "|---|---:|---:|",
+        "| Instruction / kernel | Scalar 128 ns/iteration | V128 ns/iteration | Scalar 256 ns/iteration | V256 ns/iteration |",
+        "|---|---:|---:|---:|---:|",
     ]
     for case in CASES:
         lines.append(
-            f"| {case.label} | {results[128][case.name] / bench.ITERATIONS:.2f} "
-            f"| {results[256][case.name] / bench.ITERATIONS:.2f} |"
+            f"| {case.label} | {per_iteration(scalar_results[128][case.name])} "
+            f"| {per_iteration(results[128][case.name])} "
+            f"| {per_iteration(scalar_results[256][case.name])} "
+            f"| {per_iteration(results[256][case.name])} |"
         )
     (BENCH / "medians.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (BENCH / "metadata.txt").write_text(
+        f"iterations={bench.ITERATIONS}\nseed={seed}\n", encoding="utf-8"
+    )
     print(f"Results: {BENCH}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", help="path to GCC or Clang (defaults to CC, gcc, then clang)")
+    parser.add_argument("--iterations", type=int, default=bench.ITERATIONS)
+    parser.add_argument("--seed", type=int, default=7, help="integer lane seed in 0..15")
     args = parser.parse_args()
     if sys.platform != "darwin" or platform.machine() != "arm64":
         parser.error("this benchmark requires macOS ARM64")
+    if not 1 <= args.iterations <= 0xFFFFFFFF:
+        parser.error("--iterations must be in 1..4294967295")
+    if not 0 <= args.seed <= 15:
+        parser.error("--seed must be in 0..15")
+    bench.ITERATIONS = args.iterations
     try:
-        measure(bench.resolve_compiler(args.cc))
-    except (OSError, RuntimeError) as error:
+        measure(bench.resolve_compiler(args.cc), args.seed)
+    except (OSError, RuntimeError, ValueError) as error:
         print(error, file=sys.stderr)
         return 1
     return 0
