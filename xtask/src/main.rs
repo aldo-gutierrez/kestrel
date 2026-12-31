@@ -33,6 +33,22 @@ const AOT_TARGET_PROGRAMS: [&str; 15] = [
     "vector_roundeven",
 ];
 const FULL_OUTPUT_PROGRAMS: [&str; 3] = ["rle_codec", "ppm_image_pipeline", "quantized_mlp"];
+const SSE2_FLAGS: &[&str] = &[
+    "-msse2",
+    "-mno-sse3",
+    "-mno-ssse3",
+    "-mno-sse4.1",
+    "-mno-sse4.2",
+    "-mno-avx",
+    "-mno-avx2",
+    "-mno-fma",
+    "-mno-f16c",
+    "-mno-popcnt",
+    "-mno-lzcnt",
+    "-mno-sse4a",
+    "-mno-bmi",
+    "-mno-bmi2",
+];
 
 fn main() {
     if let Err(error) = run() {
@@ -626,22 +642,7 @@ fn check_ray_scene(root: &Path, build_dir: &Path, cc: &Path, kbc: &Path) -> Resu
     let mut compile = Command::new(cc);
     compile.args(["-std=c11", "-O2", "-ffp-contract=off", "-DKBC_SCENE_HOST"]);
     if cpu == "sse2" {
-        compile.args([
-            "-msse2",
-            "-mno-sse3",
-            "-mno-ssse3",
-            "-mno-sse4.1",
-            "-mno-sse4.2",
-            "-mno-avx",
-            "-mno-avx2",
-            "-mno-fma",
-            "-mno-f16c",
-            "-mno-popcnt",
-            "-mno-lzcnt",
-            "-mno-sse4a",
-            "-mno-bmi",
-            "-mno-bmi2",
-        ]);
+        compile.args(SSE2_FLAGS);
     }
     checked_output(
         compile
@@ -772,7 +773,7 @@ fn check_invoices(root: &Path, build_dir: &Path, cc: &Path, kbc: &Path) -> Resul
             .args(["-std=c11", "-O2", "-ffp-contract=off"])
             .arg(&generated);
         if cpu == "sse2" {
-            compile.args(["-msse2", "-mno-sse3", "-mno-avx", "-mno-fma", "-mno-f16c"]);
+            compile.args(SSE2_FLAGS);
         }
         compile.arg(if language == "c" {
             programs.join("invoices_host.c")
@@ -898,7 +899,7 @@ fn check_invoices(root: &Path, build_dir: &Path, cc: &Path, kbc: &Path) -> Resul
     let mut compile = Command::new(cc);
     compile.args(["-std=c11", "-O2", "-ffp-contract=off"]);
     if cpu == "sse2" {
-        compile.args(["-msse2", "-mno-sse3", "-mno-avx", "-mno-fma", "-mno-f16c"]);
+        compile.args(SSE2_FLAGS);
     }
     checked_output(
         compile
@@ -947,7 +948,7 @@ fn check_invoices(root: &Path, build_dir: &Path, cc: &Path, kbc: &Path) -> Resul
     let mut compile = Command::new(cc);
     compile.args(["-std=c11", "-O2", "-ffp-contract=off"]);
     if cpu == "sse2" {
-        compile.args(["-msse2", "-mno-sse3", "-mno-avx", "-mno-fma", "-mno-f16c"]);
+        compile.args(SSE2_FLAGS);
     }
     checked_output(
         compile
@@ -1321,28 +1322,10 @@ fn compile_sse2_c(
     label: &str,
 ) -> Result<(), String> {
     let mut command = Command::new(compiler);
-    command.args([
-        "-std=c11",
-        "-O2",
-        "-Wall",
-        "-Wextra",
-        "-Wpedantic",
-        "-msse2",
-        "-mno-sse3",
-        "-mno-ssse3",
-        "-mno-sse4.1",
-        "-mno-sse4.2",
-        "-mno-avx",
-        "-mno-avx2",
-        "-mno-fma",
-        "-mno-f16c",
-        "-mno-popcnt",
-        "-mno-lzcnt",
-        "-mno-sse4a",
-        "-mno-bmi",
-        "-mno-bmi2",
-        "-DKBC_DISABLE_OPTIONAL_CPU_DISPATCH",
-    ]);
+    command
+        .args(["-std=c11", "-O2", "-Wall", "-Wextra", "-Wpedantic"])
+        .args(SSE2_FLAGS)
+        .arg("-DKBC_DISABLE_OPTIONAL_CPU_DISPATCH");
     if source
         .file_name()
         .is_some_and(|name| name == "particle_simulation_sse2.c")
@@ -1491,4 +1474,20 @@ fn normalize_output(output: &str) -> String {
         .replace("\r\n", "\n")
         .trim_end_matches('\n')
         .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SSE2_FLAGS;
+
+    #[test]
+    fn sse2_flags_disable_extensions_independently_of_compiler_defaults() {
+        assert!(SSE2_FLAGS.contains(&"-msse2"));
+        for extension in [
+            "sse3", "ssse3", "sse4.1", "sse4.2", "avx", "avx2", "fma", "f16c", "popcnt", "lzcnt",
+            "sse4a", "bmi", "bmi2",
+        ] {
+            assert!(SSE2_FLAGS.contains(&format!("-mno-{extension}").as_str()));
+        }
+    }
 }
