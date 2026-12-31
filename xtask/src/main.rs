@@ -626,7 +626,22 @@ fn check_ray_scene(root: &Path, build_dir: &Path, cc: &Path, kbc: &Path) -> Resu
     let mut compile = Command::new(cc);
     compile.args(["-std=c11", "-O2", "-ffp-contract=off", "-DKBC_SCENE_HOST"]);
     if cpu == "sse2" {
-        compile.args(["-msse2", "-mno-sse3", "-mno-avx", "-mno-fma", "-mno-f16c"]);
+        compile.args([
+            "-msse2",
+            "-mno-sse3",
+            "-mno-ssse3",
+            "-mno-sse4.1",
+            "-mno-sse4.2",
+            "-mno-avx",
+            "-mno-avx2",
+            "-mno-fma",
+            "-mno-f16c",
+            "-mno-popcnt",
+            "-mno-lzcnt",
+            "-mno-sse4a",
+            "-mno-bmi",
+            "-mno-bmi2",
+        ]);
     }
     checked_output(
         compile
