@@ -78,8 +78,9 @@ host threads. This gives each thread a distinct KBC TLS block and exercises
 the integration semantics, but serializes execution inside the interpreter.
 Typed indirect/tail calls and a relocation-backed function-pointer table from
 the feature wish list are not yet part of this workload. The AOT backend
-supports TLS and local-tag exceptions, but rejects imports and relocations, so
-this is an interpreter/runtime integration target rather than an AOT target.
+supports TLS and local-tag exceptions, but its native import/export boundary
+does not support this workload's existing import and export names, so this
+remains an interpreter/runtime integration target rather than an AOT target.
 
 The current deterministic reference result has TLS sums
 `32349, 1086626758237, 2173253484125, 3259880210013` and fingerprint

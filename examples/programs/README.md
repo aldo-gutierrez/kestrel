@@ -34,6 +34,8 @@ implementations:
 - `host_integration.c` — C11 atomics/thread reference (uses `CreateThread` on
   Windows, pthreads on macOS, and C11 threads on other platforms).
 - `host_integration.rs` — Rust thread-local, atomic, and tagged-error reference.
+- `invoices_c.kasm`, `invoices_rust.kasm` — identical KBC invoice workloads
+  linked against `invoices_host.c` or `invoices_host.rs`, respectively.
 - `cpu_instruction_conformance.kasm` — a no-purpose instruction smoke
   program spanning scalar integer/FP and vector opcode families, with a
   reduction from VDOT4 and VGATHER as its observable result.
@@ -65,6 +67,50 @@ implementations:
   runs its generated C.
 - `vector_roundeven.kasm` — AOT regression for preserving negative zero when
   rounding vector lanes to nearest, ties to even.
+
+## Threaded invoices
+
+The KBC program allocates one shared heap, generates 16-byte invoice records
+(ID and amount in cents), and sums them in KBC worker callbacks on native
+threads. The host chooses the available CPU count, capped at the invoice count,
+and joins all workers. Each worker reports progress every 100 invoices and on
+completion. The host writes the grand total in cents to `invoice_total.txt` in
+the current directory, replacing any previous file. Enter a nonnegative count,
+or press Enter (or provide EOF) for 10,000. Invoice amounts are pseudorandom
+with a fixed seed so both implementations produce reproducible totals.
+
+On macOS ARM64, build and run each variant from the repository root:
+
+```sh
+cargo build --bin kbc
+target/debug/kbc aot examples/programs/invoices_c.kasm --cpu arm64 -o target/invoices_c.c
+cc -std=c11 -O2 -ffp-contract=off target/invoices_c.c examples/programs/invoices_host.c -pthread -lm -o target/invoices_c
+target/invoices_c
+
+target/debug/kbc aot examples/programs/invoices_rust.kasm --cpu arm64 -o target/invoices_rust.c
+rustc --edition=2024 -O --crate-type staticlib examples/programs/invoices_host.rs -o target/libinvoices_host.a
+cc -std=c11 -O2 -ffp-contract=off target/invoices_rust.c target/libinvoices_host.a -pthread -lm -o target/invoices_rust
+target/invoices_rust
+```
+
+`cargo run -p xtask -- invoices` builds and checks both hosts, including
+input, totals, worker progress, and the output file. The broader parity command
+also runs these checks on Linux and macOS. On x86-64, use the CPU target and compiler flags in
+`doc/x86/AOT_TARGETS.md` and a Rust static library compatible with the C linker.
+
+The AOT native boundary currently supports `kbc_host_`/`kbc_export_` C symbol
+names with up to eight `u64` arguments and one `u64` result. The host calls
+`kbc_heap_alloc(size)` and `kbc_heap_free(ptr)` to manage a single 32-byte-aligned,
+checked allocation; allocation must precede starting workers, and all workers must be
+joined before freeing it. Concurrent callbacks use separate guest stacks;
+same-thread reentry is rejected. A free while a callback is active fails. The
+host must synchronize shared guest data and must not start a callback after the
+heap is freed.
+This is not yet a general allocator, dynamic linker, or interpreter heap API.
+The interpreter can execute host calls, but cannot currently run this shared
+heap/threaded workload.
+
+## Other programs
 
 From the repository root, run the KBC and Rust versions with:
 

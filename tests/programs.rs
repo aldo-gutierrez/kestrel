@@ -3,6 +3,40 @@ use std::thread;
 
 use kestrel::{GuestRegisters, HostRegistry, Module, VerifiedModule};
 
+#[test]
+fn invoice_variants_assemble_identically_and_generate_native_boundaries() {
+    let c = include_str!("../examples/programs/invoices_c.kasm");
+    let rust = include_str!("../examples/programs/invoices_rust.kasm");
+    assert_eq!(c, rust);
+    let module = Module::parse(&kestrel::assemble(c).unwrap()).unwrap();
+    for cpu in [kestrel::aot::AotCpu::Arm64, kestrel::aot::AotCpu::Sse2] {
+        let generated = kestrel::aot::generate_c_for(&module, cpu).unwrap();
+        assert!(generated.contains("uint64_t kbc_export_invoice_worker("));
+        assert!(generated.contains("r[0] = kbc_host_run(r[0], r[1]);"));
+    }
+}
+
+#[test]
+fn aot_rejects_unsupported_host_signatures() {
+    let source = r#"
+        .sig main_sig () -> (u64)
+        .sig host_sig extern_c (f64) -> (u64)
+        .entry main
+        .import "kbc_host_bad" host_sig
+        .func main main_sig
+          call.ffi kbc_host_bad
+          ret
+        .end
+    "#;
+    let module = Module::parse(&kestrel::assemble(source).unwrap()).unwrap();
+    assert!(
+        kestrel::aot::generate_c_for(&module, kestrel::aot::AotCpu::Arm64)
+            .unwrap_err()
+            .0
+            .contains("u64 arguments")
+    );
+}
+
 extern "C" fn host_transform(worker_id: u64, job_index: u64) -> u64 {
     (worker_id << 32) | job_index
 }

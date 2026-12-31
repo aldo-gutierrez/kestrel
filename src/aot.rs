@@ -92,11 +92,7 @@ pub fn generate_c_for(module: &Module, cpu: AotCpu) -> Result<String, KbcError> 
             "AOT currently requires a no-argument entry returning one GPR-class value".into(),
         ));
     }
-    if !module.program.imports.is_empty() {
-        return Err(KbcError(
-            "AOT currently does not support imported functions".into(),
-        ));
-    }
+    validate_native_symbols(module)?;
     if module.program.has_relocations {
         return Err(KbcError(
             "AOT currently does not support modules with relocations".into(),
@@ -110,9 +106,12 @@ pub fn generate_c_for(module: &Module, cpu: AotCpu) -> Result<String, KbcError> 
 
     let mut output = String::new();
     output.push_str(
-        "#include <inttypes.h>\n\
+        "#include <fenv.h>\n\
+         #include <inttypes.h>\n\
          #include <math.h>\n\
+         #include <limits.h>\n\
          #include <stdbool.h>\n\
+         #include <stdatomic.h>\n\
          #include <stdint.h>\n\
          #include <stdio.h>\n\
          #include <stdlib.h>\n\
@@ -134,7 +133,45 @@ pub fn generate_c_for(module: &Module, cpu: AotCpu) -> Result<String, KbcError> 
     crate::aot_x86::emit_runtime_helpers(&mut output);
     output.push_str(
         "\
-_Alignas(32) static uint8_t kbc_stack[KBC_STACK_LEN];
+_Alignas(32) static _Thread_local uint8_t kbc_stack[KBC_STACK_LEN];
+static _Thread_local bool kbc_running;
+
+static uint8_t *kbc_heap;
+static void *kbc_heap_storage;
+static size_t kbc_heap_size;
+static atomic_uint kbc_heap_users;
+
+/* The host must start workers after allocation and join them before freeing. */
+void *kbc_heap_alloc(size_t size) {
+    unsigned expected = 0;
+    if (!atomic_compare_exchange_strong(&kbc_heap_users, &expected, UINT_MAX)) return NULL;
+    void *result = NULL;
+    if (kbc_heap == NULL && size != 0 && size <= SIZE_MAX - 31u) {
+        kbc_heap_storage = calloc(1, size + 31u);
+        if (kbc_heap_storage != NULL) {
+            kbc_heap = (uint8_t *)(((uintptr_t)kbc_heap_storage + 31u) & ~(uintptr_t)31u);
+            kbc_heap_size = size;
+        }
+        result = kbc_heap;
+    }
+    atomic_store(&kbc_heap_users, 0);
+    return result;
+}
+
+int kbc_heap_free(void *ptr) {
+    unsigned expected = 0;
+    if (!atomic_compare_exchange_strong(&kbc_heap_users, &expected, UINT_MAX)) return 0;
+    int result = 0;
+    if (ptr != NULL && ptr == kbc_heap) {
+        free(kbc_heap_storage);
+        kbc_heap_storage = NULL;
+        kbc_heap = NULL;
+        kbc_heap_size = 0;
+        result = 1;
+    }
+    atomic_store(&kbc_heap_users, 0);
+    return result;
+}
 
 static inline _Noreturn void kbc_fail(const char *message) {
     fprintf(stderr, \"KBC AOT: %s\\n\", message);
@@ -144,6 +181,13 @@ static inline _Noreturn void kbc_fail(const char *message) {
 static inline _Noreturn void kbc_trap(uint32_t code) {
     fprintf(stderr, \"KBC trap %\" PRIu32 \"\\n\", code);
     exit(1);
+}
+
+static inline void kbc_enter_callback(void) {
+    unsigned users = atomic_load(&kbc_heap_users);
+    do {
+        if (users >= UINT_MAX - 1) kbc_fail(\"heap is being modified or too many callbacks\");
+    } while (!atomic_compare_exchange_weak(&kbc_heap_users, &users, users + 1));
 }
 
 static inline bool kbc_contains(uintptr_t base, size_t size, uintptr_t address, size_t length) {
@@ -164,7 +208,8 @@ static inline const uint8_t *kbc_read_ptr(uint64_t address, size_t length) {
     if (kbc_contains((uintptr_t)kbc_globals, KBC_GLOBALS_LEN, ptr, length)
             || kbc_contains((uintptr_t)kbc_rodata, KBC_RODATA_LEN, ptr, length)
             || kbc_contains((uintptr_t)kbc_tls, KBC_TLS_LEN, ptr, length)
-            || kbc_contains((uintptr_t)kbc_stack, KBC_STACK_LEN, ptr, length)) {
+            || kbc_contains((uintptr_t)kbc_stack, KBC_STACK_LEN, ptr, length)
+            || (kbc_heap != NULL && kbc_contains((uintptr_t)kbc_heap, kbc_heap_size, ptr, length))) {
         return (const uint8_t *)ptr;
     }
     kbc_fail(\"memory read is outside module memory\");
@@ -179,7 +224,8 @@ static inline uint8_t *kbc_write_ptr(uint64_t address, size_t length) {
     const uintptr_t ptr = (uintptr_t)address;
     if (kbc_contains((uintptr_t)kbc_globals, KBC_GLOBALS_LEN, ptr, length)
             || kbc_contains((uintptr_t)kbc_tls, KBC_TLS_LEN, ptr, length)
-            || kbc_contains((uintptr_t)kbc_stack, KBC_STACK_LEN, ptr, length)) {
+            || kbc_contains((uintptr_t)kbc_stack, KBC_STACK_LEN, ptr, length)
+            || (kbc_heap != NULL && kbc_contains((uintptr_t)kbc_heap, kbc_heap_size, ptr, length))) {
         return (uint8_t *)ptr;
     }
     kbc_fail(\"memory write is outside writable module memory\");
@@ -646,6 +692,11 @@ static inline void kbc_exception_release(kbc_exception *exception) {
 
 ",
     );
+    for import in &module.program.imports {
+        let signature = &module.program.signatures[import.signature_index];
+        let parameters = c_u64_parameters(signature.argument_types.len(), false);
+        writeln!(output, "extern uint64_t {}({parameters});", import.name).unwrap();
+    }
     for index in 0..module.program.functions.len() {
         writeln!(
             output,
@@ -659,10 +710,46 @@ static inline void kbc_exception_release(kbc_exception *exception) {
         emit_function(&mut output, module, function_index, function)?;
     }
 
+    for export in &module.program.exports {
+        let function = &module.program.functions[export.function_index];
+        let signature = &module.program.signatures[function.signature_index];
+        let parameters = c_u64_parameters(signature.argument_types.len(), true);
+        writeln!(
+            output,
+            "uint64_t {}({parameters}) {{\n\
+             \x20   if (kbc_running) kbc_fail(\"reentrant KBC execution on one thread\");\n\
+             \x20   kbc_enter_callback();\n\
+             \x20   kbc_running = true;\n\
+             \x20   uint64_t r[16] = {{0}};\n\
+             \x20   uint8_t vr[16][32] = {{0}};\n\
+             \x20   kbc_exception *pending = NULL;\n\
+             \x20   r[15] = (uint64_t)(uintptr_t)(kbc_stack + KBC_STACK_LEN);",
+            export.name
+        )
+        .unwrap();
+        for index in 0..signature.argument_types.len() {
+            writeln!(output, "    r[{index}] = arg{index};").unwrap();
+        }
+        writeln!(
+            output,
+            "    if (!kbc_fn{}(r, vr, &pending)) {{\n\
+             \x20       if (pending != NULL) kbc_exception_release(pending);\n\
+             \x20       kbc_fail(\"uncaught KBC exception in callback\");\n\
+             \x20   }}\n\
+             \x20   kbc_running = false;\n\
+             \x20   atomic_fetch_sub(&kbc_heap_users, 1);\n\
+             \x20   return r[0];\n\
+             }}",
+            export.function_index
+        )
+        .unwrap();
+    }
+
     writeln!(
         output,
         "int main(void) {{\n\
              \x20   kbc_runtime_init();\n\
+             \x20   kbc_running = true;\n\
              \x20   uint64_t r[16] = {{0}};\n\
              \x20   uint8_t vr[16][32] = {{0}};\n\
              \x20   kbc_exception *pending = NULL;\n\
@@ -680,6 +767,66 @@ static inline void kbc_exception_release(kbc_exception *exception) {
     )
     .unwrap();
     Ok(output)
+}
+
+fn validate_native_symbols(module: &Module) -> Result<(), KbcError> {
+    let mut names = std::collections::HashSet::new();
+    for (name, signature) in module
+        .program
+        .imports
+        .iter()
+        .map(|import| {
+            (
+                &import.name,
+                &module.program.signatures[import.signature_index],
+            )
+        })
+        .chain(module.program.exports.iter().map(|export| {
+            let function = &module.program.functions[export.function_index];
+            (
+                &export.name,
+                &module.program.signatures[function.signature_index],
+            )
+        }))
+    {
+        let mut bytes = name.bytes();
+        if !bytes
+            .next()
+            .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+            || !bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            || !(name.starts_with("kbc_host_") || name.starts_with("kbc_export_"))
+            || !names.insert(name)
+        {
+            return Err(KbcError(format!(
+                "unsupported or duplicate AOT native symbol {name:?}"
+            )));
+        }
+        if signature.argument_types.len() > 8
+            || signature.argument_types.iter().any(|ty| *ty != 7)
+            || signature.return_types.as_slice() != [7]
+        {
+            return Err(KbcError(format!(
+                "AOT native symbol {name:?} requires at most eight u64 arguments and one u64 result"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn c_u64_parameters(count: usize, named: bool) -> String {
+    if count == 0 {
+        return "void".into();
+    }
+    (0..count)
+        .map(|index| {
+            if named {
+                format!("uint64_t arg{index}")
+            } else {
+                "uint64_t".into()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn emit_rodata(output: &mut String, bytes: &[u8]) {
@@ -1039,6 +1186,25 @@ fn emit_instruction(
                 output,
                 "    r[15] = kbc_saved_{pc}[15];\n\
                      \x20   goto kbc_L{next};"
+            )
+            .unwrap();
+        }
+        0x09 => {
+            let import_index = (word & 0x00FF_FFFF) as usize;
+            let import = &module.program.imports[import_index];
+            let signature = &module.program.signatures[import.signature_index];
+            let arguments = (0..signature.argument_types.len())
+                .map(|index| format!("r[{index}]"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            writeln!(
+                output,
+                "    if ((r[15] & 31u) != 0) kbc_fail(\"stack pointer is not 32-byte aligned at call.ffi\");\n\
+                 \x20   fenv_t kbc_fenv_{pc};\n\
+                 \x20   if (fegetenv(&kbc_fenv_{pc}) != 0) kbc_fail(\"could not save floating-point environment\");\n\
+                 \x20   r[0] = {}({arguments});\n\
+                 \x20   if (fesetenv(&kbc_fenv_{pc}) != 0) kbc_fail(\"could not restore floating-point environment\");",
+                import.name
             )
             .unwrap();
         }

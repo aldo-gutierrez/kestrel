@@ -3,7 +3,7 @@ Kestrel VM
 
 Kestrel is an experimental project for a portable, low-level CPU bytecode format called Kestrel Bytecode (KBC). KBC is designed as a deterministic, fixed-width binary target. This repository currently provides KBC v1.0 and its complete implemented instruction set, a Rust reference interpreter, an assembler and disassembler, a verifier, and x86 SSE2-32/SSE2/SSE4.1/AVX/AVX2 and macOS ARM64 AOT-to-C targets.
 
-The fixed-width instructions and linear-pass verification are intended to make KBC straightforward to implement. This repository does not yet include a JIT or C, C++, or Rust source-to-KBC compiler frontend. The C and Rust programs in `examples/programs` are standalone reference workloads, not compiler frontends. The AOT backend generates C for 32-bit x86 with SSE2, x86-64, and macOS ARM64; RISC-V and other ARM64 platforms are not implemented.
+The fixed-width instructions and linear-pass verification are intended to make KBC straightforward to implement. This repository does not yet include a JIT or C, C++, or Rust source-to-KBC compiler frontend. The C and Rust sources in `examples/programs` are reference workloads or host libraries, not compiler frontends. The AOT backend generates C for 32-bit x86 with SSE2, x86-64, and macOS ARM64; RISC-V and other ARM64 platforms are not implemented.
 
 The project roadmap includes exploring support for running .NET CLR, Java Virtual Machine bytecode, Python, PHP, WebAssembly, and other bytecode formats on top of KBC, as well as future bytecode-to-bytecode translation. These are planned directions, not capabilities provided by the current implementation.
 
@@ -135,6 +135,10 @@ lowering coverage.
 See [doc/x86/AOT_TARGETS.md](doc/x86/AOT_TARGETS.md) for target selection and
 compiler flags, [ARM64.md](doc/arm64/ARM64.md) for the macOS ARM64 target, and
 [doc/arm64/AOT_TARGETS.md](doc/arm64/AOT_TARGETS.md) for ARM64 vector benchmarks.
+The AOT backend also supports a restricted native import/export boundary and one
+host-managed shared heap allocation; see the invoice example in
+[examples/programs/README.md](examples/programs/README.md) for its ABI and
+thread-lifetime restrictions.
 
 ## Building C examples with CLion MinGW (Windows)
 

@@ -1,0 +1,94 @@
+.sig main_sig () -> (u64)
+.sig noarg_sig extern_c () -> (u64)
+.sig one_sig extern_c (u64) -> (u64)
+.sig two_sig extern_c (u64, u64) -> (u64)
+.sig three_sig extern_c (u64, u64, u64) -> (u64)
+.sig worker_sig extern_c (u64, u64, u64, u64) -> (u64)
+.entry main
+.import "kbc_host_count" noarg_sig
+.import "kbc_host_alloc" one_sig
+.import "kbc_host_run" two_sig
+.import "kbc_host_progress" three_sig
+.import "kbc_host_finish" one_sig
+.import "kbc_host_free" one_sig
+.export "kbc_export_invoice_worker" worker
+
+.func main main_sig
+  call.ffi kbc_host_count
+  mov r10, r0
+  call.ffi kbc_host_alloc
+  br.z r0, failed
+  mov r11, r0
+  xor r12, r12, r12
+  addi r12, r12, 1234
+  xor r13, r13, r13
+create:
+  br.ge.u r13, r10, created
+  shli r1, r12, 13
+  xor r12, r12, r1
+  shri.u r1, r12, 7
+  xor r12, r12, r1
+  shli r1, r12, 17
+  xor r12, r12, r1
+  xor r2, r2, r2
+  addi r2, r2, 1000
+  rem.u r3, r12, r2
+  addi r3, r3, 1
+  shli r4, r13, 4
+  add r4, r11, r4
+  st.u64 r13, [r4]
+  st.u64 r3, [r4 + 8]
+  addi r13, r13, 1
+  jmp create
+created:
+  mov r0, r11
+  mov r1, r10
+  call.ffi kbc_host_run
+  mov r12, r0
+  call.ffi kbc_host_finish
+  br.z r0, failed
+  mov r0, r11
+  call.ffi kbc_host_free
+  br.z r0, failed
+  mov r0, r12
+  ret
+failed:
+  trap 1
+.end
+
+.func worker worker_sig frame=32 saved=r10,r11,r12,r13 extern_c
+  addi sp, sp, -32
+  mov r10, r0
+  mov r11, r1
+  mov r12, r2
+  mov r13, r3
+  st.u64 r12, [sp + 8]
+  xor r0, r0, r0
+  st.u64 r0, [sp]
+work:
+  br.ge.u r12, r13, done
+  shli r4, r12, 4
+  add r4, r11, r4
+  ld.u64 r5, [r4 + 8]
+  ld.u64 r6, [sp]
+  add r6, r6, r5
+  st.u64 r6, [sp]
+  addi r12, r12, 1
+  ld.u64 r7, [sp + 8]
+  sub r1, r12, r7
+  xor r7, r7, r7
+  addi r7, r7, 100
+  rem.u r8, r1, r7
+  br.nz r8, work
+  mov r0, r10
+  mov r2, r6
+  call.ffi kbc_host_progress
+  br.z r0, failed
+  jmp work
+done:
+  ld.u64 r0, [sp]
+  addi sp, sp, 32
+  ret
+failed:
+  trap 2
+.end

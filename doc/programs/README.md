@@ -34,6 +34,10 @@ thread count and host callbacks are part of its input contract.
 | [Particle simulation](particle-simulation.md) | Floating-point numerical workload | Scalar/vector FP, FMA, reductions |
 | [Host integration](host-integration.md) | Runtime and ABI demonstration | Imports/exports, atomics, TLS, exceptions |
 
+The separate [threaded invoices example](../../examples/programs/README.md#threaded-invoices)
+uses C and Rust host libraries with the same KBC workload to exercise the AOT
+native boundary and a shared heap.
+
 These examples complement rather than replace the opcode conformance corpus.
 The conformance suite remains responsible for exercising every allocated
 opcode and encoding variant, including instructions that do not naturally

@@ -1,8 +1,9 @@
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 const PROGRAMS: [&str; 5] = [
     "rle_codec",
@@ -297,8 +298,8 @@ fn check_sse41_targets(
 
 fn run() -> Result<(), String> {
     let (command, compiler) = parse_args()?;
-    if command != "parity" {
-        return Err("usage: cargo run -p xtask -- parity [--cc <compiler>]".into());
+    if command != "parity" && command != "invoices" {
+        return Err("usage: cargo run -p xtask -- <parity|invoices> [--cc <compiler>]".into());
     }
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -321,6 +322,9 @@ fn run() -> Result<(), String> {
         .join("target")
         .join("debug")
         .join(format!("kbc{}", env::consts::EXE_SUFFIX));
+    if command == "invoices" {
+        return check_invoices(&root, &build_dir, &compiler, &kbc);
+    }
     let can_run_aot = aot_supported();
     if can_run_aot {
         println!("AVX2 AOT compile/run checks enabled.");
@@ -363,6 +367,13 @@ fn run() -> Result<(), String> {
     check_avx_targets(&root, &build_dir, &compiler, &kbc)?;
     check_arm64_targets(&root, &build_dir, &compiler, &kbc)?;
     check_host_integration(&root, &build_dir, &compiler, &kbc)?;
+    if cfg!(windows) {
+        println!(
+            "Invoice parity skipped on Windows: a matching Rust/C linker toolchain is required."
+        );
+    } else {
+        check_invoices(&root, &build_dir, &compiler, &kbc)?;
+    }
     run_inherit(
         Command::new("cargo").current_dir(&root).args([
             "test",
@@ -380,12 +391,256 @@ fn run() -> Result<(), String> {
     Ok(())
 }
 
+fn check_invoices(root: &Path, build_dir: &Path, cc: &Path, kbc: &Path) -> Result<(), String> {
+    let cpu = if cfg!(target_arch = "x86_64") {
+        "sse2"
+    } else if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
+        "arm64"
+    } else {
+        println!("Invoice AOT execution is not supported on this host.");
+        return Ok(());
+    };
+    let programs = root.join("examples/programs");
+    let dir = build_dir.join("invoices");
+    fs::create_dir_all(&dir).map_err(|e| format!("creating invoice test directory: {e}"))?;
+    let rustlib = dir.join("libinvoices_host.a");
+    checked_output(
+        Command::new("rustc")
+            .args(["--edition=2024", "-O", "--crate-type=staticlib"])
+            .arg(programs.join("invoices_host.rs"))
+            .arg("-o")
+            .arg(&rustlib),
+        "Compiling Rust invoice host library",
+    )?;
+    for language in ["c", "rust"] {
+        let source = programs.join(format!("invoices_{language}.kasm"));
+        let generated = dir.join(format!("invoices_{language}.c"));
+        let exe = executable_path(&dir, &format!("invoices_{language}"));
+        generate_aot(kbc, &source, &generated, "invoices", cpu)?;
+        let mut compile = Command::new(cc);
+        compile
+            .args(["-std=c11", "-O2", "-ffp-contract=off"])
+            .arg(&generated);
+        if cpu == "sse2" {
+            compile.args(["-msse2", "-mno-sse3", "-mno-avx", "-mno-fma", "-mno-f16c"]);
+        }
+        compile.arg(if language == "c" {
+            programs.join("invoices_host.c")
+        } else {
+            rustlib.clone()
+        });
+        if !cfg!(windows) {
+            compile.arg("-pthread");
+        }
+        if cfg!(target_os = "linux") {
+            compile.arg("-ldl");
+        }
+        compile.arg("-lm").arg("-o").arg(&exe);
+        checked_output(&mut compile, "Compiling invoice AOT executable")?;
+        for (input, count) in [("\n", 10_000), ("0\n", 0), ("1\n", 1), ("237\n", 237)] {
+            let output = invoice_output(&exe, &dir, input)?;
+            if !output.status.success() {
+                return Err(format!(
+                    "invoice {language} failed: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                ));
+            }
+            let mut state = 1234u64;
+            let mut expected = 0u64;
+            for _ in 0..count {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                expected += state % 1000 + 1;
+            }
+            let text = String::from_utf8(output.stdout).map_err(|e| e.to_string())?;
+            if !text.contains(&format!("grand_total_cents={expected}\n"))
+                || fs::read_to_string(dir.join("invoice_total.txt")).map_err(|e| e.to_string())?
+                    != format!("{expected}\n")
+            {
+                return Err(format!("invoice {language} total mismatch for {count}"));
+            }
+            let mut progress = std::collections::BTreeMap::<u64, Vec<u64>>::new();
+            let mut finished = std::collections::BTreeMap::<u64, (u64, u64)>::new();
+            for line in text.lines() {
+                if let Some((_, worker)) = line.split_once("worker=") {
+                    let mut fields = worker.split_whitespace();
+                    let id = fields
+                        .next()
+                        .ok_or("missing worker id")?
+                        .parse::<u64>()
+                        .map_err(|e| e.to_string())?;
+                    let field = fields.next().ok_or("missing worker status")?;
+                    let subtotal = fields
+                        .next()
+                        .and_then(|s| s.strip_prefix("subtotal_cents="))
+                        .ok_or("missing worker subtotal")?
+                        .parse::<u64>()
+                        .map_err(|e| e.to_string())?;
+                    if let Some(value) = field.strip_prefix("processed=") {
+                        progress
+                            .entry(id)
+                            .or_default()
+                            .push(value.parse::<u64>().map_err(|e| e.to_string())?);
+                    } else if let Some(value) = field.strip_prefix("finished=") {
+                        let count = value.parse::<u64>().map_err(|e| e.to_string())?;
+                        if finished.insert(id, (count, subtotal)).is_some() {
+                            return Err("duplicate worker result".into());
+                        }
+                    } else {
+                        return Err("invalid worker status".into());
+                    }
+                }
+            }
+            if finished.values().map(|(count, _)| count).sum::<u64>() != count
+                || finished.values().map(|(_, total)| total).sum::<u64>() != expected
+            {
+                return Err(format!(
+                    "invoice {language} worker count mismatch for {count}"
+                ));
+            }
+            for (id, (count, _)) in &finished {
+                let expected_progress = (1..=count / 100).map(|n| n * 100).collect::<Vec<_>>();
+                if progress.remove(id).unwrap_or_default() != expected_progress {
+                    return Err(format!(
+                        "invoice {language} progress mismatch for worker {id}"
+                    ));
+                }
+            }
+            if !progress.is_empty() {
+                return Err("progress from unknown worker".into());
+            }
+        }
+        for input in ["-1\n", "invalid\n"] {
+            let output = invoice_output(&exe, &dir, input)?;
+            if output.status.success() || output.stderr.is_empty() {
+                return Err(format!(
+                    "invoice {language} accepted invalid input {input:?}"
+                ));
+            }
+        }
+    }
+    let bounds_asm = dir.join("heap_bounds.kasm");
+    let bounds_host = dir.join("heap_bounds_host.c");
+    let bounds_c = dir.join("heap_bounds.c");
+    let bounds_exe = executable_path(&dir, "heap_bounds");
+    fs::write(
+        &bounds_asm,
+        ".sig main_sig () -> (u64)\n\
+         .sig host_sig extern_c () -> (u64)\n\
+         .entry main\n\
+         .import \"kbc_host_alloc_one\" host_sig\n\
+         .func main main_sig\n\
+         call.ffi kbc_host_alloc_one\n\
+         ld.u64 r0, [r0]\n\
+         ret\n\
+         .end\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        &bounds_host,
+        "#include <stdint.h>\n#include <stddef.h>\n\
+         extern void *kbc_heap_alloc(size_t);\n\
+         uint64_t kbc_host_alloc_one(void) { return (uint64_t)(uintptr_t)kbc_heap_alloc(1); }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    generate_aot(kbc, &bounds_asm, &bounds_c, "heap bounds", cpu)?;
+    let mut compile = Command::new(cc);
+    compile.args(["-std=c11", "-O2", "-ffp-contract=off"]);
+    if cpu == "sse2" {
+        compile.args(["-msse2", "-mno-sse3", "-mno-avx", "-mno-fma", "-mno-f16c"]);
+    }
+    checked_output(
+        compile
+            .arg(&bounds_c)
+            .arg(&bounds_host)
+            .arg("-lm")
+            .arg("-o")
+            .arg(&bounds_exe),
+        "Compiling heap bounds test",
+    )?;
+    let output = invoice_output(&bounds_exe, &dir, "")?;
+    if output.status.success()
+        || !String::from_utf8_lossy(&output.stderr).contains("memory read is outside module memory")
+    {
+        return Err("out-of-bounds AOT heap load did not fail as expected".into());
+    }
+    let fenv_asm = dir.join("fenv.kasm");
+    let fenv_host = dir.join("fenv_host.c");
+    let fenv_c = dir.join("fenv.c");
+    let fenv_exe = executable_path(&dir, "fenv");
+    fs::write(
+        &fenv_asm,
+        ".sig main_sig () -> (u64)\n\
+         .sig host_sig extern_c () -> (u64)\n\
+         .entry main\n\
+         .import \"kbc_host_change_rounding\" host_sig\n\
+         .import \"kbc_host_check_rounding\" host_sig\n\
+         .func main main_sig\n\
+         call.ffi kbc_host_change_rounding\n\
+         br.z r0, failed\n\
+         call.ffi kbc_host_check_rounding\n\
+         ret\n\
+         failed:\n\
+         trap 1\n\
+         .end\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        &fenv_host,
+        "#include <stdint.h>\n#include <fenv.h>\n\
+         uint64_t kbc_host_change_rounding(void) { return fesetround(FE_DOWNWARD) == 0; }\n\
+         uint64_t kbc_host_check_rounding(void) { return fegetround() == FE_TONEAREST; }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    generate_aot(kbc, &fenv_asm, &fenv_c, "floating point environment", cpu)?;
+    let mut compile = Command::new(cc);
+    compile.args(["-std=c11", "-O2", "-ffp-contract=off"]);
+    if cpu == "sse2" {
+        compile.args(["-msse2", "-mno-sse3", "-mno-avx", "-mno-fma", "-mno-f16c"]);
+    }
+    checked_output(
+        compile
+            .arg(&fenv_c)
+            .arg(&fenv_host)
+            .arg("-lm")
+            .arg("-o")
+            .arg(&fenv_exe),
+        "Compiling floating point environment test",
+    )?;
+    let output = invoice_output(&fenv_exe, &dir, "")?;
+    if !output.status.success()
+        || !String::from_utf8_lossy(&output.stdout).contains("result=0000000000000001")
+    {
+        return Err("AOT import did not preserve the floating-point environment".into());
+    }
+    println!("Invoice C and Rust hosts matched independent totals.");
+    Ok(())
+}
+
+fn invoice_output(exe: &Path, dir: &Path, input: &str) -> Result<Output, String> {
+    let mut child = Command::new(exe)
+        .current_dir(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("starting invoice executable: {e}"))?;
+    child
+        .stdin
+        .take()
+        .ok_or("missing invoice stdin")?
+        .write_all(input.as_bytes())
+        .map_err(|e| e.to_string())?;
+    child.wait_with_output().map_err(|e| e.to_string())
+}
+
 fn parse_args() -> Result<(String, Option<OsString>), String> {
     let mut args = env::args_os().skip(1);
     let command = args
         .next()
         .and_then(|arg| arg.into_string().ok())
-        .ok_or("usage: cargo run -p xtask -- parity [--cc <compiler>]")?;
+        .ok_or("usage: cargo run -p xtask -- <parity|invoices> [--cc <compiler>]")?;
     let mut compiler = None;
     while let Some(arg) = args.next() {
         if arg == OsStr::new("--cc") {
