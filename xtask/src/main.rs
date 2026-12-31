@@ -5,6 +5,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+#[path = "../../tests/support/arm64_vector_fastpaths.rs"]
+mod arm64_vector_fastpaths;
+
 const PROGRAMS: [&str; 5] = [
     "rle_codec",
     "ppm_image_pipeline",
@@ -139,16 +142,32 @@ fn check_arm64_targets(
     let can_run = cfg!(all(target_arch = "aarch64", target_os = "macos"));
     let mut f16_v128_reference = None;
     let mut f16_v256_reference = None;
+    let mut f32_reference = None;
+    for (name, source) in [
+        ("arm64_vector_fastpaths", arm64_vector_fastpaths::source()),
+        (
+            "arm64_v256_f32_to_i32",
+            arm64_vector_fastpaths::conversion_source(),
+        ),
+    ] {
+        fs::write(build_dir.join(format!("{name}.kasm")), source)
+            .map_err(|error| format!("writing {name} fixture: {error}"))?;
+    }
     for name in AOT_TARGET_PROGRAMS.into_iter().chain([
         "arm64_v128_boundaries",
         "arm64_v128_fp16_exhaustive",
         "arm64_v256_boundaries",
         "arm64_v256_fp16_exhaustive",
+        "arm64_vector_fastpaths",
+        "arm64_v256_f32_to_i32",
     ]) {
-        let source = root
-            .join("examples")
-            .join("programs")
-            .join(format!("{name}.kasm"));
+        let source = if matches!(name, "arm64_vector_fastpaths" | "arm64_v256_f32_to_i32") {
+            build_dir.join(format!("{name}.kasm"))
+        } else {
+            root.join("examples")
+                .join("programs")
+                .join(format!("{name}.kasm"))
+        };
         let aot_c = build_dir.join(format!("{name}_arm64.c"));
         generate_aot(kbc, &source, &aot_c, name, "arm64")?;
         if !can_run {
@@ -188,27 +207,36 @@ fn check_arm64_targets(
         match name {
             "arm64_v128_fp16_exhaustive" => f16_v128_reference = Some(expected),
             "arm64_v256_fp16_exhaustive" => f16_v256_reference = Some(expected),
+            "arm64_v256_f32_to_i32" => f32_reference = Some(expected),
             _ => {}
         }
         println!("  matched ARM64 result={actual} (KBC, ARM64 AOT)");
     }
     if can_run {
         check_arm64_masked_traps(root, build_dir, compiler, kbc)?;
-        check_arm64_f16_fpcr(
+        check_arm64_fpcr(
             build_dir,
             compiler,
-            128,
+            "arm64_v128_fp16_exhaustive",
             f16_v128_reference
                 .as_deref()
                 .ok_or("missing V128 F16 reference")?,
         )?;
-        check_arm64_f16_fpcr(
+        check_arm64_fpcr(
             build_dir,
             compiler,
-            256,
+            "arm64_v256_fp16_exhaustive",
             f16_v256_reference
                 .as_deref()
                 .ok_or("missing V256 F16 reference")?,
+        )?;
+        check_arm64_fpcr(
+            build_dir,
+            compiler,
+            "arm64_v256_f32_to_i32",
+            f32_reference
+                .as_deref()
+                .ok_or("missing V256 F32 conversion reference")?,
         )?;
     }
     Ok(())
@@ -283,18 +311,17 @@ fn check_arm64_masked_traps(
     Ok(())
 }
 
-fn check_arm64_f16_fpcr(
+fn check_arm64_fpcr(
     build_dir: &Path,
     compiler: &Path,
-    width: usize,
+    fixture: &str,
     expected: &str,
 ) -> Result<(), String> {
-    let name = format!("arm64_f16_fpcr_v{width}_driver");
+    let name = format!("{fixture}_fpcr_driver");
     let driver = build_dir.join(format!("{name}.c"));
     let executable = executable_path(build_dir, &name);
-    let mut source = format!(
-        "#define main kbc_generated_main\n#include \"arm64_v{width}_fp16_exhaustive_arm64.c\"\n#undef main\n"
-    );
+    let mut source =
+        format!("#define main kbc_generated_main\n#include \"{fixture}_arm64.c\"\n#undef main\n");
     source.push_str(
         r#"int main(int argc, char **argv) {
     if (argc != 2) return 2;
@@ -322,33 +349,31 @@ fn check_arm64_f16_fpcr(
             .arg("-lm")
             .arg("-o")
             .arg(&executable),
-        "Compiling F16 FPCR test",
+        "Compiling FPCR test",
     )?;
     let mut tested = 0;
     for mode in ["0x80000", "0x400000", "0x100", "0x400", "0x1000"] {
         let output = Command::new(&executable)
             .arg(mode)
             .output()
-            .map_err(|error| format!("running F16 FPCR test: {error}"))?;
+            .map_err(|error| format!("running FPCR test: {error}"))?;
         if output.status.code() == Some(77) {
             println!("  FPCR mode {mode} unavailable on this host; skipped");
             continue;
         }
-        let output = check_output(output, "F16 FPCR test")?;
-        let actual = result_fingerprint(&String::from_utf8_lossy(&output), "F16 FPCR test")?;
+        let output = check_output(output, "FPCR test")?;
+        let actual = result_fingerprint(&String::from_utf8_lossy(&output), "FPCR test")?;
         if actual != expected {
             return Err(format!(
-                "F16 FPCR mode {mode} mismatch: expected {expected}, got {actual}"
+                "{fixture} FPCR mode {mode} mismatch: expected {expected}, got {actual}"
             ));
         }
         tested += 1;
     }
     if tested == 0 {
-        println!("  No non-default FPCR modes were available for the V{width} F16 fallback test");
+        println!("  No non-default FPCR modes were available for {fixture}");
     } else {
-        println!(
-            "  V{width} F16 fallback matches the interpreter in {tested} non-default FPCR modes"
-        );
+        println!("  {fixture} matches the interpreter in {tested} non-default FPCR modes");
     }
     Ok(())
 }

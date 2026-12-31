@@ -73,12 +73,54 @@ static inline uint8x16_t kbc_arm_dot4(
 static inline float kbc_f16_to_f32(uint16_t bits);
 static inline uint16_t kbc_f32_to_f16(float value);
 
-static inline bool kbc_arm_f16_ieee_mode(void) {
+static inline bool kbc_arm_ieee_mode(void) {
     uint64_t fpcr;
     __asm__ volatile("mrs %0, fpcr" : "=r"(fpcr) : : "memory");
     return (fpcr & ((UINT64_C(3) << 22) | (UINT64_C(7) << 24)
                     | (UINT64_C(1) << 19) | (UINT64_C(0x1f) << 8)
                     | (UINT64_C(1) << 15) | UINT64_C(3))) == 0;
+}
+
+static inline uint32_t kbc_arm_f32_to_i32_bits(uint32_t bits, bool is_signed) {
+    const uint32_t exponent = (bits >> 23) & 0xffu;
+    const uint32_t fraction = bits & 0x7fffffu;
+    const bool negative = (bits >> 31) != 0;
+    if (exponent == 0xffu && fraction != 0) return 0;
+    if (exponent < 127u) return 0;
+    if (negative && !is_signed) return 0;
+    const uint32_t limit = negative ? 0x80000000u : is_signed ? 0x7fffffffu : 0xffffffffu;
+    if (exponent >= 159u) return limit;
+    const unsigned shift = exponent - 127u;
+    const uint64_t significand = UINT64_C(0x800000) | fraction;
+    const uint64_t magnitude = shift >= 23u
+        ? significand << (shift - 23u) : significand >> (23u - shift);
+    if (magnitude >= limit) return limit;
+    return negative ? 0u - (uint32_t)magnitude : (uint32_t)magnitude;
+}
+
+static inline void kbc_arm_f32_to_i32_v256(
+        uint8_t *dst, const uint8_t *src, bool is_signed) {
+    uint8_t result[32];
+    if (kbc_arm_ieee_mode()) {
+        const float32x4_t lo = vreinterpretq_f32_u8(vld1q_u8(src));
+        const float32x4_t hi = vreinterpretq_f32_u8(vld1q_u8(src + 16));
+        const uint8x16_t out_lo = is_signed
+            ? vreinterpretq_u8_s32(vcvtq_s32_f32(lo))
+            : vreinterpretq_u8_u32(vcvtq_u32_f32(lo));
+        const uint8x16_t out_hi = is_signed
+            ? vreinterpretq_u8_s32(vcvtq_s32_f32(hi))
+            : vreinterpretq_u8_u32(vcvtq_u32_f32(hi));
+        vst1q_u8(result, out_lo);
+        vst1q_u8(result + 16, out_hi);
+    } else {
+        for (unsigned lane = 0; lane < 8; ++lane) {
+            uint32_t bits;
+            memcpy(&bits, src + lane * 4, sizeof(bits));
+            const uint32_t converted = kbc_arm_f32_to_i32_bits(bits, is_signed);
+            memcpy(result + lane * 4, &converted, sizeof(converted));
+        }
+    }
+    memcpy(dst, result, sizeof(result));
 }
 
 static inline uint16x4_t kbc_arm_f16_narrow(uint32x4_t bits) {
@@ -113,7 +155,7 @@ static inline uint32x4_t kbc_arm_f16_widen(uint16x4_t values) {
 static inline void kbc_arm_f16_narrow_vector(
         uint8_t *dst, const uint8_t *a, const uint8_t *b, unsigned vector_bytes) {
     uint8_t result[32] = {0};
-    if (kbc_arm_f16_ieee_mode()) {
+    if (kbc_arm_ieee_mode()) {
         const uint32x4_t a0 = vreinterpretq_u32_u8(vld1q_u8(a));
         const uint32x4_t b0 = vreinterpretq_u32_u8(vld1q_u8(b));
         if (vector_bytes == 16) {
@@ -140,7 +182,7 @@ static inline void kbc_arm_f16_narrow_vector(
 static inline void kbc_arm_f16_widen_vector(
         uint8_t *dst, const uint8_t *src, unsigned vector_bytes) {
     uint8_t result[32] = {0};
-    if (kbc_arm_f16_ieee_mode()) {
+    if (kbc_arm_ieee_mode()) {
         const uint16x4_t lo = vreinterpret_u16_u8(vld1_u8(src));
         vst1q_u8(result, vreinterpretq_u8_u32(kbc_arm_f16_widen(lo)));
         if (vector_bytes == 32) {

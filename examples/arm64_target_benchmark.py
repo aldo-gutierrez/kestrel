@@ -12,6 +12,19 @@ import target_cpu_benchmark as bench
 
 BENCH = bench.ROOT / "target" / "doc-arm64-bench"
 CASES = [case for case in bench.CASES if not case.name.startswith("scalar_")]
+zip_index = next(index for index, case in enumerate(CASES) if case.name == "vzip_vunzip")
+CASES.insert(
+    zip_index + 1,
+    bench.Case(
+        "vzip_vunzip_feedback",
+        "`vzip.lo.i32` + `vunzip.hi.i32` + `vadd.i32` (feedback)",
+        "",
+        "vzip.lo.i32 vr0, vr5, vr6\n"
+        "  vunzip.hi.i32 vr1, vr0, vr5\n"
+        "  vadd.i32 vr5, vr5, vr1",
+        "vextract.i32 r0, vr5[0]",
+    ),
+)
 
 
 def vector_width(source, width):

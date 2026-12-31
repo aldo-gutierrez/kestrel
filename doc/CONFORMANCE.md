@@ -35,8 +35,11 @@ The suite currently checks:
   unwinding across AOT targets.
 - ARM64 V128 and V256 checks cover mixed-width masks, aliasing, arithmetic
   boundaries, active and inactive masked-memory lanes, and F16/BF16
-  conversion of every 16-bit input pattern. The parity runner also checks
-  masked-memory traps and F16 fallback under non-default FPCR modes.
+  conversion of every 16-bit input pattern. A generated differential corpus
+  covers `vdot4`, `vpopcnt`, byte multiplication and shuffles, 32-bit add
+  reductions, saturating conversions, and zip/unzip across widths, modes,
+  and register aliases. The parity runner also checks masked-memory traps
+  and F16 and V256 `f32`-to-`i32` fallback under non-default FPCR modes.
 
 For compiler-backed cross-language checks, run `cargo run -p xtask -- parity`
 from the repository root. It requires a C11 compiler and builds the C/Rust

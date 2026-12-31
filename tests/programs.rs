@@ -9,6 +9,35 @@ use kestrel::{
 #[path = "../examples/programs/ray_scene.rs"]
 mod ray_scene_reference;
 
+#[path = "support/arm64_vector_fastpaths.rs"]
+mod arm64_vector_fastpaths;
+
+#[test]
+fn arm64_vector_fastpaths_cover_modes_widths_and_aliases() {
+    let bytes = kestrel::assemble(&arm64_vector_fastpaths::source()).unwrap();
+    let mut module = Module::parse(&bytes).unwrap();
+    assert_eq!(module.run().unwrap().r0, 0x25c1_e70a_b2d8_6cfd);
+    let generated = kestrel::aot::generate_c_for(&module, kestrel::aot::AotCpu::Arm64).unwrap();
+    for intrinsic in [
+        "kbc_arm_dot4(kbc_dot_a_",
+        "kbc_arm_f32_to_i32_v256(vr[",
+        "vcntq_u8(",
+        "vmulq_u8(",
+        "vqtbl1q_u8(",
+        "vzip1q_u8(",
+        "vuzp2q_u64(",
+        "vaddvq_u32(",
+    ] {
+        assert!(generated.contains(intrinsic), "missing {intrinsic}");
+    }
+
+    let bytes = kestrel::assemble(&arm64_vector_fastpaths::conversion_source()).unwrap();
+    assert_eq!(
+        Module::parse(&bytes).unwrap().run().unwrap().r0,
+        0x158e_6748_92ee_1605
+    );
+}
+
 #[test]
 fn arm64_v256_select_arithmetic_and_masked_memory_boundaries() {
     let bytes = kestrel::assemble(include_str!(

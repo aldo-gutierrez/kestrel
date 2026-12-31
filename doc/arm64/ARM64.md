@@ -19,13 +19,16 @@ must be disabled. No SVE, optional CPU extensions, or x86 runtime dispatch are
 required.
 
 V128 and V256 selects use NEON with the first mask byte of each selected lane,
-including when the mask was produced at a different width. V128 signed and
-unsigned `i32`/`f32` conversions use NEON, preserving saturating
-float-to-integer behavior and zeroing the upper vector half. V128 and V256
-8- and 16-bit integer adds, widening multiplies, Q15 multiplies, i16 dot
-products, and pairwise extended adds use one or two NEON halves. F16/BF16
-widening and narrowing use NEON with explicit NaN handling; F16 falls back to
-exact software conversion when FPCR is not in the required IEEE mode.
+including when the mask was produced at a different width. V128 and V256 signed
+and unsigned `i32`/`f32` conversions use NEON, preserving saturating
+float-to-integer behavior and clearing the upper half for
+V128 results. V128 and V256 8- and 16-bit integer adds, 8-bit multiplies,
+widening multiplies, Q15 multiplies, i16 dot products, pairwise extended adds,
+`vdot4`, `vpopcnt`, byte shuffles, and zip/unzip use one or two NEON halves.
+The V256 32-bit integer add reduction also uses NEON. F16/BF16 widening and
+narrowing use NEON with explicit NaN handling; F16 and V256 saturating
+`f32`-to-`i32` conversions fall back to exact software conversion when FPCR
+is not in the required mode.
 
 An entry function with no arguments and one GPR-class return value is required.
 Native imports and exports are limited to the integer-only boundary documented

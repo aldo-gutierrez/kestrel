@@ -56,26 +56,45 @@ pub(crate) fn emit_vector_instruction(
                 writeln!(output, "    memset(vr[{rd}] + 16u, 0, 16u);").unwrap();
             }
         }
-        0x68 | 0x69 if instruction.type4() == 8 && instruction.flags() <= 1 => {
+        0x68 if instruction.type4() == 8 && instruction.flags() <= 1 => {
             let signed = instruction.flags() == 0;
-            // AArch64 float-to-integer conversions saturate and map NaN to zero.
             emit_unary_halves(output, pc, rd, ra, vector_bytes, |a| {
-                match (instruction.opcode, signed) {
-                    (0x68, true) => {
-                        format!("vreinterpretq_u8_f32(vcvtq_f32_s32(vreinterpretq_s32_u8({a})))")
-                    }
-                    (0x68, false) => {
-                        format!("vreinterpretq_u8_f32(vcvtq_f32_u32(vreinterpretq_u32_u8({a})))")
-                    }
-                    (0x69, true) => {
-                        format!("vreinterpretq_u8_s32(vcvtq_s32_f32(vreinterpretq_f32_u8({a})))")
-                    }
-                    (0x69, false) => {
-                        format!("vreinterpretq_u8_u32(vcvtq_u32_f32(vreinterpretq_f32_u8({a})))")
-                    }
-                    _ => unreachable!(),
+                if signed {
+                    format!("vreinterpretq_u8_f32(vcvtq_f32_s32(vreinterpretq_s32_u8({a})))")
+                } else {
+                    format!("vreinterpretq_u8_f32(vcvtq_f32_u32(vreinterpretq_u32_u8({a})))")
                 }
             });
+        }
+        0x69 if vector_bytes == 16 && instruction.type4() == 8 && instruction.flags() <= 1 => {
+            // AArch64 float-to-integer conversions saturate and map NaN to zero.
+            let expression = if instruction.flags() == 0 {
+                format!(
+                    "vreinterpretq_u8_s32(vcvtq_s32_f32(vreinterpretq_f32_u8(vld1q_u8(vr[{ra}]))))"
+                )
+            } else {
+                format!(
+                    "vreinterpretq_u8_u32(vcvtq_u32_f32(vreinterpretq_f32_u8(vld1q_u8(vr[{ra}]))))"
+                )
+            };
+            writeln!(
+                output,
+                "    vst1q_u8(vr[{rd}], {expression});\n\
+                 \x20   memset(vr[{rd}] + 16u, 0, 16u);"
+            )
+            .unwrap();
+        }
+        0x69 if vector_bytes == 32 && instruction.type4() == 8 && instruction.flags() <= 1 => {
+            writeln!(
+                output,
+                "    kbc_arm_f32_to_i32_v256(vr[{rd}], vr[{ra}], {});",
+                if instruction.flags() == 0 {
+                    "true"
+                } else {
+                    "false"
+                }
+            )
+            .unwrap();
         }
         0x4D if instruction.type4() <= 3 => {
             let bits = vector_width(instruction.type4()).expect("verified integer type") * 8;
