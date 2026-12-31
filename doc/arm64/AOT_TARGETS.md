@@ -8,9 +8,10 @@ requirements and limitations.
 ## Measured vector kernels
 
 The table measures native scalar C and generated ARM64 C from a working tree
-based on revision `d09d361`, on an Apple M2 Max, macOS 27.3, using Apple
-clang 21.0.0 on 2026-12-31. Values are nanoseconds per loop iteration: the
-median of seven in-process `CLOCK_MONOTONIC` samples, each running 500,000
+based on revision `470a223`, including the ARM64 fast-path changes, on an Apple
+M2 Max, macOS 27.3, using Apple clang 21.0.0 on 2026-12-31. Values are
+nanoseconds per loop iteration: the median of seven in-process
+`CLOCK_MONOTONIC` samples, each running 500,000
 iterations with seed `7`, divided by 500,000. Lower is faster.
 
 V128 and V256 are **KBC logical widths**, not ARM instruction widths. ARM64
@@ -73,49 +74,49 @@ loops, not every possible instruction-level simplification.
 
 | Instruction / kernel | Scalar 128 ns/iteration | V128 ns/iteration | Scalar 256 ns/iteration | V256 ns/iteration |
 |---|---:|---:|---:|---:|
-| `vmov` | 2.41 | 4.37 | 3.86 | 4.21 |
-| `vload.i32` + `vadd.i32` + `vstore.i32` | 10.35 | 9.52 | 11.27 | 10.40 |
-| `vadd.i32` | 1.24 | 2.45 | 2.40 | 2.47 |
-| `vsub.i16` | 2.62 | 32.78 | 4.29 | 23.90 |
-| `vmul.i8` | 4.04 | 3.46 | 10.69 | 3.48 |
-| `vmul.i64` | 1.35 | 5.01 | 0.99 | 5.05 |
-| `vadd.f32` | 3.73 | 3.49 | 3.52 | 3.46 |
-| `vfdiv.f32` | 4.53 | 4.34 | 4.34 | 4.34 |
-| `vfma.f32` | 3.46 | 3.46 | 3.49 | 3.44 |
-| `vfsqrt.f64` + `vadd.f64` | 7.19 | 7.24 | 7.25 | 7.20 |
-| `vabs.i16` + `vneg.i16` | 2.68 | 43.18 | 3.74 | 39.56 |
-| `vneg.i32` | 0.94 | 2.21 | 2.05 | 1.97 |
-| `vabs.f32` + `vneg.f32` | 4.03 | 7.16 | 4.13 | 4.04 |
-| `vneg.f64` | 3.43 | 4.07 | 3.48 | 4.06 |
-| `vxor.i32` + `vadd.i32` | 0.90 | 5.99 | 2.25 | 6.11 |
-| `vand` + `vadd.i32` | 0.92 | 5.97 | 2.27 | 6.03 |
-| `vor` + `vadd.i32` | 0.89 | 5.95 | 2.27 | 6.07 |
-| `vnot` + `vadd.i32` | 0.94 | 6.03 | 2.28 | 6.01 |
-| `vmin.i32` + `vmax.u32` | 2.49 | 6.99 | 4.63 | 7.16 |
-| `vmin.f32` + `vmax.f32` | 4.59 | 15.64 | 4.68 | 26.75 |
-| `vfround.floor.f32` + `vadd.f32` | 4.34 | 4.36 | 4.37 | 4.41 |
-| `vshift.gpr.sra.i64` | 0.29 | 8.58 | 0.59 | 9.07 |
-| `vshift.vr.sra.i64` | 0.52 | 5.18 | 1.03 | 5.30 |
-| `vcmp.eq.i32` + `vmask.any` | 2.02 | 2.76 | 2.87 | 2.68 |
-| `vtail.mask.i32` + `vmask.not` + `vmask.all` | 1.29 | 4.19 | 2.53 | 4.95 |
-| `vselect.i32` + `vadd.i32` | 1.34 | 6.09 | 2.74 | 6.01 |
-| `vbroadcast.i32` | 0.58 | 1.01 | 1.18 | 0.90 |
-| `vextract.i32` + `vinsert.i32` + `vadd.i32` | 0.90 | 3.78 | 2.00 | 3.27 |
-| `vzip.lo.i32` + `vunzip.hi.i32` | 0.57 | 0.70 | 1.14 | 0.60 |
-| `vzip.lo.i32` + `vunzip.hi.i32` + `vadd.i32` (feedback) | 1.56 | 6.56 | 1.97 | 6.66 |
-| `vreverse.i32` | 0.72 | 4.05 | 1.31 | 5.28 |
-| `vpermute.i32` | 4.52 | 7.88 | 5.09 | 8.81 |
-| `vshuffle128.b` + `vadd.i8` | 8.31 | 4.06 | 17.46 | 4.08 |
-| `vreduce.add.i32` + `vadd.i32` | 1.11 | 5.22 | 2.02 | 4.89 |
-| `vavg.i32` | 2.58 | 4.89 | 2.72 | 5.70 |
-| `vcvt.i2f.s.f32` + `vadd.i32` | 1.70 | 2.02 | 3.23 | 2.15 |
-| `vcvt.f2i.sat.s.f32` + `vadd.f32` | 3.55 | 3.60 | 7.10 | 3.72 |
-| `vcvt.widen.lo.i8` + `vcvt.narrow.wrap.i16` | 3.78 | 16.46 | 12.94 | 34.81 |
-| F16/BF16 widen+narrow conversions | 5.52 | 6.64 | 13.15 | 12.06 |
-| `vextmul.lo.i8` + `vadd.i8` | 4.16 | 3.69 | 12.36 | 3.71 |
-| `vq15mulr.sat.i16` + `vdot2.i16.s` | 6.38 | 4.36 | 14.42 | 4.45 |
-| `vextadd.pair.s.i8` + `vadd.i8` | 4.44 | 3.64 | 12.22 | 3.63 |
-| `vgather.i32.s.masked` | 2.40 | 7.41 | 4.54 | 9.91 |
-| `vdot4.s8s8.wrap` + `vadd.i32` | 4.21 | 6.08 | 8.72 | 6.19 |
-| `vpopcnt.i32` + `vadd.i32` | 4.96 | 7.09 | 5.69 | 7.21 |
-| masked `vload.i32` + `vadd.i32` + `vstore.i32` | 1.45 | 6.40 | 2.69 | 6.58 |
+| `vmov` | 1.95 | 1.95 | 1.80 | 2.23 |
+| `vload.i32` + `vadd.i32` + `vstore.i32` | 9.37 | 6.92 | 7.78 | 8.27 |
+| `vadd.i32` | 1.12 | 2.14 | 2.08 | 2.45 |
+| `vsub.i16` | 2.47 | 3.86 | 3.95 | 3.96 |
+| `vmul.i8` | 4.00 | 3.77 | 11.55 | 4.00 |
+| `vmul.i64` | 1.33 | 5.34 | 1.07 | 5.68 |
+| `vadd.f32` | 3.71 | 3.69 | 3.63 | 3.78 |
+| `vfdiv.f32` | 4.45 | 4.48 | 4.58 | 4.50 |
+| `vfma.f32` | 3.54 | 3.66 | 3.66 | 3.55 |
+| `vfsqrt.f64` + `vadd.f64` | 7.36 | 7.61 | 7.75 | 7.61 |
+| `vabs.i16` + `vneg.i16` | 2.72 | 4.55 | 3.96 | 4.44 |
+| `vneg.i32` | 0.94 | 6.18 | 2.08 | 6.29 |
+| `vabs.f32` + `vneg.f32` | 4.14 | 7.47 | 4.26 | 4.14 |
+| `vneg.f64` | 3.58 | 4.15 | 3.90 | 4.17 |
+| `vxor.i32` + `vadd.i32` | 0.92 | 4.29 | 2.35 | 4.24 |
+| `vand` + `vadd.i32` | 0.92 | 4.27 | 2.43 | 4.21 |
+| `vor` + `vadd.i32` | 0.92 | 4.17 | 2.34 | 4.21 |
+| `vnot` + `vadd.i32` | 0.96 | 4.20 | 2.35 | 4.32 |
+| `vmin.i32` + `vmax.u32` | 2.50 | 6.64 | 4.93 | 7.20 |
+| `vmin.f32` + `vmax.f32` | 4.75 | 12.24 | 5.18 | 12.03 |
+| `vfround.floor.f32` + `vadd.f32` | 4.43 | 4.60 | 4.68 | 4.49 |
+| `vshift.gpr.sra.i64` | 0.29 | 3.57 | 0.61 | 3.56 |
+| `vshift.vr.sra.i64` | 0.53 | 5.38 | 1.08 | 5.39 |
+| `vcmp.eq.i32` + `vmask.any` | 2.03 | 2.84 | 2.98 | 2.70 |
+| `vtail.mask.i32` + `vmask.not` + `vmask.all` | 1.30 | 3.77 | 2.66 | 4.79 |
+| `vselect.i32` + `vadd.i32` | 1.30 | 6.28 | 3.08 | 6.39 |
+| `vbroadcast.i32` | 0.59 | 1.07 | 1.24 | 0.92 |
+| `vextract.i32` + `vinsert.i32` + `vadd.i32` | 0.92 | 3.51 | 1.99 | 3.36 |
+| `vzip.lo.i32` + `vunzip.hi.i32` | 0.59 | 0.70 | 1.22 | 0.60 |
+| `vzip.lo.i32` + `vunzip.hi.i32` + `vadd.i32` (feedback) | 1.88 | 6.88 | 2.01 | 6.92 |
+| `vreverse.i32` | 0.74 | 4.29 | 1.33 | 5.44 |
+| `vpermute.i32` | 4.56 | 7.97 | 5.10 | 8.41 |
+| `vshuffle128.b` + `vadd.i8` | 8.37 | 4.28 | 18.00 | 4.22 |
+| `vreduce.add.i32` + `vadd.i32` | 1.14 | 5.09 | 2.08 | 5.03 |
+| `vavg.i32` | 2.57 | 5.04 | 2.84 | 5.88 |
+| `vcvt.i2f.s.f32` + `vadd.i32` | 1.69 | 2.08 | 3.29 | 2.15 |
+| `vcvt.f2i.sat.s.f32` + `vadd.f32` | 3.54 | 3.79 | 7.23 | 3.96 |
+| `vcvt.widen.lo.i8` + `vcvt.narrow.wrap.i16` | 3.73 | 4.17 | 13.14 | 3.85 |
+| F16/BF16 widen+narrow conversions | 5.60 | 6.89 | 13.16 | 12.76 |
+| `vextmul.lo.i8` + `vadd.i8` | 4.24 | 3.79 | 12.32 | 4.00 |
+| `vq15mulr.sat.i16` + `vdot2.i16.s` | 6.60 | 4.49 | 14.80 | 4.69 |
+| `vextadd.pair.s.i8` + `vadd.i8` | 4.41 | 3.71 | 12.32 | 3.78 |
+| `vgather.i32.s.masked` | 2.53 | 4.57 | 4.65 | 4.39 |
+| `vdot4.s8s8.wrap` + `vadd.i32` | 4.20 | 6.19 | 8.82 | 6.34 |
+| `vpopcnt.i32` + `vadd.i32` | 5.36 | 7.24 | 5.88 | 7.45 |
+| masked `vload.i32` + `vadd.i32` + `vstore.i32` | 1.39 | 6.45 | 2.75 | 6.77 |

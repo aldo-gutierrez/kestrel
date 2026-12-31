@@ -3355,7 +3355,7 @@ fn emit_vector_gather(
     Ok(())
 }
 
-fn emit_vector_gather_scalar(
+pub(crate) fn emit_vector_gather_scalar(
     output: &mut String,
     pc: usize,
     rd: usize,

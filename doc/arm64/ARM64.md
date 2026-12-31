@@ -13,18 +13,25 @@ The generated C requires AArch64 and macOS. It uses baseline NEON for selected
 V256 values retain their 32-byte representation and V128 results clear the
 upper half. V128 and V256 masked 32-bit loads and stores use a checked
 contiguous NEON fast path when every lane is active; other masks and
-non-contiguous ranges use checked lane-wise accesses. Gathers use checked scalar
-accesses. Strict FMA uses `fma`/`fmaf`, and implicit floating-point contraction
-must be disabled. No SVE, optional CPU extensions, or x86 runtime dispatch are
-required.
+non-contiguous ranges use checked lane-wise accesses. V256 masked 32-bit
+gathers with scale 4 use a checked NEON table lookup when all eight indices
+are a permutation of `0..7`; all other gathers use checked scalar accesses.
+The table path reads exactly the same bytes as the eight active lanes.
+Strict FMA uses `fma`/`fmaf`, and implicit floating-point contraction must be
+disabled. No SVE, optional CPU extensions, or x86 runtime dispatch are required.
 
 V128 and V256 selects use NEON with the first mask byte of each selected lane,
 including when the mask was produced at a different width. V128 and V256 signed
 and unsigned `i32`/`f32` conversions use NEON, preserving saturating
 float-to-integer behavior and clearing the upper half for
-V128 results. V128 and V256 8- and 16-bit integer adds, 8-bit multiplies,
-widening multiplies, Q15 multiplies, i16 dot products, pairwise extended adds,
-`vdot4`, `vpopcnt`, byte shuffles, and zip/unzip use one or two NEON halves.
+V128 results. V128 and V256 8- and 16-bit integer adds, integer subtracts,
+integer absolute value and negation, 8-bit multiplies, integer widening and
+wrapping i16 narrowing, uniform arithmetic i64 shifts, widening multiplies,
+Q15 multiplies, i16 dot products, pairwise extended adds, `vdot4`, `vpopcnt`,
+byte shuffles, bitwise operations, and zip/unzip use one or two NEON halves.
+Dependent i32 adds adjacent to bitwise operations also use NEON. F32 min/max use
+integer NEON comparisons to preserve NaN payloads, signed zero, and subnormals
+independently of FPCR.
 The V256 32-bit integer add reduction also uses NEON. F16/BF16 widening and
 narrowing use NEON with explicit NaN handling; F16 and V256 saturating
 `f32`-to-`i32` conversions fall back to exact software conversion when FPCR

@@ -2085,7 +2085,12 @@ fn emit_instruction(
         }
         0x4C..=0x6F | 0x80 | 0x82 | 0x84 | 0x86 => {
             if cpu != AotCpu::Arm64
-                || !crate::aot_arm64::emit_vector_instruction(output, pc, instruction)?
+                || !crate::aot_arm64::emit_vector_instruction(
+                    output,
+                    pc,
+                    instruction,
+                    arm64_add_in_bitwise_chain(module, function, pc, instruction),
+                )?
             {
                 crate::aot_x86::emit_vector_instruction(
                     output,
@@ -2251,6 +2256,33 @@ fn emit_instruction(
         writeln!(output, "    goto kbc_L{};", pc + 1).unwrap();
     }
     Ok(())
+}
+
+fn arm64_add_in_bitwise_chain(
+    module: &Module,
+    function: &Function,
+    pc: usize,
+    instruction: Instruction,
+) -> bool {
+    if instruction.opcode != 0x4D || !matches!(instruction.type4(), 4 | 5) {
+        return false;
+    }
+    let start = function.code_word_offset;
+    let words = &module.program.code[start..start + function.instruction_count];
+    let previous = pc
+        .checked_sub(1)
+        .map(|index| Instruction::decode(words[index]));
+    let next = words.get(pc + 1).copied().map(Instruction::decode);
+    // Keep dependent logic and add operations in NEON without changing isolated adds.
+    previous.is_some_and(|op| {
+        op.opcode == 0x54
+            && op.vector_bytes == instruction.vector_bytes
+            && (op.rd() == instruction.ra() || op.rd() == instruction.rb())
+    }) || next.is_some_and(|op| {
+        op.opcode == 0x54
+            && op.vector_bytes == instruction.vector_bytes
+            && (op.ra() == instruction.rd() || (op.flags() != 3 && op.rb() == instruction.rd()))
+    })
 }
 
 pub(crate) fn vector_width(type4: u8) -> Option<usize> {

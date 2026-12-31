@@ -171,11 +171,21 @@ fn check_arm64_targets(
     let mut f16_v128_reference = None;
     let mut f16_v256_reference = None;
     let mut f32_reference = None;
+    let mut minmax_reference = None;
     for (name, source) in [
         ("arm64_vector_fastpaths", arm64_vector_fastpaths::source()),
         (
             "arm64_v256_f32_to_i32",
             arm64_vector_fastpaths::conversion_source(),
+        ),
+        (
+            "arm64_vector_optimizations",
+            arm64_vector_fastpaths::optimization_source(),
+        ),
+        ("arm64_f32_minmax", arm64_vector_fastpaths::minmax_source()),
+        (
+            "arm64_logic_gather",
+            arm64_vector_fastpaths::logic_gather_source(),
         ),
     ] {
         fs::write(build_dir.join(format!("{name}.kasm")), source)
@@ -188,8 +198,18 @@ fn check_arm64_targets(
         "arm64_v256_fp16_exhaustive",
         "arm64_vector_fastpaths",
         "arm64_v256_f32_to_i32",
+        "arm64_vector_optimizations",
+        "arm64_f32_minmax",
+        "arm64_logic_gather",
     ]) {
-        let source = if matches!(name, "arm64_vector_fastpaths" | "arm64_v256_f32_to_i32") {
+        let source = if matches!(
+            name,
+            "arm64_vector_fastpaths"
+                | "arm64_v256_f32_to_i32"
+                | "arm64_vector_optimizations"
+                | "arm64_f32_minmax"
+                | "arm64_logic_gather"
+        ) {
             build_dir.join(format!("{name}.kasm"))
         } else {
             example_source(root, name, "kasm")
@@ -234,12 +254,15 @@ fn check_arm64_targets(
             "arm64_v128_fp16_exhaustive" => f16_v128_reference = Some(expected),
             "arm64_v256_fp16_exhaustive" => f16_v256_reference = Some(expected),
             "arm64_v256_f32_to_i32" => f32_reference = Some(expected),
+            "arm64_f32_minmax" => minmax_reference = Some(expected),
             _ => {}
         }
         println!("  matched ARM64 result={actual} (KBC, ARM64 AOT)");
     }
     if can_run {
         check_arm64_masked_traps(root, build_dir, compiler, kbc)?;
+        check_arm64_gather_traps(build_dir, compiler, kbc)?;
+        check_arm64_gather_fastpath(build_dir, compiler)?;
         check_arm64_fpcr(
             build_dir,
             compiler,
@@ -264,7 +287,140 @@ fn check_arm64_targets(
                 .as_deref()
                 .ok_or("missing V256 F32 conversion reference")?,
         )?;
+        check_arm64_fpcr(
+            build_dir,
+            compiler,
+            "arm64_f32_minmax",
+            minmax_reference
+                .as_deref()
+                .ok_or("missing F32 min/max reference")?,
+        )?;
     }
+    Ok(())
+}
+
+fn check_arm64_gather_traps(build_dir: &Path, compiler: &Path, kbc: &Path) -> Result<(), String> {
+    for (name, indices, base, constant_base, interpreter_error, aot_error) in [
+        (
+            "arm64_gather_tail_trap",
+            "gather_permutation",
+            "gather_tail",
+            false,
+            "memory load is outside module memory",
+            "memory read is outside module memory",
+        ),
+        (
+            "arm64_gather_negative_trap",
+            "gather_negative",
+            "scratch",
+            false,
+            "memory load is outside module memory",
+            "memory read is outside module memory",
+        ),
+        (
+            "arm64_gather_overflow_trap",
+            "gather_permutation",
+            "shift_count_max",
+            true,
+            "vector gather address overflows",
+            "memory address overflows",
+        ),
+    ] {
+        let source = build_dir.join(format!("{name}.kasm"));
+        let binary = build_dir.join(format!("{name}.kbc"));
+        let generated = build_dir.join(format!("{name}.c"));
+        let executable = executable_path(build_dir, name);
+        fs::write(
+            &source,
+            arm64_vector_fastpaths::gather_trap_source(indices, base, constant_base),
+        )
+        .map_err(|error| format!("writing {name}: {error}"))?;
+        assemble(kbc, &source, &binary, name)?;
+        generate_aot(kbc, &source, &generated, name, "arm64")?;
+        checked_output(
+            Command::new(compiler)
+                .args(["-std=c11", "-O2", "-ffp-contract=off"])
+                .arg(&generated)
+                .arg("-lm")
+                .arg("-o")
+                .arg(&executable),
+            &format!("Compiling {name}"),
+        )?;
+        for (program, args, expected) in [
+            (
+                kbc,
+                vec![OsString::from("run"), binary.clone().into_os_string()],
+                interpreter_error,
+            ),
+            (executable.as_path(), Vec::new(), aot_error),
+        ] {
+            let output = Command::new(program)
+                .args(args)
+                .output()
+                .map_err(|error| format!("running {name}: {error}"))?;
+            if output.status.success()
+                || !String::from_utf8_lossy(&output.stderr).contains(expected)
+            {
+                return Err(format!(
+                    "{name} did not trap as expected: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                ));
+            }
+        }
+    }
+    println!("  ARM64 gather bounds traps match the interpreter");
+    Ok(())
+}
+
+fn check_arm64_gather_fastpath(build_dir: &Path, compiler: &Path) -> Result<(), String> {
+    let original = build_dir.join("arm64_logic_gather_arm64.c");
+    let traced = build_dir.join("arm64_logic_gather_traced.c");
+    let driver = build_dir.join("arm64_logic_gather_driver.c");
+    let executable = executable_path(build_dir, "arm64_logic_gather_driver");
+    let source = fs::read_to_string(&original)
+        .map_err(|error| format!("reading {}: {error}", original.display()))?;
+    let marker = "        const uint8_t *kbc_gather_base_";
+    if !source.contains(marker) {
+        return Err("missing ARM64 gather fast path in generated C".into());
+    }
+    fs::write(
+        &traced,
+        format!(
+            "static unsigned kbc_test_gather_hits;\n{}",
+            source.replace(
+                marker,
+                "        ++kbc_test_gather_hits;\n        const uint8_t *kbc_gather_base_"
+            )
+        ),
+    )
+    .map_err(|error| format!("writing gather trace: {error}"))?;
+    // Three lane types, two index modes, two destinations, and two safe bases.
+    fs::write(
+        &driver,
+        "#define main kbc_generated_main\n\
+         #include \"arm64_logic_gather_traced.c\"\n\
+         #undef main\n\
+         int main(void) {\n\
+         \x20   int result = kbc_generated_main();\n\
+         \x20   if (kbc_test_gather_hits != 24u) {\n\
+         \x20       fprintf(stderr, \"unexpected gather fast-path hits: %u\\n\", kbc_test_gather_hits);\n\
+         \x20       return 1;\n\
+         \x20   }\n\
+         \x20   return result;\n\
+         }\n",
+    )
+    .map_err(|error| format!("writing gather trace driver: {error}"))?;
+    checked_output(
+        Command::new(compiler)
+            .args(["-std=c11", "-O2", "-ffp-contract=off"])
+            .arg(&driver)
+            .arg("-lm")
+            .arg("-o")
+            .arg(&executable),
+        "Compiling ARM64 gather trace",
+    )?;
+    checked_output(&mut Command::new(&executable), "Running ARM64 gather trace")?;
+    println!("  ARM64 gather permutation and fallback paths exercised");
     Ok(())
 }
 

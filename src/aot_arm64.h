@@ -45,6 +45,22 @@ static inline __m128i kbc_arm_mul_epu32(__m128i a, __m128i b) {
                                           vget_low_u32(vuzp1q_u32(y, y))));
 }
 
+static inline uint32x4_t kbc_arm_minmax_f32(uint32x4_t a, uint32x4_t b, bool minimum) {
+    /* Ordered integer keys preserve subnormals and avoid FPCR-dependent NaN handling. */
+    const uint32x4_t magnitude = vdupq_n_u32(0x7fffffffu);
+    const uint32x4_t infinity = vdupq_n_u32(0x7f800000u);
+    const uint32x4_t sign = vdupq_n_u32(0x80000000u);
+    const uint32x4_t nan_a = vcgtq_u32(vandq_u32(a, magnitude), infinity);
+    const uint32x4_t nan_b = vcgtq_u32(vandq_u32(b, magnitude), infinity);
+    const uint32x4_t key_a = veorq_u32(
+        a, vorrq_u32(sign, vreinterpretq_u32_s32(vshrq_n_s32(vreinterpretq_s32_u32(a), 31))));
+    const uint32x4_t key_b = veorq_u32(
+        b, vorrq_u32(sign, vreinterpretq_u32_s32(vshrq_n_s32(vreinterpretq_s32_u32(b), 31))));
+    const uint32x4_t choose_b = minimum ? vcgtq_u32(key_a, key_b) : vcgtq_u32(key_b, key_a);
+    const uint32x4_t result = vbslq_u32(choose_b, b, a);
+    return vbslq_u32(nan_a, b, vbslq_u32(nan_b, a, result));
+}
+
 static inline uint8x16_t kbc_arm_dot4(
         uint8x16_t a, uint8x16_t b, uint8x16_t accumulator, unsigned flags) {
     const unsigned mode = flags & 3u;

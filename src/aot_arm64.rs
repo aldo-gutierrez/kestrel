@@ -13,6 +13,7 @@ pub(crate) fn emit_vector_instruction(
     output: &mut String,
     pc: usize,
     instruction: Instruction,
+    neon_i32_add: bool,
 ) -> Result<bool, KbcError> {
     let rd = instruction.rd();
     let ra = instruction.ra();
@@ -96,14 +97,22 @@ pub(crate) fn emit_vector_instruction(
             )
             .unwrap();
         }
-        0x4D if instruction.type4() <= 3 => {
+        0x4D | 0x4E
+            if instruction.type4() <= 7
+                && (instruction.opcode == 0x4E || instruction.type4() <= 3 || neon_i32_add) =>
+        {
             let bits = vector_width(instruction.type4()).expect("verified integer type") * 8;
+            let operation = if instruction.opcode == 0x4D {
+                "vadd"
+            } else {
+                "vsub"
+            };
             emit_binary_halves(output, pc, rd, ra, rb, vector_bytes, |a, b| {
                 if bits == 8 {
-                    format!("vaddq_u8({a}, {b})")
+                    format!("{operation}q_u8({a}, {b})")
                 } else {
                     format!(
-                        "vreinterpretq_u8_u{bits}(vaddq_u{bits}(vreinterpretq_u{bits}_u8({a}), vreinterpretq_u{bits}_u8({b})))"
+                        "vreinterpretq_u8_u{bits}({operation}q_u{bits}(vreinterpretq_u{bits}_u8({a}), vreinterpretq_u{bits}_u8({b})))"
                     )
                 }
             });
@@ -112,6 +121,171 @@ pub(crate) fn emit_vector_instruction(
             emit_binary_halves(output, pc, rd, ra, rb, vector_bytes, |a, b| {
                 format!("vmulq_u8({a}, {b})")
             });
+        }
+        0x53 if instruction.type4() <= 7 => {
+            let bits = vector_width(instruction.type4()).expect("verified integer type") * 8;
+            let negate = instruction.flags() & 1 != 0;
+            emit_unary_halves(output, pc, rd, ra, vector_bytes, |input| {
+                if !negate && instruction.type4() & 1 != 0 {
+                    input.to_owned()
+                } else {
+                    let operation = if negate { "vneg" } else { "vabs" };
+                    format!(
+                        "vreinterpretq_u8_s{bits}({operation}q_s{bits}(vreinterpretq_s{bits}_u8({input})))"
+                    )
+                }
+            });
+        }
+        0x54 => {
+            if instruction.flags() == 3 {
+                emit_unary_halves(output, pc, rd, ra, vector_bytes, |input| {
+                    format!("vmvnq_u8({input})")
+                });
+            } else {
+                let operation = match instruction.flags() {
+                    0 => "vandq_u8",
+                    1 => "vorrq_u8",
+                    2 => "veorq_u8",
+                    _ => return Err(KbcError("invalid vector bitwise flags".into())),
+                };
+                emit_binary_halves(output, pc, rd, ra, rb, vector_bytes, |a, b| {
+                    format!("{operation}({a}, {b})")
+                });
+            }
+        }
+        0x55 | 0x56 if instruction.type4() == 8 => {
+            let minimum = instruction.opcode == 0x55;
+            emit_binary_halves(output, pc, rd, ra, rb, vector_bytes, |a, b| {
+                format!(
+                    "vreinterpretq_u8_u32(kbc_arm_minmax_f32(vreinterpretq_u32_u8({a}), vreinterpretq_u32_u8({b}), {minimum}))"
+                )
+            });
+        }
+        0x58 if instruction.type4() == 6 && instruction.flags() == 2 => {
+            writeln!(
+                output,
+                "    const int64x2_t kbc_shift_count_{pc} = vdupq_n_s64(-(int64_t)(r[{rb}] & 63u));"
+            )
+            .unwrap();
+            emit_unary_halves(output, pc, rd, ra, vector_bytes, |input| {
+                format!(
+                    "vreinterpretq_u8_s64(vshlq_s64(vreinterpretq_s64_u8({input}), kbc_shift_count_{pc}))"
+                )
+            });
+        }
+        0x6A if instruction.type4() <= 5 => {
+            let type4 = instruction.type4();
+            let signedness = if type4 & 1 == 0 { "s" } else { "u" };
+            let bits = vector_width(type4).expect("verified integer type") * 8;
+            let widened = bits * 2;
+            let source_bytes = vector_bytes / 2;
+            let offset = usize::from(instruction.flags()) * source_bytes;
+            let source = neon_load_as(ra, offset, signedness, bits, source_bytes);
+            writeln!(
+                output,
+                "    const {}{bits}x{}_t kbc_widen_src_{pc} = {source};\n\
+                 \x20   const uint8x16_t kbc_widen_lo_{pc} = vreinterpretq_u8_{signedness}{widened}(vmovl_{signedness}{bits}(vget_low_{signedness}{bits}(kbc_widen_src_{pc})));",
+                if signedness == "s" { "int" } else { "uint" },
+                128 / bits
+            )
+            .unwrap();
+            if vector_bytes == 32 {
+                writeln!(
+                    output,
+                    "    const uint8x16_t kbc_widen_hi_{pc} = vreinterpretq_u8_{signedness}{widened}(vmovl_high_{signedness}{bits}(kbc_widen_src_{pc}));"
+                )
+                .unwrap();
+            }
+            writeln!(output, "    vst1q_u8(vr[{rd}], kbc_widen_lo_{pc});").unwrap();
+            if vector_bytes == 32 {
+                writeln!(output, "    vst1q_u8(vr[{rd}] + 16u, kbc_widen_hi_{pc});").unwrap();
+            } else {
+                writeln!(output, "    memset(vr[{rd}] + 16u, 0, 16u);").unwrap();
+            }
+        }
+        0x6B if matches!(instruction.type4(), 2 | 3) && instruction.flags() == 0 => {
+            for (name, register) in [("a", ra), ("b", rb)] {
+                for half in 0..vector_bytes / 16 {
+                    writeln!(
+                        output,
+                        "    const uint16x8_t kbc_narrow_{name}_{pc}_{half} = vreinterpretq_u16_u8(vld1q_u8(vr[{register}] + {}u));",
+                        half * 16
+                    )
+                    .unwrap();
+                }
+            }
+            if vector_bytes == 16 {
+                writeln!(
+                    output,
+                    "    const uint8x16_t kbc_narrow_out_{pc} = vcombine_u8(vmovn_u16(kbc_narrow_a_{pc}_0), vmovn_u16(kbc_narrow_b_{pc}_0));\n\
+                     \x20   vst1q_u8(vr[{rd}], kbc_narrow_out_{pc});\n\
+                     \x20   memset(vr[{rd}] + 16u, 0, 16u);"
+                )
+                .unwrap();
+            } else {
+                writeln!(
+                    output,
+                    "    const uint8x16_t kbc_narrow_a_out_{pc} = vcombine_u8(vmovn_u16(kbc_narrow_a_{pc}_0), vmovn_u16(kbc_narrow_a_{pc}_1));\n\
+                     \x20   const uint8x16_t kbc_narrow_b_out_{pc} = vcombine_u8(vmovn_u16(kbc_narrow_b_{pc}_0), vmovn_u16(kbc_narrow_b_{pc}_1));\n\
+                     \x20   vst1q_u8(vr[{rd}], kbc_narrow_a_out_{pc});\n\
+                     \x20   vst1q_u8(vr[{rd}] + 16u, kbc_narrow_b_out_{pc});"
+                )
+                .unwrap();
+            }
+        }
+        0x6D if vector_bytes == 32
+            && matches!(instruction.type4(), 4 | 5 | 8)
+            && instruction.flags() & 7 == 6 =>
+        {
+            for half in 0..2 {
+                let offset = half * 16;
+                writeln!(
+                    output,
+                    "    const uint32x4_t kbc_gather_idx_{pc}_{half} = vreinterpretq_u32_u8(vld1q_u8(vr[{rb}] + {offset}u));\n\
+                     \x20   const uint32x4_t kbc_gather_mask_{pc}_{half} = vandq_u32(vreinterpretq_u32_u8(vld1q_u8(vr[14] + {offset}u)), vdupq_n_u32(255));\n\
+                     \x20   const uint32x4_t kbc_gather_bits_{pc}_{half} = vshlq_u32(vdupq_n_u32(1), vreinterpretq_s32_u32(kbc_gather_idx_{pc}_{half}));"
+                )
+                .unwrap();
+            }
+            // Eight in-range powers of two sum to 255 only when every index is distinct.
+            writeln!(
+                output,
+                "    if (vminvq_u32(kbc_gather_mask_{pc}_0) != 0 && vminvq_u32(kbc_gather_mask_{pc}_1) != 0 &&\n\
+                 \x20       vmaxvq_u32(kbc_gather_idx_{pc}_0) < 8 && vmaxvq_u32(kbc_gather_idx_{pc}_1) < 8 &&\n\
+                 \x20       vaddvq_u32(kbc_gather_bits_{pc}_0) + vaddvq_u32(kbc_gather_bits_{pc}_1) == 255 &&\n\
+                 \x20       r[{ra}] <= UINT64_MAX - 31u && kbc_can_read(r[{ra}], 32u)) {{\n\
+                 \x20       const uint8_t *kbc_gather_base_{pc} = (const uint8_t *)(uintptr_t)r[{ra}];\n\
+                 \x20       const uint8x16x2_t kbc_gather_table_{pc} = {{{{vld1q_u8(kbc_gather_base_{pc}), vld1q_u8(kbc_gather_base_{pc} + 16u)}}}};"
+            )
+            .unwrap();
+            for half in 0..2 {
+                writeln!(
+                    output,
+                    "        const uint32x4_t kbc_gather_bytes_{pc}_{half} = vorrq_u32(vmulq_n_u32(kbc_gather_idx_{pc}_{half}, 0x04040404u), vdupq_n_u32(0x03020100u));\n\
+                     \x20       const uint8x16_t kbc_gather_out_{pc}_{half} = vqtbl2q_u8(kbc_gather_table_{pc}, vreinterpretq_u8_u32(kbc_gather_bytes_{pc}_{half}));"
+                )
+                .unwrap();
+            }
+            writeln!(
+                output,
+                "        vst1q_u8(vr[{rd}], kbc_gather_out_{pc}_0);\n\
+                 \x20       vst1q_u8(vr[{rd}] + 16u, kbc_gather_out_{pc}_1);\n\
+                 \x20   }} else {{"
+            )
+            .unwrap();
+            crate::aot_x86::emit_vector_gather_scalar(
+                output,
+                pc,
+                rd,
+                ra,
+                rb,
+                4,
+                8,
+                2,
+                true,
+                instruction.flags() & 8 != 0,
+            );
+            output.push_str("    }\n");
         }
         0x62 | 0x63 => {
             let bits = vector_width(instruction.type4())

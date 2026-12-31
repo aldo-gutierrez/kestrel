@@ -39,6 +39,104 @@ fn arm64_vector_fastpaths_cover_modes_widths_and_aliases() {
 }
 
 #[test]
+fn arm64_optimized_integer_and_minmax_fixtures() {
+    for (source, expected, intrinsics) in [
+        (
+            arm64_vector_fastpaths::optimization_source(),
+            0x4a85_96b2_c9f8_1bc9,
+            &[
+                "vsubq_u16(",
+                "vabsq_s16(",
+                "vnegq_s16(",
+                "vshlq_s64(",
+                "vmovl_s8(",
+                "vmovl_high_s8(",
+                "vmovn_u16(",
+            ][..],
+        ),
+        (
+            arm64_vector_fastpaths::minmax_source(),
+            0x2129_3a26_fefe_0c3d,
+            &["kbc_arm_minmax_f32(vreinterpretq_u32_u8("][..],
+        ),
+    ] {
+        let bytes = kestrel::assemble(&source).unwrap();
+        let mut module = Module::parse(&bytes).unwrap();
+        assert_eq!(module.run().unwrap().r0, expected);
+        let generated = kestrel::aot::generate_c_for(&module, kestrel::aot::AotCpu::Arm64).unwrap();
+        for intrinsic in intrinsics {
+            assert!(generated.contains(intrinsic), "missing {intrinsic}");
+        }
+    }
+}
+
+#[test]
+fn arm64_logic_and_checked_gather_fixtures() {
+    let bytes = kestrel::assemble(&arm64_vector_fastpaths::logic_gather_source()).unwrap();
+    let mut module = Module::parse(&bytes).unwrap();
+    assert_eq!(module.run().unwrap().r0, 0xb5b3_9312_3163_3b4f);
+    let generated = kestrel::aot::generate_c_for(&module, kestrel::aot::AotCpu::Arm64).unwrap();
+    for intrinsic in [
+        "vandq_u8(kbc_a_",
+        "vorrq_u8(kbc_a_",
+        "veorq_u8(kbc_a_",
+        "vmvnq_u8(kbc_input_",
+        "vreinterpretq_u8_u32(vaddq_u32(",
+        "vqtbl2q_u8(kbc_gather_table_",
+        "kbc_can_read(r[8], 32u)",
+    ] {
+        assert!(generated.contains(intrinsic), "missing {intrinsic}");
+    }
+    for (indices, base, constant_base, expected) in [
+        (
+            "gather_permutation",
+            "gather_tail",
+            false,
+            "memory load is outside module memory",
+        ),
+        (
+            "gather_negative",
+            "scratch",
+            false,
+            "memory load is outside module memory",
+        ),
+        (
+            "gather_permutation",
+            "shift_count_max",
+            true,
+            "vector gather address overflows",
+        ),
+    ] {
+        let source = arm64_vector_fastpaths::gather_trap_source(indices, base, constant_base);
+        let bytes = kestrel::assemble(&source).unwrap();
+        let error = Module::parse(&bytes).unwrap().run().unwrap_err();
+        assert!(error.0.contains(expected));
+    }
+}
+
+#[test]
+fn arm64_isolated_i32_add_keeps_existing_lowering() {
+    let source = "\
+.sig main_sig () -> (u64)
+.entry main
+.func main main_sig
+  vadd.i32.v128 vr3, vr1, vr2
+  vextract.i32.v128 r0, vr3[0]
+  ret
+.end
+";
+    let bytes = kestrel::assemble(source).unwrap();
+    let module = Module::parse(&bytes).unwrap();
+    let generated = kestrel::aot::generate_c_for(&module, kestrel::aot::AotCpu::Arm64).unwrap();
+    let body = generated
+        .rsplit_once("static inline bool kbc_fn0(")
+        .unwrap()
+        .1;
+    assert!(body.contains("_mm256_add_epi32("));
+    assert!(!body.contains("vaddq_u32("));
+}
+
+#[test]
 fn arm64_v256_select_arithmetic_and_masked_memory_boundaries() {
     let bytes = kestrel::assemble(include_str!(
         "../examples/conformance/arm64_v256_boundaries.kasm"
@@ -616,7 +714,7 @@ buffer:
     let bytes = kestrel::assemble(source).unwrap();
     let module = kestrel::Module::parse(&bytes).unwrap();
 
-    let generated = kestrel::aot::generate_c(&module).unwrap();
+    let generated = kestrel::aot::generate_c_for(&module, kestrel::aot::AotCpu::Avx2).unwrap();
     assert!(generated.contains("_mm256_loadu_si256"));
     assert!(generated.contains("_mm256_and_si256"));
     assert!(generated.contains("_mm256_load_si256"));
@@ -704,7 +802,7 @@ vector_b:
 
     assert_eq!(module.run().unwrap().r0, u64::from((-0.0f32).to_bits()));
     let module = kestrel::Module::parse(&bytes).unwrap();
-    let generated = kestrel::aot::generate_c(&module).unwrap();
+    let generated = kestrel::aot::generate_c_for(&module, kestrel::aot::AotCpu::Avx2).unwrap();
     assert!(generated.contains("_CMP_UNORD_Q"));
     assert!(generated.contains("_mm256_blendv_ps"));
     assert!(generated.contains("_mm256_or_si256"));
@@ -739,7 +837,7 @@ counts:
 
     assert_eq!(module.run().unwrap().r0, (-4i64) as u64);
     let module = kestrel::Module::parse(&bytes).unwrap();
-    let generated = kestrel::aot::generate_c(&module).unwrap();
+    let generated = kestrel::aot::generate_c_for(&module, kestrel::aot::AotCpu::Avx2).unwrap();
     assert!(generated.contains("_mm256_srlv_epi64"));
     assert!(generated.contains("_mm256_srl_epi64"));
     assert!(generated.contains("_mm256_andnot_si256"));
