@@ -36,6 +36,9 @@ implementations:
 - `host_integration.rs` — Rust thread-local, atomic, and tagged-error reference.
 - `invoices_c.kasm`, `invoices_rust.kasm` — identical KBC invoice workloads
   linked against `invoices_host.c` or `invoices_host.rs`, respectively.
+- `ray_scene.kasm` — four-pixel V128 ray tracer with an interactive camera.
+- `ray_scene.c`, `ray_scene.rs` — scalar reference renderers; the C source
+  also provides the AOT host's terminal and image-file services.
 - `cpu_instruction_conformance.kasm` — a no-purpose instruction smoke
   program spanning scalar integer/FP and vector opcode families, with a
   reduction from VDOT4 and VGATHER as its observable result.
@@ -65,8 +68,50 @@ implementations:
 - `aot_tls_eh.kasm` — AOT regression fixture for TLS memory access, nested
   exception catches, `exnref` rethrow, and drop; the parity script compiles and
   runs its generated C.
+- `aot_call_state.kasm` — direct-call register restoration and exception-unwind
+  regression across AOT targets.
+- `arm64_v128_boundaries.kasm` — ARM64 V128 selection and conversion regression,
+  including mixed-width masks, aliasing, saturation, NaNs, and upper-half zeroing.
 - `vector_roundeven.kasm` — AOT regression for preserving negative zero when
   rounding vector lanes to nearest, ties to even.
+
+## Interactive ray scene
+
+This orthographic ray tracer renders three colored spheres and their directional
+shadows on a backdrop. KBC computes four pixels at a time using V128 floating-point
+arithmetic, comparisons, masks, and square roots. The C and Rust programs are
+scalar references. All three produce a 320-by-180 binary PPM image.
+
+After each render, enter a command followed by Enter: `w`/`a`/`s`/`d` pan the
+camera, `+`/`-` zoom, `r` resets, and `q` quits. Pan steps are 0.25 world units;
+zoom has three levels. Each render **replaces `ray_scene.ppm` in the current
+directory**. Open it in an image viewer and reload it after moving the camera.
+EOF also quits.
+
+On macOS ARM64, build and run the KBC AOT version from the repository root:
+
+```sh
+cargo build --bin kbc
+target/debug/kbc aot examples/programs/ray_scene.kasm --cpu arm64 -o target/ray_scene_aot.c
+cc -std=c11 -O2 -ffp-contract=off -DKBC_SCENE_HOST target/ray_scene_aot.c examples/programs/ray_scene.c -lm -o target/ray_scene_aot
+target/ray_scene_aot
+```
+
+Build and run either reference with:
+
+```sh
+cc -std=c11 -O2 -ffp-contract=off examples/programs/ray_scene.c -lm -o target/ray_scene_c
+rustc --edition=2024 -O examples/programs/ray_scene.rs -o target/ray_scene_rust
+target/ray_scene_c
+# or: target/ray_scene_rust
+```
+
+`cargo run -p xtask -- ray-scene` builds all three and compares the full images
+across camera commands, allowing at most one value per color channel for
+floating-point differences. It also checks invalid input and image-write
+failures. The cross-language parity command includes these checks on supported
+AOT hosts. The KBC module needs host imports for camera input and image output,
+so `kbc run` alone cannot run it.
 
 ## Threaded invoices
 

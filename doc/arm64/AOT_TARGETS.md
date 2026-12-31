@@ -7,6 +7,10 @@ requirements and limitations.
 
 ## Measured vector kernels
 
+The measurements below are historical, from before the native V128 selection,
+conversion, and direct-call optimizations. They are not current performance
+measurements for those paths.
+
 The table measures generated ARM64 C on an Apple M2 Max, macOS 27.3, using
 Apple clang 21.0.0 with `-O2 -ffp-contract=off`. Values are nanoseconds per
 loop iteration: the median of seven in-process `CLOCK_MONOTONIC` samples,

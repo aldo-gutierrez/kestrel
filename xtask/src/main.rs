@@ -12,7 +12,8 @@ const PROGRAMS: [&str; 5] = [
     "particle_simulation",
     "cpu_instruction_conformance",
 ];
-const AOT_TARGET_PROGRAMS: [&str; 14] = [
+const AOT_TARGET_PROGRAMS: [&str; 15] = [
+    "aot_call_state",
     "aot_tls_eh",
     "cpu_instruction_conformance",
     "extmul_conformance",
@@ -136,7 +137,10 @@ fn check_arm64_targets(
     kbc: &Path,
 ) -> Result<(), String> {
     let can_run = cfg!(all(target_arch = "aarch64", target_os = "macos"));
-    for name in AOT_TARGET_PROGRAMS {
+    for name in AOT_TARGET_PROGRAMS
+        .into_iter()
+        .chain(["arm64_v128_boundaries"])
+    {
         let source = root
             .join("examples")
             .join("programs")
@@ -298,8 +302,10 @@ fn check_sse41_targets(
 
 fn run() -> Result<(), String> {
     let (command, compiler) = parse_args()?;
-    if command != "parity" && command != "invoices" {
-        return Err("usage: cargo run -p xtask -- <parity|invoices> [--cc <compiler>]".into());
+    if command != "parity" && command != "invoices" && command != "ray-scene" {
+        return Err(
+            "usage: cargo run -p xtask -- <parity|invoices|ray-scene> [--cc <compiler>]".into(),
+        );
     }
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -324,6 +330,9 @@ fn run() -> Result<(), String> {
         .join(format!("kbc{}", env::consts::EXE_SUFFIX));
     if command == "invoices" {
         return check_invoices(&root, &build_dir, &compiler, &kbc);
+    }
+    if command == "ray-scene" {
+        return check_ray_scene(&root, &build_dir, &compiler, &kbc);
     }
     let can_run_aot = aot_supported();
     if can_run_aot {
@@ -367,6 +376,7 @@ fn run() -> Result<(), String> {
     check_avx_targets(&root, &build_dir, &compiler, &kbc)?;
     check_arm64_targets(&root, &build_dir, &compiler, &kbc)?;
     check_host_integration(&root, &build_dir, &compiler, &kbc)?;
+    check_ray_scene(&root, &build_dir, &compiler, &kbc)?;
     if cfg!(windows) {
         println!(
             "Invoice parity skipped on Windows: a matching Rust/C linker toolchain is required."
@@ -388,6 +398,139 @@ fn run() -> Result<(), String> {
         "All supported cross-language outputs match. Artifacts: {}",
         build_dir.display()
     );
+    Ok(())
+}
+
+fn check_ray_scene(root: &Path, build_dir: &Path, cc: &Path, kbc: &Path) -> Result<(), String> {
+    let cpu = if cfg!(target_arch = "x86_64") {
+        "sse2"
+    } else if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
+        "arm64"
+    } else {
+        println!("Ray scene AOT execution is not supported on this host.");
+        return Ok(());
+    };
+    let programs = root.join("examples/programs");
+    let dir = build_dir.join("ray_scene");
+    fs::create_dir_all(&dir).map_err(|e| format!("creating ray scene directory: {e}"))?;
+    let c_source = programs.join("ray_scene.c");
+    let rust_source = programs.join("ray_scene.rs");
+    let asm_source = programs.join("ray_scene.kasm");
+    let c_exe = executable_path(&dir, "ray_c");
+    let rust_exe = executable_path(&dir, "ray_rust");
+    let aot_exe = executable_path(&dir, "ray_aot");
+    let generated = dir.join("ray_aot.c");
+    checked_output(
+        Command::new(cc)
+            .args(["-std=c11", "-O2", "-ffp-contract=off"])
+            .arg(&c_source)
+            .arg("-lm")
+            .arg("-o")
+            .arg(&c_exe),
+        "Compiling C ray scene",
+    )?;
+    compile_rust(&rust_source, &rust_exe, "ray scene")?;
+    generate_aot(kbc, &asm_source, &generated, "ray scene", cpu)?;
+    let mut compile = Command::new(cc);
+    compile.args(["-std=c11", "-O2", "-ffp-contract=off", "-DKBC_SCENE_HOST"]);
+    if cpu == "sse2" {
+        compile.args(["-msse2", "-mno-sse3", "-mno-avx", "-mno-fma", "-mno-f16c"]);
+    }
+    checked_output(
+        compile
+            .arg(&generated)
+            .arg(&c_source)
+            .arg("-lm")
+            .arg("-o")
+            .arg(&aot_exe),
+        "Compiling KBC ray scene",
+    )?;
+
+    let cases = [
+        ("default", "q\n", 1),
+        ("right", "d\nq\n", 2),
+        ("left", "a\nq\n", 2),
+        ("up", "w\nq\n", 2),
+        ("down", "s\nq\n", 2),
+        ("zoom-in", "+\nq\n", 2),
+        ("zoom-out", "-\nq\n", 2),
+        ("zoom-limit", "+\n+\nq\n", 2),
+        ("reset", "d\nw\n+\nr\nq\n", 5),
+        ("invalid", "invalid\nq\n", 1),
+        ("eof", "", 1),
+    ];
+    let mut initial = Vec::new();
+    let mut zoomed = Vec::new();
+    for (name, input, frames) in cases {
+        let mut images = Vec::new();
+        for (implementation, exe) in [("c", &c_exe), ("rust", &rust_exe), ("aot", &aot_exe)] {
+            let run_dir = dir.join(implementation);
+            fs::create_dir_all(&run_dir).map_err(|e| e.to_string())?;
+            let output = run_with_input(exe, &run_dir, input)?;
+            if !output.status.success() {
+                return Err(format!(
+                    "ray scene {implementation} {name} failed: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                ));
+            }
+            let text = String::from_utf8_lossy(&output.stdout);
+            if text.matches("Rendered ray_scene.ppm").count() != frames {
+                return Err(format!(
+                    "ray scene {implementation} {name} rendered the wrong number of frames"
+                ));
+            }
+            let image = fs::read(run_dir.join("ray_scene.ppm")).map_err(|e| e.to_string())?;
+            const HEADER: &[u8] = b"P6\n320 180\n255\n";
+            if image.len() != HEADER.len() + 320 * 180 * 3 || !image.starts_with(HEADER) {
+                return Err(format!(
+                    "ray scene {implementation} produced an invalid PPM"
+                ));
+            }
+            images.push(image);
+        }
+        for (implementation, image) in [("C", &images[0]), ("AOT", &images[2])] {
+            if let Some((index, (a, b))) = image
+                .iter()
+                .zip(&images[1])
+                .enumerate()
+                .find(|(_, (a, b))| a.abs_diff(**b) > 1)
+            {
+                return Err(format!(
+                    "ray scene {implementation} {name} differs at byte {index}: {a} vs {b}"
+                ));
+            }
+        }
+        match name {
+            "default" => initial = images[1].clone(),
+            "zoom-in" => {
+                if images[1] == initial {
+                    return Err("ray scene zoom-in did not change the image".into());
+                }
+                zoomed = images[1].clone();
+            }
+            "zoom-limit" if images[1] != zoomed => {
+                return Err("ray scene zoom exceeded its limit".into());
+            }
+            "reset" | "invalid" | "eof" if images[1] != initial => {
+                return Err(format!("ray scene {name} changed the initial camera"));
+            }
+            "right" | "left" | "up" | "down" | "zoom-out" if images[1] == initial => {
+                return Err(format!("ray scene {name} did not change the image"));
+            }
+            _ => {}
+        }
+    }
+    let failure_dir = dir.join("write-failure");
+    fs::create_dir_all(failure_dir.join("ray_scene.ppm")).map_err(|e| e.to_string())?;
+    for (name, exe) in [("C", &c_exe), ("Rust", &rust_exe), ("AOT", &aot_exe)] {
+        let output = run_with_input(exe, &failure_dir, "")?;
+        if output.status.success() || output.stderr.is_empty() {
+            return Err(format!(
+                "ray scene {name} did not report an image write error"
+            ));
+        }
+    }
+    println!("Ray scene camera commands and C, Rust, and KBC images match.");
     Ok(())
 }
 
@@ -438,7 +581,7 @@ fn check_invoices(root: &Path, build_dir: &Path, cc: &Path, kbc: &Path) -> Resul
         compile.arg("-lm").arg("-o").arg(&exe);
         checked_output(&mut compile, "Compiling invoice AOT executable")?;
         for (input, count) in [("\n", 10_000), ("0\n", 0), ("1\n", 1), ("237\n", 237)] {
-            let output = invoice_output(&exe, &dir, input)?;
+            let output = run_with_input(&exe, &dir, input)?;
             if !output.status.success() {
                 return Err(format!(
                     "invoice {language} failed: {}",
@@ -512,7 +655,7 @@ fn check_invoices(root: &Path, build_dir: &Path, cc: &Path, kbc: &Path) -> Resul
             }
         }
         for input in ["-1\n", "invalid\n"] {
-            let output = invoice_output(&exe, &dir, input)?;
+            let output = run_with_input(&exe, &dir, input)?;
             if output.status.success() || output.stderr.is_empty() {
                 return Err(format!(
                     "invoice {language} accepted invalid input {input:?}"
@@ -559,7 +702,7 @@ fn check_invoices(root: &Path, build_dir: &Path, cc: &Path, kbc: &Path) -> Resul
             .arg(&bounds_exe),
         "Compiling heap bounds test",
     )?;
-    let output = invoice_output(&bounds_exe, &dir, "")?;
+    let output = run_with_input(&bounds_exe, &dir, "")?;
     if output.status.success()
         || !String::from_utf8_lossy(&output.stderr).contains("memory read is outside module memory")
     {
@@ -608,7 +751,7 @@ fn check_invoices(root: &Path, build_dir: &Path, cc: &Path, kbc: &Path) -> Resul
             .arg(&fenv_exe),
         "Compiling floating point environment test",
     )?;
-    let output = invoice_output(&fenv_exe, &dir, "")?;
+    let output = run_with_input(&fenv_exe, &dir, "")?;
     if !output.status.success()
         || !String::from_utf8_lossy(&output.stdout).contains("result=0000000000000001")
     {
@@ -618,18 +761,18 @@ fn check_invoices(root: &Path, build_dir: &Path, cc: &Path, kbc: &Path) -> Resul
     Ok(())
 }
 
-fn invoice_output(exe: &Path, dir: &Path, input: &str) -> Result<Output, String> {
+fn run_with_input(exe: &Path, dir: &Path, input: &str) -> Result<Output, String> {
     let mut child = Command::new(exe)
         .current_dir(dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("starting invoice executable: {e}"))?;
+        .map_err(|e| format!("starting executable: {e}"))?;
     child
         .stdin
         .take()
-        .ok_or("missing invoice stdin")?
+        .ok_or("missing stdin")?
         .write_all(input.as_bytes())
         .map_err(|e| e.to_string())?;
     child.wait_with_output().map_err(|e| e.to_string())
@@ -640,7 +783,7 @@ fn parse_args() -> Result<(String, Option<OsString>), String> {
     let command = args
         .next()
         .and_then(|arg| arg.into_string().ok())
-        .ok_or("usage: cargo run -p xtask -- <parity|invoices> [--cc <compiler>]")?;
+        .ok_or("usage: cargo run -p xtask -- <parity|invoices|ray-scene> [--cc <compiler>]")?;
     let mut compiler = None;
     while let Some(arg) = args.next() {
         if arg == OsStr::new("--cc") {

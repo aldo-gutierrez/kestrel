@@ -707,7 +707,7 @@ static inline void kbc_exception_release(kbc_exception *exception) {
     output.push('\n');
 
     for (function_index, function) in module.program.functions.iter().enumerate() {
-        emit_function(&mut output, module, function_index, function)?;
+        emit_function(&mut output, module, function_index, function, cpu)?;
     }
 
     for export in &module.program.exports {
@@ -895,6 +895,7 @@ fn emit_function(
     module: &Module,
     function_index: usize,
     function: &Function,
+    cpu: AotCpu,
 ) -> Result<(), KbcError> {
     let start = function.code_word_offset;
     let end = start + function.instruction_count;
@@ -914,9 +915,7 @@ fn emit_function(
         if (*word >> 24) as u8 == 0x07 {
             writeln!(
                 output,
-                "    uint64_t kbc_saved_{pc}[16];\n\
-                     \x20   uint8_t kbc_saved_vr_{pc}[16][32];\n\
-                     \x20   uint64_t kbc_call_{pc}[16];\n\
+                "    uint64_t kbc_call_{pc}[16];\n\
                      \x20   uint8_t kbc_call_vr_{pc}[16][32];"
             )
             .unwrap();
@@ -926,7 +925,7 @@ fn emit_function(
 
     for (pc, word) in words.iter().copied().enumerate() {
         writeln!(output, "kbc_L{pc}: ;").unwrap();
-        emit_instruction(output, module, function, function_index, pc, word)?;
+        emit_instruction(output, module, function, function_index, pc, word, cpu)?;
     }
     output.push_str("}\n\n");
     Ok(())
@@ -1053,6 +1052,7 @@ fn emit_instruction(
     function_index: usize,
     pc: usize,
     word: u32,
+    cpu: AotCpu,
 ) -> Result<(), KbcError> {
     let instruction = Instruction::decode(word);
     let opcode = instruction.opcode;
@@ -1141,8 +1141,6 @@ fn emit_instruction(
             writeln!(
                 output,
                 "    if ((r[15] & 31u) != 0) kbc_fail(\"stack pointer is not 32-byte aligned at call\");\n\
-                     \x20   memcpy(kbc_saved_{pc}, r, sizeof(kbc_saved_{pc}));\n\
-                     \x20   memcpy(kbc_saved_vr_{pc}, vr, sizeof(kbc_saved_vr_{pc}));\n\
                      \x20   memset(kbc_call_{pc}, 0, sizeof(kbc_call_{pc}));\n\
                      \x20   memcpy(kbc_call_{pc}, r, 8u * sizeof(uint64_t));\n\
                      \x20   memcpy(kbc_call_{pc} + 10, r + 10, 4u * sizeof(uint64_t));\n\
@@ -1164,27 +1162,24 @@ fn emit_instruction(
             .unwrap();
             emit_exception_dispatch(output, module, function_index, pc, "        ")?;
             output.push_str("    }\n");
-            writeln!(
-                output,
-                "    memcpy(r, kbc_call_{pc}, sizeof(kbc_call_{pc}));\n\
-                     \x20   memcpy(vr, kbc_call_vr_{pc}, sizeof(kbc_call_vr_{pc}));"
-            )
-            .unwrap();
+            // The caller's registers remain unchanged until the callee returns.
             for register in 10..=13 {
                 if callee_saved_mask & (1 << register) != 0 {
-                    writeln!(output, "    r[{register}] = kbc_saved_{pc}[{register}];").unwrap();
+                    writeln!(output, "    kbc_call_{pc}[{register}] = r[{register}];").unwrap();
                 }
                 if callee_saved_mask & (1 << (register + 16)) != 0 {
                     writeln!(
                         output,
-                        "    memcpy(vr[{register}], kbc_saved_vr_{pc}[{register}], 32);"
+                        "    memcpy(kbc_call_vr_{pc}[{register}], vr[{register}], 32);"
                     )
                     .unwrap();
                 }
             }
             writeln!(
                 output,
-                "    r[15] = kbc_saved_{pc}[15];\n\
+                "    kbc_call_{pc}[15] = r[15];\n\
+                     \x20   memcpy(r, kbc_call_{pc}, sizeof(kbc_call_{pc}));\n\
+                     \x20   memcpy(vr, kbc_call_vr_{pc}, sizeof(kbc_call_vr_{pc}));\n\
                      \x20   goto kbc_L{next};"
             )
             .unwrap();
@@ -2078,13 +2073,18 @@ fn emit_instruction(
             }
         }
         0x4C..=0x6F | 0x80 | 0x82 | 0x84 | 0x86 => {
-            crate::aot_x86::emit_vector_instruction(
-                output,
-                function_index,
-                pc,
-                word,
-                vector_bytes,
-            )?;
+            if cpu != AotCpu::Arm64
+                || vector_bytes != 16
+                || !crate::aot_arm64::emit_v128_instruction(output, pc, instruction)?
+            {
+                crate::aot_x86::emit_vector_instruction(
+                    output,
+                    function_index,
+                    pc,
+                    word,
+                    vector_bytes,
+                )?;
+            }
         }
         0x70 | 0x71 => {
             let scale = word & 0x3;

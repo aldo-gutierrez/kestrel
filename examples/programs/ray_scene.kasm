@@ -1,0 +1,341 @@
+.sig main_sig () -> (u64)
+.sig host_noarg extern_c () -> (u64)
+.sig host_one extern_c (u64) -> (u64)
+.sig shadow_sig (ptr, v128, v128) -> ()
+.sig sphere_sig (ptr, v128, v128, v128, v128, v128, v128) -> ()
+.entry main
+.import "kbc_host_camera_x" host_noarg
+.import "kbc_host_camera_y" host_noarg
+.import "kbc_host_camera_scale" host_noarg
+.import "kbc_host_write_image" host_one
+.import "kbc_host_next_camera" host_noarg
+
+.rodata
+.align 16
+lanes:
+  .u32 0, 1, 2, 3
+x_offset:
+  .f32 -159.5, -159.5, -159.5, -159.5
+y_offset:
+  .f32 89.5, 89.5, 89.5, 89.5
+zero:
+  .f32 0, 0, 0, 0
+one:
+  .f32 1, 1, 1, 1
+radius2:
+  .f32 0.64, 0.64, 0.64, 0.64
+quarter:
+  .f32 0.25, 0.25, 0.25, 0.25
+shadow_fact:
+  .f32 0.8888889, 0.8888889, 0.8888889, 0.8888889
+light_xy:
+  .f32 0.23570226, 0.23570226, 0.23570226, 0.23570226
+light_z:
+  .f32 0.94280905, 0.94280905, 0.94280905, 0.94280905
+inv_radius:
+  .f32 1.25, 1.25, 1.25, 1.25
+ambient:
+  .f32 0.3, 0.3, 0.3, 0.3
+diffuse:
+  .f32 0.7, 0.7, 0.7, 0.7
+plane_z:
+  .f32 -8, -8, -8, -8
+plane_r:
+  .f32 76, 76, 76, 76
+plane_g:
+  .f32 89, 89, 89, 89
+plane_b:
+  .f32 115, 115, 115, 115
+shadow_r:
+  .f32 30, 30, 30, 30
+shadow_g:
+  .f32 35, 35, 35, 35
+shadow_b:
+  .f32 46, 46, 46, 46
+x0:
+  .f32 -0.9, -0.9, -0.9, -0.9
+x1:
+  .f32 0, 0, 0, 0
+x2:
+  .f32 0.9, 0.9, 0.9, 0.9
+y0:
+  .f32 -0.05, -0.05, -0.05, -0.05
+y1:
+  .f32 0.05, 0.05, 0.05, 0.05
+z0:
+  .f32 -3.2, -3.2, -3.2, -3.2
+z1:
+  .f32 -4.2, -4.2, -4.2, -4.2
+z2:
+  .f32 -5.2, -5.2, -5.2, -5.2
+sx0:
+  .f32 -2.1, -2.1, -2.1, -2.1
+sy0:
+  .f32 -1.25, -1.25, -1.25, -1.25
+sx1:
+  .f32 -0.95, -0.95, -0.95, -0.95
+sy1:
+  .f32 -0.9, -0.9, -0.9, -0.9
+sx2:
+  .f32 0.2, 0.2, 0.2, 0.2
+sy2:
+  .f32 -0.75, -0.75, -0.75, -0.75
+red0:
+  .f32 235, 235, 235, 235
+green0:
+  .f32 55, 55, 55, 55
+blue0:
+  .f32 50, 50, 50, 50
+red1:
+  .f32 45, 45, 45, 45
+green1:
+  .f32 210, 210, 210, 210
+blue1:
+  .f32 90, 90, 90, 90
+red2:
+  .f32 50, 50, 50, 50
+green2:
+  .f32 105, 105, 105, 105
+blue2:
+  .f32 240, 240, 240, 240
+.end
+
+.data
+.align 32
+; Four-lane ray coordinates, depth, RGB, and camera values.
+scratch:
+  .zero 144
+image:
+  .zero 172800
+.end
+
+.func main main_sig saved=r10,r11,r12,r13
+  lea.global r13, scratch
+frame:
+  call.ffi kbc_host_camera_x
+  vbroadcast.f32.v128 vr0, r0
+  vstore.v128 vr0, [r13 + 96]
+  call.ffi kbc_host_camera_y
+  vbroadcast.f32.v128 vr0, r0
+  vstore.v128 vr0, [r13 + 112]
+  call.ffi kbc_host_camera_scale
+  vbroadcast.f32.v128 vr0, r0
+  vstore.v128 vr0, [r13 + 128]
+  lea.global r12, image
+  xor r11, r11, r11
+row:
+  xor r1, r1, r1
+  addi r1, r1, 180
+  br.ge.u r11, r1, frame_done
+  vbroadcast.i32.v128 vr0, r11
+  vcvt.i2f.u.f32.v128 vr0, vr0
+  vload.const.v128 vr1, y_offset
+  vsub.f32.v128 vr0, vr1, vr0
+  vload.v128 vr1, [r13 + 128]
+  vmul.f32.v128 vr0, vr0, vr1
+  vload.v128 vr1, [r13 + 112]
+  vadd.f32.v128 vr0, vr0, vr1
+  vstore.v128 vr0, [r13 + 16]
+  xor r10, r10, r10
+column:
+  xor r1, r1, r1
+  addi r1, r1, 320
+  br.ge.u r10, r1, next_row
+  vbroadcast.i32.v128 vr0, r10
+  vload.const.v128 vr1, lanes
+  vadd.i32.v128 vr0, vr0, vr1
+  vcvt.i2f.u.f32.v128 vr0, vr0
+  vload.const.v128 vr1, x_offset
+  vadd.f32.v128 vr0, vr0, vr1
+  vload.v128 vr1, [r13 + 128]
+  vmul.f32.v128 vr0, vr0, vr1
+  vload.v128 vr1, [r13 + 96]
+  vadd.f32.v128 vr0, vr0, vr1
+  vstore.v128 vr0, [r13]
+  vload.const.v128 vr0, plane_z
+  vstore.v128 vr0, [r13 + 32]
+  vload.const.v128 vr0, plane_r
+  vstore.v128 vr0, [r13 + 48]
+  vload.const.v128 vr0, plane_g
+  vstore.v128 vr0, [r13 + 64]
+  vload.const.v128 vr0, plane_b
+  vstore.v128 vr0, [r13 + 80]
+
+  mov r0, r13
+  vload.const.v128 vr0, sx0
+  vload.const.v128 vr1, sy0
+  call shadow
+  mov r0, r13
+  vload.const.v128 vr0, sx1
+  vload.const.v128 vr1, sy1
+  call shadow
+  mov r0, r13
+  vload.const.v128 vr0, sx2
+  vload.const.v128 vr1, sy2
+  call shadow
+
+  mov r0, r13
+  vload.const.v128 vr0, x0
+  vload.const.v128 vr1, y0
+  vload.const.v128 vr2, z0
+  vload.const.v128 vr3, red0
+  vload.const.v128 vr4, green0
+  vload.const.v128 vr5, blue0
+  call sphere
+  mov r0, r13
+  vload.const.v128 vr0, x1
+  vload.const.v128 vr1, y1
+  vload.const.v128 vr2, z1
+  vload.const.v128 vr3, red1
+  vload.const.v128 vr4, green1
+  vload.const.v128 vr5, blue1
+  call sphere
+  mov r0, r13
+  vload.const.v128 vr0, x2
+  vload.const.v128 vr1, y0
+  vload.const.v128 vr2, z2
+  vload.const.v128 vr3, red2
+  vload.const.v128 vr4, green2
+  vload.const.v128 vr5, blue2
+  call sphere
+
+  vload.v128 vr0, [r13 + 48]
+  vload.v128 vr1, [r13 + 64]
+  vload.v128 vr2, [r13 + 80]
+  vcvt.f2i.sat.u.f32.v128 vr0, vr0
+  vcvt.f2i.sat.u.f32.v128 vr1, vr1
+  vcvt.f2i.sat.u.f32.v128 vr2, vr2
+  shli r5, r11, 8
+  shli r6, r11, 6
+  add r5, r5, r6
+  add r5, r5, r10
+  shli r6, r5, 1
+  add r5, r5, r6
+  add r5, r12, r5
+  vextract.i32.v128 r6, vr0[0]
+  st.u8 r6, [r5]
+  vextract.i32.v128 r6, vr1[0]
+  st.u8 r6, [r5 + 1]
+  vextract.i32.v128 r6, vr2[0]
+  st.u8 r6, [r5 + 2]
+  vextract.i32.v128 r6, vr0[1]
+  st.u8 r6, [r5 + 3]
+  vextract.i32.v128 r6, vr1[1]
+  st.u8 r6, [r5 + 4]
+  vextract.i32.v128 r6, vr2[1]
+  st.u8 r6, [r5 + 5]
+  vextract.i32.v128 r6, vr0[2]
+  st.u8 r6, [r5 + 6]
+  vextract.i32.v128 r6, vr1[2]
+  st.u8 r6, [r5 + 7]
+  vextract.i32.v128 r6, vr2[2]
+  st.u8 r6, [r5 + 8]
+  vextract.i32.v128 r6, vr0[3]
+  st.u8 r6, [r5 + 9]
+  vextract.i32.v128 r6, vr1[3]
+  st.u8 r6, [r5 + 10]
+  vextract.i32.v128 r6, vr2[3]
+  st.u8 r6, [r5 + 11]
+  addi r10, r10, 4
+  jmp column
+next_row:
+  addi r11, r11, 1
+  jmp row
+frame_done:
+  mov r0, r12
+  call.ffi kbc_host_write_image
+  br.z r0, failed
+  call.ffi kbc_host_next_camera
+  br.nz r0, frame
+  xor r0, r0, r0
+  ret
+failed:
+  trap 1
+.end
+
+.func shadow shadow_sig
+  ; Distance to the directional light ray projected onto the backdrop.
+  vload.v128 vr2, [r0]
+  vload.v128 vr3, [r0 + 16]
+  vsub.f32.v128 vr2, vr2, vr0
+  vsub.f32.v128 vr3, vr3, vr1
+  vmul.f32.v128 vr4, vr2, vr2
+  vmul.f32.v128 vr5, vr3, vr3
+  vadd.f32.v128 vr4, vr4, vr5
+  vadd.f32.v128 vr5, vr2, vr3
+  vload.const.v128 vr6, quarter
+  vmul.f32.v128 vr5, vr5, vr6
+  vmul.f32.v128 vr5, vr5, vr5
+  vload.const.v128 vr6, shadow_fact
+  vmul.f32.v128 vr5, vr5, vr6
+  vsub.f32.v128 vr4, vr4, vr5
+  vload.const.v128 vr5, radius2
+  vcmp.lt.f32.v128 vr14, vr4, vr5
+  vload.const.v128 vr6, shadow_r
+  vload.v128 vr7, [r0 + 48]
+  vselect.f32.v128 vr7, vr6, vr7
+  vstore.v128 vr7, [r0 + 48]
+  vload.const.v128 vr6, shadow_g
+  vload.v128 vr7, [r0 + 64]
+  vselect.f32.v128 vr7, vr6, vr7
+  vstore.v128 vr7, [r0 + 64]
+  vload.const.v128 vr6, shadow_b
+  vload.v128 vr7, [r0 + 80]
+  vselect.f32.v128 vr7, vr6, vr7
+  vstore.v128 vr7, [r0 + 80]
+  ret
+.end
+
+.func sphere sphere_sig saved=vr10,vr11,vr12
+  ; Orthographic ray intersection, nearest depth, and diffuse lighting.
+  vload.v128 vr6, [r0]
+  vload.v128 vr7, [r0 + 16]
+  vsub.f32.v128 vr6, vr6, vr0
+  vsub.f32.v128 vr7, vr7, vr1
+  vmul.f32.v128 vr8, vr6, vr6
+  vmul.f32.v128 vr9, vr7, vr7
+  vadd.f32.v128 vr8, vr8, vr9
+  vload.const.v128 vr9, radius2
+  vsub.f32.v128 vr8, vr9, vr8
+  vload.const.v128 vr9, zero
+  vcmp.gt.f32.v128 vr14, vr8, vr9
+  vmax.f32.v128 vr8, vr8, vr9
+  vfsqrt.f32.v128 vr8, vr8
+  vadd.f32.v128 vr10, vr2, vr8
+  vload.v128 vr11, [r0 + 32]
+  vcmp.and.gt.f32.v128 vr14, vr10, vr11
+  vmask.any.i32.v128 r1
+  br.z r1, sphere_done
+  vselect.f32.v128 vr10, vr10, vr11
+  vstore.v128 vr10, [r0 + 32]
+  vload.const.v128 vr12, light_xy
+  vmul.f32.v128 vr6, vr6, vr12
+  vmul.f32.v128 vr7, vr7, vr12
+  vadd.f32.v128 vr6, vr6, vr7
+  vload.const.v128 vr12, light_z
+  vmul.f32.v128 vr8, vr8, vr12
+  vadd.f32.v128 vr6, vr6, vr8
+  vload.const.v128 vr12, inv_radius
+  vmul.f32.v128 vr6, vr6, vr12
+  vmax.f32.v128 vr6, vr6, vr9
+  vload.const.v128 vr12, diffuse
+  vmul.f32.v128 vr6, vr6, vr12
+  vload.const.v128 vr12, ambient
+  vadd.f32.v128 vr6, vr6, vr12
+  vload.const.v128 vr12, one
+  vmin.f32.v128 vr6, vr6, vr12
+  vmul.f32.v128 vr7, vr3, vr6
+  vload.v128 vr8, [r0 + 48]
+  vselect.f32.v128 vr7, vr7, vr8
+  vstore.v128 vr7, [r0 + 48]
+  vmul.f32.v128 vr7, vr4, vr6
+  vload.v128 vr8, [r0 + 64]
+  vselect.f32.v128 vr7, vr7, vr8
+  vstore.v128 vr7, [r0 + 64]
+  vmul.f32.v128 vr7, vr5, vr6
+  vload.v128 vr8, [r0 + 80]
+  vselect.f32.v128 vr7, vr7, vr8
+  vstore.v128 vr7, [r0 + 80]
+sphere_done:
+  ret
+.end

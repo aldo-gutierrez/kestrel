@@ -1,0 +1,176 @@
+.sig main_sig () -> (u64)
+.entry main
+
+.rodata
+.align 32
+source_a:
+  .u32 0x11223344, 0x55667788, 0x99aabbcc, 0xddeeff00
+  .u32 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff
+source_b:
+  .u32 0x01020304, 0x05060708, 0x090a0b0c, 0x0d0e0f10
+  .u32 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff
+expected8:
+  .u32 0x01020344, 0x05060708, 0x090a0b0c, 0x0d0e0f10
+expected16:
+  .u16 0x3344, 0x0102, 0x7788, 0x0506, 0x0b0c, 0x090a, 0x0f10, 0x0d0e
+expected32:
+  .u32 0x11223344, 0x05060708, 0x99aabbcc, 0x0d0e0f10
+expected64:
+  .u32 0x11223344, 0x55667788, 0x090a0b0c, 0x0d0e0f10
+.align 32
+float_special:
+  .u32 0x7fc00001, 0x7f800000, 0xff800000, 0xbff33333
+  .u32 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff
+signed_special:
+  .u32 0, 0x7fffffff, 0x80000000, 0xffffffff
+unsigned_special:
+  .u32 0, 0xffffffff, 0, 0
+.align 32
+float_upper:
+  .u32 0x4f7fffff, 0x4f800000, 0x4f000000, 0x3ff33333
+  .u32 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff
+unsigned_upper:
+  .u32 0xffffff00, 0xffffffff, 0x80000000, 1
+signed_upper:
+  .u32 0x7fffffff, 0x7fffffff, 0x7fffffff, 1
+.align 32
+float_negative:
+  .u32 0xcf000000, 0xcf000001, 0x4effffff, 0xbf733333
+  .u32 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff
+signed_negative:
+  .u32 0x80000000, 0x80000000, 0x7fffff80, 0
+.align 32
+float_nan:
+  .u32 0x7f800001, 0xffc00001, 0x80000000, 1
+  .u32 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff
+zeros:
+  .u32 0, 0, 0, 0
+.align 32
+signed_ints:
+  .u32 0x80000000, 0x7fffffff, 16777217, 0xfeffffff
+  .u32 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff
+signed_floats:
+  .u32 0xcf000000, 0x4f000000, 0x4b800000, 0xcb800000
+.align 32
+unsigned_ints:
+  .u32 0, 1, 0xffffffff, 16777217
+  .u32 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff
+unsigned_floats:
+  .u32 0, 0x3f800000, 0x4f800000, 0x4b800000
+.end
+
+.func main main_sig
+  vload.const vr0, source_a
+  vload.const vr1, source_b
+  xor r1, r1, r1
+  addi r1, r1, 1
+  vmask.from_gpr.i8.v128 vr14, r1
+  vselect.i8.v128 vr0, vr0, vr1
+  vload.const.v128 vr2, expected8
+  vcmp.eq.i8.v128 vr14, vr0, vr2
+  vmask.all.i8.v128 r2
+  br.z r2, failed
+  vextract.i32 r2, vr0[4]
+  br.nz r2, failed
+
+  vload.const vr0, source_a
+  vload.const vr1, source_b
+  xor r1, r1, r1
+  addi r1, r1, 17
+  vmask.from_gpr.i8.v128 vr14, r1
+  vselect.i16.v128 vr1, vr0, vr1
+  vload.const.v128 vr2, expected16
+  vcmp.eq.i16.v128 vr14, vr1, vr2
+  vmask.all.i16.v128 r2
+  br.z r2, failed
+  vextract.i32 r2, vr1[4]
+  br.nz r2, failed
+
+  vload.const vr0, source_a
+  vload.const vr1, source_b
+  xor r1, r1, r1
+  addi r1, r1, 257
+  vmask.from_gpr.i8.v128 vr14, r1
+  vselect.f32.v128 vr0, vr0, vr1
+  vload.const.v128 vr2, expected32
+  vcmp.eq.i32.v128 vr14, vr0, vr2
+  vmask.all.i32.v128 r2
+  br.z r2, failed
+
+  vload.const vr0, source_a
+  vload.const vr1, source_b
+  xor r1, r1, r1
+  addi r1, r1, 1
+  vmask.from_gpr.i8.v128 vr14, r1
+  vselect.i64.v128 vr1, vr0, vr1
+  vload.const.v128 vr2, expected64
+  vcmp.eq.i64.v128 vr14, vr1, vr2
+  vmask.all.i64.v128 r2
+  br.z r2, failed
+
+  vload.const vr0, float_special
+  vcvt.f2i.sat.s.f32.v128 vr0, vr0
+  vload.const.v128 vr1, signed_special
+  vcmp.eq.i32.v128 vr14, vr0, vr1
+  vmask.all.i32.v128 r2
+  br.z r2, failed
+  vextract.i32 r2, vr0[4]
+  br.nz r2, failed
+  vload.const vr0, float_special
+  vcvt.f2i.sat.u.f32.v128 vr1, vr0
+  vload.const.v128 vr2, unsigned_special
+  vcmp.eq.i32.v128 vr14, vr1, vr2
+  vmask.all.i32.v128 r2
+  br.z r2, failed
+
+  vload.const vr0, float_upper
+  vcvt.f2i.sat.u.f32.v128 vr0, vr0
+  vload.const.v128 vr1, unsigned_upper
+  vcmp.eq.i32.v128 vr14, vr0, vr1
+  vmask.all.i32.v128 r2
+  br.z r2, failed
+  vload.const vr0, float_upper
+  vcvt.f2i.sat.s.f32.v128 vr0, vr0
+  vload.const.v128 vr1, signed_upper
+  vcmp.eq.i32.v128 vr14, vr0, vr1
+  vmask.all.i32.v128 r2
+  br.z r2, failed
+
+  vload.const vr0, float_negative
+  vcvt.f2i.sat.s.f32.v128 vr0, vr0
+  vload.const.v128 vr1, signed_negative
+  vcmp.eq.i32.v128 vr14, vr0, vr1
+  vmask.all.i32.v128 r2
+  br.z r2, failed
+  vload.const vr0, float_nan
+  vcvt.f2i.sat.s.f32.v128 vr1, vr0
+  vcvt.f2i.sat.u.f32.v128 vr0, vr0
+  vload.const.v128 vr2, zeros
+  vcmp.eq.i32.v128 vr14, vr0, vr2
+  vcmp.and.eq.i32.v128 vr14, vr1, vr2
+  vmask.all.i32.v128 r2
+  br.z r2, failed
+
+  vload.const vr0, signed_ints
+  vcvt.i2f.s.f32.v128 vr0, vr0
+  vload.const.v128 vr1, signed_floats
+  vcmp.eq.i32.v128 vr14, vr0, vr1
+  vmask.all.i32.v128 r2
+  br.z r2, failed
+  vextract.i32 r2, vr0[4]
+  br.nz r2, failed
+  vload.const vr0, unsigned_ints
+  vcvt.i2f.u.f32.v128 vr1, vr0
+  vload.const.v128 vr2, unsigned_floats
+  vcmp.eq.i32.v128 vr14, vr1, vr2
+  vmask.all.i32.v128 r2
+  br.z r2, failed
+  vextract.i32 r2, vr1[4]
+  br.nz r2, failed
+
+  xor r0, r0, r0
+  addi r0, r0, 1
+  ret
+failed:
+  trap 1
+.end

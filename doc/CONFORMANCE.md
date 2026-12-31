@@ -29,6 +29,10 @@ The suite currently checks:
   memory widths, active-lane/reduction/permute behavior, upper-half zeroing,
   internal signatures/calls, exception payloads, and tail-call
   validation.
+- `arm64_v128_boundaries.kasm` checks ARM64 V128 selection across mixed mask
+  widths and signed/unsigned conversion boundaries against the interpreter.
+  `aot_call_state.kasm` checks direct-call register restoration and exception
+  unwinding across AOT targets.
 
 For compiler-backed cross-language checks, run `cargo run -p xtask -- parity`
 from the repository root. It requires a C11 compiler and builds the C/Rust

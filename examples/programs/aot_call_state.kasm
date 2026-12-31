@@ -1,0 +1,119 @@
+.sig main_sig () -> (u64)
+.sig result_sig () -> (u64)
+.sig void_sig () -> ()
+.sig tag_sig (u64) -> ()
+.entry main
+.tag error_tag tag_sig local
+
+.rodata
+.align 32
+saved10:
+  .u32 101, 101, 101, 101, 101, 101, 101, 101
+saved11:
+  .u32 102, 102, 102, 102, 102, 102, 102, 102
+saved12:
+  .u32 103, 103, 103, 103, 103, 103, 103, 103
+saved13:
+  .u32 104, 104, 104, 104, 104, 104, 104, 104
+changed:
+  .u32 777, 777, 777, 777, 777, 777, 777, 777
+.end
+
+.func callee result_sig frame=32 saved=r10,r11,r12,r13,vr10,vr11,vr12,vr13
+  addi sp, sp, -32
+  xor r10, r10, r10
+  xor r11, r11, r11
+  xor r12, r12, r12
+  xor r13, r13, r13
+  vload.const vr10, changed
+  vload.const vr11, changed
+  vload.const vr12, changed
+  vload.const vr13, changed
+  vload.const vr0, changed
+  xor r2, r2, r2
+  addi r2, r2, 777
+  xor r0, r0, r0
+  addi r0, r0, 42
+  addi sp, sp, 32
+  ret
+.end
+
+.func thrower void_sig frame=32 saved=r10,vr10
+  addi sp, sp, -32
+  xor r10, r10, r10
+  vload.const vr10, changed
+  xor r0, r0, r0
+  addi r0, r0, 7
+  eh.throw error_tag
+.end
+
+.func main main_sig frame=32 saved=r10,r11,r12,r13,vr10,vr11,vr12,vr13
+  .eh_region try_start try_end { catch error_tag -> caught }
+  addi sp, sp, -32
+  xor r0, r0, r0
+  addi r0, r0, 9
+  st.u64 r0, [sp]
+  addi r10, r0, 92
+  addi r11, r0, 93
+  addi r12, r0, 94
+  addi r13, r0, 95
+  vload.const vr10, saved10
+  vload.const vr11, saved11
+  vload.const vr12, saved12
+  vload.const vr13, saved13
+  addi r8, r0, 1
+  addi r9, r0, 1
+  addi r14, r0, 1
+  call callee
+  xor r1, r1, r1
+  addi r1, r1, 42
+  br.ne r0, r1, failed
+  xor r1, r1, r1
+  addi r1, r1, 777
+  br.ne r2, r1, failed
+  vextract.i32 r3, vr0[0]
+  br.ne r3, r1, failed
+  br.nz r8, failed
+  br.nz r9, failed
+  br.nz r14, failed
+  xor r1, r1, r1
+  addi r1, r1, 101
+  br.ne r10, r1, failed
+  vextract.i32 r3, vr10[0]
+  br.ne r3, r1, failed
+  addi r1, r1, 1
+  br.ne r11, r1, failed
+  vextract.i32 r3, vr11[0]
+  br.ne r3, r1, failed
+  addi r1, r1, 1
+  br.ne r12, r1, failed
+  vextract.i32 r3, vr12[0]
+  br.ne r3, r1, failed
+  addi r1, r1, 1
+  br.ne r13, r1, failed
+  vextract.i32 r3, vr13[7]
+  br.ne r3, r1, failed
+try_start:
+  call thrower
+try_end:
+  jmp failed
+caught:
+  xor r1, r1, r1
+  addi r1, r1, 7
+  br.ne r0, r1, failed
+  xor r1, r1, r1
+  addi r1, r1, 101
+  br.ne r10, r1, failed
+  vextract.i32 r3, vr10[0]
+  br.ne r3, r1, failed
+  ld.u64 r1, [sp]
+  xor r3, r3, r3
+  addi r3, r3, 9
+  br.ne r1, r3, failed
+  addi sp, sp, 32
+  xor r0, r0, r0
+  addi r0, r0, 1
+  ret
+failed:
+  trap 1
+.end

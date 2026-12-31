@@ -1,7 +1,127 @@
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use kestrel::{GuestRegisters, HostRegistry, Module, VerifiedModule};
+use kestrel::{
+    GuestMemory, GuestRegisters, Host, HostRegistry, KbcError, Module, Signature, VerifiedModule,
+};
+
+#[allow(dead_code)]
+#[path = "../examples/programs/ray_scene.rs"]
+mod ray_scene_reference;
+
+#[test]
+fn arm64_v128_selection_and_conversion_boundaries_match_interpreter() {
+    let bytes = kestrel::assemble(include_str!(
+        "../examples/programs/arm64_v128_boundaries.kasm"
+    ))
+    .unwrap();
+    let mut module = Module::parse(&bytes).unwrap();
+    assert_eq!(module.run().unwrap().r0, 1);
+    let generated = kestrel::aot::generate_c_for(&module, kestrel::aot::AotCpu::Arm64).unwrap();
+    for intrinsic in [
+        "vbslq_u8(",
+        "vcvtq_s32_f32(",
+        "vcvtq_u32_f32(",
+        "vcvtq_f32_s32(",
+        "vcvtq_f32_u32(",
+    ] {
+        assert!(generated.contains(intrinsic), "missing {intrinsic}");
+    }
+}
+
+#[test]
+fn aot_direct_calls_preserve_state_and_unwind_without_full_snapshots() {
+    let bytes =
+        kestrel::assemble(include_str!("../examples/programs/aot_call_state.kasm")).unwrap();
+    let mut module = Module::parse(&bytes).unwrap();
+    assert_eq!(module.run().unwrap().r0, 1);
+    for cpu in [kestrel::aot::AotCpu::Arm64, kestrel::aot::AotCpu::Sse2] {
+        let generated = kestrel::aot::generate_c_for(&module, cpu).unwrap();
+        assert!(!generated.contains("kbc_saved_vr_"));
+    }
+}
+
+#[test]
+fn vector_ray_scene_matches_reference_image() {
+    struct SceneHost {
+        images: Vec<Vec<u8>>,
+        camera_x: f32,
+    }
+    impl Host for SceneHost {
+        fn call_import(
+            &mut self,
+            name: &str,
+            _signature: &Signature,
+            registers: &mut GuestRegisters,
+            memory: &mut GuestMemory<'_>,
+        ) -> Result<(), KbcError> {
+            registers.gpr[0] = match name {
+                "kbc_host_camera_x" => self.camera_x.to_bits() as u64,
+                "kbc_host_camera_y" => 0.0f32.to_bits() as u64,
+                "kbc_host_camera_scale" => (1.0f32 / 64.0).to_bits() as u64,
+                "kbc_host_write_image" => {
+                    self.images
+                        .push(memory.read_bytes(registers.gpr[0], 320 * 180 * 3)?.to_vec());
+                    1
+                }
+                "kbc_host_next_camera" if self.images.len() == 1 => {
+                    self.camera_x = 0.25;
+                    1
+                }
+                "kbc_host_next_camera" => 0,
+                _ => return Err(KbcError(format!("unexpected scene import {name}"))),
+            };
+            Ok(())
+        }
+    }
+
+    let bytes = kestrel::assemble(include_str!("../examples/programs/ray_scene.kasm")).unwrap();
+    let mut module = Module::parse(&bytes).unwrap();
+    let mut host = SceneHost {
+        images: Vec::new(),
+        camera_x: 0.0,
+    };
+    assert_eq!(module.run_with_host(&mut host).unwrap().r0, 0);
+    assert_eq!(host.images.len(), 2);
+    assert_ne!(host.images[0], host.images[1]);
+    let image = &host.images[0];
+    let expected = ray_scene_reference::render(&ray_scene_reference::Camera::default());
+    assert_eq!(image.len(), expected.len());
+    for (index, (&actual, &reference)) in image.iter().zip(&expected).enumerate() {
+        assert!(
+            actual.abs_diff(reference) <= 1,
+            "pixel byte {index}: KBC {actual}, reference {reference}"
+        );
+    }
+    assert!(
+        image
+            .chunks_exact(3)
+            .filter(|pixel| pixel[0] > 100 && u16::from(pixel[0]) > u16::from(pixel[1]) * 2)
+            .count()
+            > 1000
+    );
+    assert!(
+        image
+            .chunks_exact(3)
+            .filter(|pixel| pixel[1] > 100 && u16::from(pixel[1]) > u16::from(pixel[0]) * 2)
+            .count()
+            > 1000
+    );
+    assert!(
+        image
+            .chunks_exact(3)
+            .filter(|pixel| pixel[2] > 100 && u16::from(pixel[2]) > u16::from(pixel[0]) * 2)
+            .count()
+            > 1000
+    );
+    assert!(
+        image
+            .chunks_exact(3)
+            .filter(|pixel| *pixel == [30, 35, 46])
+            .count()
+            > 1000
+    );
+}
 
 #[test]
 fn invoice_variants_assemble_identically_and_generate_native_boundaries() {
