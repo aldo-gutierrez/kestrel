@@ -1639,41 +1639,17 @@ fn emit_instruction(
                 "    uint64_t kbc_addr_{pc} = kbc_addr_add(r[{ra}], ({displacement}LL));"
             )
             .unwrap();
-            let fast_masked = cpu == AotCpu::Arm64 && width == 4;
-            if fast_masked {
-                crate::aot_arm64::emit_masked_i32_fastpath(output, pc, opcode, rd, vector_bytes);
-            }
-            writeln!(
-                output,
-                "    for (unsigned kbc_lane_{pc} = 0; kbc_lane_{pc} < {}u; ++kbc_lane_{pc}) {{\n\
-                     \x20       const unsigned kbc_offset_{pc} = kbc_lane_{pc} * {width}u;",
-                vector_bytes / width
-            )
-            .unwrap();
-            if opcode == 0x31 {
-                writeln!(
-                    output,
-                    "        if (vr[14][kbc_offset_{pc}] == 0) {{\n\
-                         \x20           memset(vr[{rd}] + kbc_offset_{pc}, 0, {width}u);\n\
-                         \x20       }} else {{\n\
-                         \x20           const uint64_t kbc_lane_addr_{pc} = kbc_addr_add(kbc_addr_{pc}, (int64_t)kbc_offset_{pc});\n\
-                         \x20           memcpy(vr[{rd}] + kbc_offset_{pc}, kbc_read_ptr(kbc_lane_addr_{pc}, {width}u), {width}u);\n\
-                         \x20       }}"
-                )
-                .unwrap();
+            if cpu == AotCpu::Arm64 && width == 4 {
+                crate::aot_arm64::emit_masked_i32(output, pc, opcode, rd, vector_bytes);
             } else {
-                writeln!(
+                crate::aot_vector::emit_masked_memory_fallback(
                     output,
-                    "        if (vr[14][kbc_offset_{pc}] != 0) {{\n\
-                         \x20           const uint64_t kbc_lane_addr_{pc} = kbc_addr_add(kbc_addr_{pc}, (int64_t)kbc_offset_{pc});\n\
-                         \x20           memcpy(kbc_write_ptr(kbc_lane_addr_{pc}, {width}u), vr[{rd}] + kbc_offset_{pc}, {width}u);\n\
-                         \x20       }}"
-                )
-                .unwrap();
-            }
-            output.push_str("    }\n");
-            if fast_masked {
-                output.push_str("    }\n");
+                    pc,
+                    opcode,
+                    rd,
+                    width,
+                    vector_bytes,
+                );
             }
             if opcode == 0x31 && vector_bytes == 16 {
                 writeln!(output, "    memset(vr[{rd}] + 16u, 0, 16u);").unwrap();
@@ -2087,9 +2063,10 @@ fn emit_instruction(
             if cpu != AotCpu::Arm64
                 || !crate::aot_arm64::emit_vector_instruction(
                     output,
+                    module,
+                    function,
                     pc,
                     instruction,
-                    arm64_add_in_vector_chain(module, function, pc, instruction),
                 )?
             {
                 crate::aot_x86::emit_vector_instruction(
@@ -2256,39 +2233,6 @@ fn emit_instruction(
         writeln!(output, "    goto kbc_L{};", pc + 1).unwrap();
     }
     Ok(())
-}
-
-fn arm64_add_in_vector_chain(
-    module: &Module,
-    function: &Function,
-    pc: usize,
-    instruction: Instruction,
-) -> bool {
-    if instruction.opcode != 0x4D || !matches!(instruction.type4(), 4 | 5) {
-        return false;
-    }
-    let start = function.code_word_offset;
-    let words = &module.program.code[start..start + function.instruction_count];
-    let previous = pc
-        .checked_sub(1)
-        .map(|index| Instruction::decode(words[index]));
-    let next = words.get(pc + 1).copied().map(Instruction::decode);
-    // Keep dependent NEON operations together without changing isolated adds.
-    previous.is_some_and(|op| {
-        matches!(op.opcode, 0x31 | 0x54 | 0x5E | 0x62 | 0x63)
-            && op.vector_bytes == instruction.vector_bytes
-            && (op.rd() == instruction.ra() || op.rd() == instruction.rb())
-    }) || next.is_some_and(|op| {
-        op.vector_bytes == instruction.vector_bytes
-            && match op.opcode {
-                0x32 => op.rd() == instruction.rd(),
-                0x54 => {
-                    op.ra() == instruction.rd() || (op.flags() != 3 && op.rb() == instruction.rd())
-                }
-                0x5E | 0x62 | 0x63 => op.ra() == instruction.rd() || op.rb() == instruction.rd(),
-                _ => false,
-            }
-    })
 }
 
 pub(crate) fn vector_width(type4: u8) -> Option<usize> {

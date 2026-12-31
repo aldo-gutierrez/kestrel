@@ -1,5 +1,6 @@
 pub mod aot;
 mod aot_arm64;
+mod aot_vector;
 pub(crate) mod aot_x86;
 pub mod asm;
 pub mod disasm;
