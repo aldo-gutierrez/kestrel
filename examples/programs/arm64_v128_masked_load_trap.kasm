@@ -1,0 +1,14 @@
+.sig main_sig () -> (u64)
+.entry main
+.data
+buffer:
+  .zero 12
+.end
+.func main main_sig
+  lea.global r1, buffer
+  xor r0, r0, r0
+  addi r0, r0, 15
+  vmask.from_gpr.i32.v128 vr14, r0
+  vload.masked.i32.v128 vr0, [r1]
+  ret
+.end

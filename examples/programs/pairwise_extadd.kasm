@@ -65,6 +65,27 @@ expected_i16_u_v256:
   vmask.all.u32.v128 r5
   br.z r5, bad
 
+  vload.const vr1, input_i8_v256
+  vextadd.pair.s.i8.v128 vr1, vr1
+  vload.const.v128 vr8, expected_i8_s
+  vcmp.eq.i16.v128 vr14, vr1, vr8
+  vmask.all.i16.v128 r5
+  br.z r5, bad
+  vextract.i64 r5, vr1[2]
+  br.nz r5, bad
+  vextract.i64 r5, vr1[3]
+  br.nz r5, bad
+  vload.const vr1, input_i16_v256
+  vextadd.pair.u.i16.v128 vr1, vr1
+  vload.const.v128 vr8, expected_i16_u
+  vcmp.eq.i32.v128 vr14, vr1, vr8
+  vmask.all.i32.v128 r5
+  br.z r5, bad
+  vextract.i64 r5, vr1[2]
+  br.nz r5, bad
+  vextract.i64 r5, vr1[3]
+  br.nz r5, bad
+
   ; The V256 opcode produces twice as many pair sums from 32 source bytes.
   vload.const vr1, input_i8_v256
   vextadd.pair.s.i8 vr7, vr1
@@ -84,6 +105,20 @@ expected_i16_u_v256:
   vcmp.eq.i32 vr14, vr7, vr8
   vmask.all.i32 r5
   br.z r5, bad
+
+  vload.const vr1, input_i8_v256
+  vextadd.pair.s.i8 vr1, vr1
+  vload.const vr8, expected_i8_s_v256
+  vcmp.eq.i16 vr14, vr1, vr8
+  vmask.all.i16 r5
+  br.z r5, bad
+  vload.const vr1, input_i16_v256
+  vextadd.pair.u.i16 vr1, vr1
+  vload.const vr8, expected_i16_u_v256
+  vcmp.eq.i32 vr14, vr1, vr8
+  vmask.all.i32 r5
+  br.z r5, bad
+  vload.const vr1, input_i16_v256
   vextadd.pair.u.i16 vr7, vr1
   vload.const vr8, expected_i16_u_v256
   vcmp.eq.u32 vr14, vr7, vr8

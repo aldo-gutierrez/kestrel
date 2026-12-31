@@ -198,36 +198,36 @@ static inline bool kbc_contains(uintptr_t base, size_t size, uintptr_t address, 
     return offset <= size && length <= size - (size_t)offset;
 }
 
-static inline const uint8_t *kbc_read_ptr(uint64_t address, size_t length) {
+static inline bool kbc_can_read(uint64_t address, size_t length) {
 #if UINTPTR_MAX < UINT64_MAX
-    if (address > UINTPTR_MAX) {
-        kbc_fail(\"memory read is outside module memory\");
-    }
+    if (address > UINTPTR_MAX) return false;
 #endif
     const uintptr_t ptr = (uintptr_t)address;
-    if (kbc_contains((uintptr_t)kbc_globals, KBC_GLOBALS_LEN, ptr, length)
+    return kbc_contains((uintptr_t)kbc_globals, KBC_GLOBALS_LEN, ptr, length)
             || kbc_contains((uintptr_t)kbc_rodata, KBC_RODATA_LEN, ptr, length)
             || kbc_contains((uintptr_t)kbc_tls, KBC_TLS_LEN, ptr, length)
             || kbc_contains((uintptr_t)kbc_stack, KBC_STACK_LEN, ptr, length)
-            || (kbc_heap != NULL && kbc_contains((uintptr_t)kbc_heap, kbc_heap_size, ptr, length))) {
-        return (const uint8_t *)ptr;
-    }
+            || (kbc_heap != NULL && kbc_contains((uintptr_t)kbc_heap, kbc_heap_size, ptr, length));
+}
+
+static inline const uint8_t *kbc_read_ptr(uint64_t address, size_t length) {
+    if (kbc_can_read(address, length)) return (const uint8_t *)(uintptr_t)address;
     kbc_fail(\"memory read is outside module memory\");
 }
 
-static inline uint8_t *kbc_write_ptr(uint64_t address, size_t length) {
+static inline bool kbc_can_write(uint64_t address, size_t length) {
 #if UINTPTR_MAX < UINT64_MAX
-    if (address > UINTPTR_MAX) {
-        kbc_fail(\"memory write is outside writable module memory\");
-    }
+    if (address > UINTPTR_MAX) return false;
 #endif
     const uintptr_t ptr = (uintptr_t)address;
-    if (kbc_contains((uintptr_t)kbc_globals, KBC_GLOBALS_LEN, ptr, length)
+    return kbc_contains((uintptr_t)kbc_globals, KBC_GLOBALS_LEN, ptr, length)
             || kbc_contains((uintptr_t)kbc_tls, KBC_TLS_LEN, ptr, length)
             || kbc_contains((uintptr_t)kbc_stack, KBC_STACK_LEN, ptr, length)
-            || (kbc_heap != NULL && kbc_contains((uintptr_t)kbc_heap, kbc_heap_size, ptr, length))) {
-        return (uint8_t *)ptr;
-    }
+            || (kbc_heap != NULL && kbc_contains((uintptr_t)kbc_heap, kbc_heap_size, ptr, length));
+}
+
+static inline uint8_t *kbc_write_ptr(uint64_t address, size_t length) {
+    if (kbc_can_write(address, length)) return (uint8_t *)(uintptr_t)address;
     kbc_fail(\"memory write is outside writable module memory\");
 }
 
@@ -1636,8 +1636,16 @@ fn emit_instruction(
             })?;
             writeln!(
                 output,
-                "    uint64_t kbc_addr_{pc} = kbc_addr_add(r[{ra}], ({displacement}LL));\n\
-                     \x20   for (unsigned kbc_lane_{pc} = 0; kbc_lane_{pc} < {}u; ++kbc_lane_{pc}) {{\n\
+                "    uint64_t kbc_addr_{pc} = kbc_addr_add(r[{ra}], ({displacement}LL));"
+            )
+            .unwrap();
+            let fast_masked = cpu == AotCpu::Arm64 && width == 4;
+            if fast_masked {
+                crate::aot_arm64::emit_masked_i32_fastpath(output, pc, opcode, rd, vector_bytes);
+            }
+            writeln!(
+                output,
+                "    for (unsigned kbc_lane_{pc} = 0; kbc_lane_{pc} < {}u; ++kbc_lane_{pc}) {{\n\
                      \x20       const unsigned kbc_offset_{pc} = kbc_lane_{pc} * {width}u;",
                 vector_bytes / width
             )
@@ -1664,6 +1672,9 @@ fn emit_instruction(
                 .unwrap();
             }
             output.push_str("    }\n");
+            if fast_masked {
+                output.push_str("    }\n");
+            }
             if opcode == 0x31 && vector_bytes == 16 {
                 writeln!(output, "    memset(vr[{rd}] + 16u, 0, 16u);").unwrap();
             }
@@ -2074,8 +2085,7 @@ fn emit_instruction(
         }
         0x4C..=0x6F | 0x80 | 0x82 | 0x84 | 0x86 => {
             if cpu != AotCpu::Arm64
-                || vector_bytes != 16
-                || !crate::aot_arm64::emit_v128_instruction(output, pc, instruction)?
+                || !crate::aot_arm64::emit_vector_instruction(output, pc, instruction)?
             {
                 crate::aot_x86::emit_vector_instruction(
                     output,

@@ -70,8 +70,16 @@ implementations:
   runs its generated C.
 - `aot_call_state.kasm` — direct-call register restoration and exception-unwind
   regression across AOT targets.
-- `arm64_v128_boundaries.kasm` — ARM64 V128 selection and conversion regression,
-  including mixed-width masks, aliasing, saturation, NaNs, and upper-half zeroing.
+- `arm64_v128_boundaries.kasm` — ARM64 V128 selection, conversion, arithmetic,
+  and masked-memory regression, including mixed-width masks and upper-half zeroing.
+- `arm64_v256_boundaries.kasm` — ARM64 V256 selection, arithmetic, aliasing,
+  and masked-memory regression, including mixed-width masks and partial stores.
+- `arm64_v128_fp16_exhaustive.kasm`, `arm64_v256_fp16_exhaustive.kasm` —
+  F16/BF16 widening and narrowing regressions over every 16-bit input pattern
+  plus selected F32 rounding and NaN cases.
+- `arm64_v128_masked_load_trap.kasm`, `arm64_v128_masked_store_trap.kasm`,
+  `arm64_v256_masked_load_trap.kasm`, `arm64_v256_masked_store_trap.kasm` —
+  active out-of-bounds masked-memory trap regressions.
 - `vector_roundeven.kasm` — AOT regression for preserving negative zero when
   rounding vector lanes to nearest, ties to even.
 

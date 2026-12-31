@@ -21,6 +21,34 @@ expected_i64_lo:
   .u64 0x00060C1218120C06, 0x00060C1218120C06, 0x00060C1218120C06, 0x00060C1218120C06
 expected_i64_hi:
   .u64 0x0014283C503C2814, 0x0014283C503C2814, 0x0014283C503C2814, 0x0014283C503C2814
+v128_a:
+  .u64 0x8080808080808080, 0x7f7f7f7f7f7f7f7f, 0xffffffffffffffff, 0xffffffffffffffff
+v128_b:
+  .u64 0x0202020202020202, 0xfefefefefefefefe, 0xffffffffffffffff, 0xffffffffffffffff
+v128_s8_lo:
+  .i16 -256, -256, -256, -256, -256, -256, -256, -256
+v128_s8_hi:
+  .i16 -254, -254, -254, -254, -254, -254, -254, -254
+v128_u8_lo:
+  .u16 256, 256, 256, 256, 256, 256, 256, 256
+v128_u8_hi:
+  .u16 32258, 32258, 32258, 32258, 32258, 32258, 32258, 32258
+v128_s16_lo:
+  .i32 -16776960, -16776960, -16776960, -16776960
+v128_s16_hi:
+  .i32 -8420862, -8420862, -8420862, -8420862
+v128_u16_lo:
+  .u32 16908544, 16908544, 16908544, 16908544
+v128_u16_hi:
+  .u32 2130608642, 2130608642, 2130608642, 2130608642
+v128_s32_lo:
+  .i64 -72056485885902592, -72056485885902592
+v128_s32_hi:
+  .i64 -36028245065170430, -36028245065170430
+v128_u32_lo:
+  .u64 72623859756564736, 72623859756564736
+v128_u32_hi:
+  .u64 9151173703231504898, 9151173703231504898
 .end
 
 .func main main_sig
@@ -89,6 +117,87 @@ expected_i64_hi:
   vcmp.eq.i64 vr14, vr3, vr4
   vmask.all.i64 r5
   br.z r5, bad
+
+  vload.const vr1, v128_a
+  vload.const vr2, v128_b
+  vextmul.lo.i8.v128 vr1, vr1, vr2
+  vload.const.v128 vr4, v128_s8_lo
+  vcmp.eq.i16.v128 vr14, vr1, vr4
+  vmask.all.i16.v128 r5
+  br.z r5, bad
+  vextract.i64 r5, vr1[2]
+  br.nz r5, bad
+  vextract.i64 r5, vr1[3]
+  br.nz r5, bad
+  vload.const vr1, v128_a
+  vload.const vr2, v128_b
+  vextmul.hi.i8.v128 vr2, vr1, vr2
+  vload.const.v128 vr4, v128_s8_hi
+  vcmp.eq.i16.v128 vr14, vr2, vr4
+  vmask.all.i16.v128 r5
+  br.z r5, bad
+  vload.const vr1, v128_a
+  vload.const vr2, v128_b
+  vextmul.lo.u8.v128 vr3, vr1, vr2
+  vload.const.v128 vr4, v128_u8_lo
+  vcmp.eq.i16.v128 vr14, vr3, vr4
+  vmask.all.i16.v128 r5
+  br.z r5, bad
+  vextmul.hi.u8.v128 vr3, vr1, vr2
+  vload.const.v128 vr4, v128_u8_hi
+  vcmp.eq.i16.v128 vr14, vr3, vr4
+  vmask.all.i16.v128 r5
+  br.z r5, bad
+
+  vextmul.lo.i16.v128 vr3, vr1, vr2
+  vload.const.v128 vr4, v128_s16_lo
+  vcmp.eq.i32.v128 vr14, vr3, vr4
+  vmask.all.i32.v128 r5
+  br.z r5, bad
+  vextmul.hi.i16.v128 vr3, vr1, vr2
+  vload.const.v128 vr4, v128_s16_hi
+  vcmp.eq.i32.v128 vr14, vr3, vr4
+  vmask.all.i32.v128 r5
+  br.z r5, bad
+  vextract.i64 r5, vr3[2]
+  br.nz r5, bad
+  vextract.i64 r5, vr3[3]
+  br.nz r5, bad
+  vextmul.lo.u16.v128 vr3, vr1, vr2
+  vload.const.v128 vr4, v128_u16_lo
+  vcmp.eq.i32.v128 vr14, vr3, vr4
+  vmask.all.i32.v128 r5
+  br.z r5, bad
+  vextmul.hi.u16.v128 vr3, vr1, vr2
+  vload.const.v128 vr4, v128_u16_hi
+  vcmp.eq.i32.v128 vr14, vr3, vr4
+  vmask.all.i32.v128 r5
+  br.z r5, bad
+
+  vextmul.lo.i32.v128 vr3, vr1, vr2
+  vload.const.v128 vr4, v128_s32_lo
+  vcmp.eq.i64.v128 vr14, vr3, vr4
+  vmask.all.i64.v128 r5
+  br.z r5, bad
+  vextmul.hi.i32.v128 vr3, vr1, vr2
+  vload.const.v128 vr4, v128_s32_hi
+  vcmp.eq.i64.v128 vr14, vr3, vr4
+  vmask.all.i64.v128 r5
+  br.z r5, bad
+  vextmul.lo.u32.v128 vr3, vr1, vr2
+  vload.const.v128 vr4, v128_u32_lo
+  vcmp.eq.i64.v128 vr14, vr3, vr4
+  vmask.all.i64.v128 r5
+  br.z r5, bad
+  vextmul.hi.u32.v128 vr3, vr1, vr2
+  vload.const.v128 vr4, v128_u32_hi
+  vcmp.eq.i64.v128 vr14, vr3, vr4
+  vmask.all.i64.v128 r5
+  br.z r5, bad
+  vextract.i64 r5, vr3[2]
+  br.nz r5, bad
+  vextract.i64 r5, vr3[3]
+  br.nz r5, bad
 
   addi r0, r0, 1
   ret

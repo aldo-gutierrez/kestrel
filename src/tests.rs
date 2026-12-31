@@ -3636,7 +3636,7 @@ fn executes_new_bit_operations_and_generates_avx2_lowerings() {
         .sum::<u64>();
     assert_eq!(module.run().unwrap().r0, 237 + 480 + crc_sum);
 
-    let generated = aot::generate_c(&module).unwrap();
+    let generated = aot::generate_c_for(&module, aot::AotCpu::Avx2).unwrap();
     assert!(generated.contains("kbc_pext_hw"));
     assert!(generated.contains("kbc_pdep_soft"));
     assert!(generated.contains("_mm_crc32_u64"));

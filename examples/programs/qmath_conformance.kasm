@@ -14,6 +14,15 @@ expected_q15:
 expected_dot:
   .i32 -2147483648, 2147352578, -9503, 43
   .i32 -2147483648, 2147352578, -9503, 43
+round_a:
+  .i16 -1, 1, -3, 3, -32768, 32767, 16384, -16384
+  .i16 -1, 1, -3, 3, -32768, 32767, 16384, -16384
+round_b:
+  .i16 16384, 16384, 16384, 16384, -32768, -32768, 16384, 16384
+  .i16 -16384, -16384, -16384, -16384, -1, -1, -16384, -16384
+round_expected:
+  .i16 0, 1, -1, 2, 32767, -32767, 8192, -8192
+  .i16 1, 0, 2, -1, 1, -1, -8192, 8192
 .end
 .func main main_sig
   vload.const vr1, input_a
@@ -27,6 +36,26 @@ expected_dot:
   vload.const vr4, expected_dot
   vcmp.eq.i32 vr14, vr3, vr4
   vmask.all.i32 r5
+  br.z r5, bad
+
+  vload.const vr1, input_a
+  vq15mulr.sat.i16 vr1, vr1, vr2
+  vload.const vr4, expected_q15
+  vcmp.eq.i16 vr14, vr1, vr4
+  vmask.all.i16 r5
+  br.z r5, bad
+  vload.const vr1, input_a
+  vdot2.i16.s vr2, vr1, vr2
+  vload.const vr4, expected_dot
+  vcmp.eq.i32 vr14, vr2, vr4
+  vmask.all.i32 r5
+  br.z r5, bad
+  vload.const vr1, round_a
+  vload.const vr2, round_b
+  vq15mulr.sat.i16 vr2, vr1, vr2
+  vload.const vr4, round_expected
+  vcmp.eq.i16 vr14, vr2, vr4
+  vmask.all.i16 r5
   br.z r5, bad
   addi r0, r0, 1
   ret

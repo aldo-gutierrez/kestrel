@@ -45,6 +45,141 @@ static inline __m128i kbc_arm_mul_epu32(__m128i a, __m128i b) {
                                           vget_low_u32(vuzp1q_u32(y, y))));
 }
 
+static inline uint8x16_t kbc_arm_dot4(
+        uint8x16_t a, uint8x16_t b, uint8x16_t accumulator, unsigned flags) {
+    const unsigned mode = flags & 3u;
+    if (mode == 1u) {
+        const uint16x8_t lo = vmull_u8(vget_low_u8(a), vget_low_u8(b));
+        const uint16x8_t hi = vmull_high_u8(a, b);
+        const uint32x4_t sum = vpaddq_u32(vpaddlq_u16(lo), vpaddlq_u16(hi));
+        const uint32x4_t acc = vreinterpretq_u32_u8(accumulator);
+        return vreinterpretq_u8_u32(flags & 4u ? vqaddq_u32(acc, sum) : vaddq_u32(acc, sum));
+    }
+    const int8x16_t signed_b = vreinterpretq_s8_u8(b);
+    int16x8_t lo, hi;
+    if (mode == 0u) {
+        const int8x16_t signed_a = vreinterpretq_s8_u8(a);
+        lo = vmull_s8(vget_low_s8(signed_a), vget_low_s8(signed_b));
+        hi = vmull_high_s8(signed_a, signed_b);
+    } else {
+        lo = vmulq_s16(vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(a))), vmovl_s8(vget_low_s8(signed_b)));
+        hi = vmulq_s16(vreinterpretq_s16_u16(vmovl_high_u8(a)), vmovl_high_s8(signed_b));
+    }
+    const int32x4_t sum = vpaddq_s32(vpaddlq_s16(lo), vpaddlq_s16(hi));
+    const int32x4_t acc = vreinterpretq_s32_u8(accumulator);
+    return vreinterpretq_u8_s32(flags & 4u ? vqaddq_s32(acc, sum) : vaddq_s32(acc, sum));
+}
+
+static inline float kbc_f16_to_f32(uint16_t bits);
+static inline uint16_t kbc_f32_to_f16(float value);
+
+static inline bool kbc_arm_f16_ieee_mode(void) {
+    uint64_t fpcr;
+    __asm__ volatile("mrs %0, fpcr" : "=r"(fpcr) : : "memory");
+    return (fpcr & ((UINT64_C(3) << 22) | (UINT64_C(7) << 24)
+                    | (UINT64_C(1) << 19) | (UINT64_C(0x1f) << 8)
+                    | (UINT64_C(1) << 15) | UINT64_C(3))) == 0;
+}
+
+static inline uint16x4_t kbc_arm_f16_narrow(uint32x4_t bits) {
+    const uint32x4_t exponent = vandq_u32(bits, vdupq_n_u32(0x7f800000u));
+    const uint32x4_t fraction = vandq_u32(bits, vdupq_n_u32(0x007fffffu));
+    const uint32x4_t is_nan = vandq_u32(
+        vceqq_u32(exponent, vdupq_n_u32(0x7f800000u)),
+        vcgtq_u32(fraction, vdupq_n_u32(0)));
+    const float32x4_t safe = vreinterpretq_f32_u32(vbicq_u32(bits, is_nan));
+    const uint16x4_t converted = vreinterpret_u16_f16(vcvt_f16_f32(safe));
+    const uint32x4_t payload = vorrq_u32(
+        vandq_u32(vshrq_n_u32(bits, 16), vdupq_n_u32(0x8000u)),
+        vorrq_u32(vdupq_n_u32(0x7e00u), vshrq_n_u32(fraction, 13)));
+    return vbsl_u16(vmovn_u32(is_nan), vmovn_u32(payload), converted);
+}
+
+static inline uint32x4_t kbc_arm_f16_widen(uint16x4_t values) {
+    const uint32x4_t bits = vmovl_u16(values);
+    const uint32x4_t exponent = vandq_u32(bits, vdupq_n_u32(0x7c00u));
+    const uint32x4_t fraction = vandq_u32(bits, vdupq_n_u32(0x03ffu));
+    const uint32x4_t is_nan = vandq_u32(
+        vceqq_u32(exponent, vdupq_n_u32(0x7c00u)),
+        vcgtq_u32(fraction, vdupq_n_u32(0)));
+    const uint16x4_t safe = vbic_u16(values, vmovn_u32(is_nan));
+    const uint32x4_t converted = vreinterpretq_u32_f32(vcvt_f32_f16(vreinterpret_f16_u16(safe)));
+    const uint32x4_t payload = vorrq_u32(
+        vshlq_n_u32(vandq_u32(bits, vdupq_n_u32(0x8000u)), 16),
+        vorrq_u32(vdupq_n_u32(0x7fc00000u), vshlq_n_u32(fraction, 13)));
+    return vbslq_u32(is_nan, payload, converted);
+}
+
+static inline void kbc_arm_f16_narrow_vector(
+        uint8_t *dst, const uint8_t *a, const uint8_t *b, unsigned vector_bytes) {
+    uint8_t result[32] = {0};
+    if (kbc_arm_f16_ieee_mode()) {
+        const uint32x4_t a0 = vreinterpretq_u32_u8(vld1q_u8(a));
+        const uint32x4_t b0 = vreinterpretq_u32_u8(vld1q_u8(b));
+        if (vector_bytes == 16) {
+            vst1q_u8(result, vreinterpretq_u8_u16(vcombine_u16(kbc_arm_f16_narrow(a0), kbc_arm_f16_narrow(b0))));
+        } else {
+            const uint32x4_t a1 = vreinterpretq_u32_u8(vld1q_u8(a + 16));
+            const uint32x4_t b1 = vreinterpretq_u32_u8(vld1q_u8(b + 16));
+            vst1q_u8(result, vreinterpretq_u8_u16(vcombine_u16(kbc_arm_f16_narrow(a0), kbc_arm_f16_narrow(a1))));
+            vst1q_u8(result + 16, vreinterpretq_u8_u16(vcombine_u16(kbc_arm_f16_narrow(b0), kbc_arm_f16_narrow(b1))));
+        }
+    } else {
+        for (unsigned lane = 0; lane < vector_bytes / 4; ++lane) {
+            float av, bv;
+            memcpy(&av, a + lane * 4, sizeof(av));
+            memcpy(&bv, b + lane * 4, sizeof(bv));
+            const uint16_t ah = kbc_f32_to_f16(av), bh = kbc_f32_to_f16(bv);
+            memcpy(result + lane * 2, &ah, sizeof(ah));
+            memcpy(result + vector_bytes / 2 + lane * 2, &bh, sizeof(bh));
+        }
+    }
+    memcpy(dst, result, sizeof(result));
+}
+
+static inline void kbc_arm_f16_widen_vector(
+        uint8_t *dst, const uint8_t *src, unsigned vector_bytes) {
+    uint8_t result[32] = {0};
+    if (kbc_arm_f16_ieee_mode()) {
+        const uint16x4_t lo = vreinterpret_u16_u8(vld1_u8(src));
+        vst1q_u8(result, vreinterpretq_u8_u32(kbc_arm_f16_widen(lo)));
+        if (vector_bytes == 32) {
+            const uint16x4_t hi = vreinterpret_u16_u8(vld1_u8(src + 8));
+            vst1q_u8(result + 16, vreinterpretq_u8_u32(kbc_arm_f16_widen(hi)));
+        }
+    } else {
+        for (unsigned lane = 0; lane < vector_bytes / 4; ++lane) {
+            uint16_t bits;
+            memcpy(&bits, src + lane * 2, sizeof(bits));
+            const float value = kbc_f16_to_f32(bits);
+            memcpy(result + lane * 4, &value, sizeof(value));
+        }
+    }
+    memcpy(dst, result, sizeof(result));
+}
+
+static inline uint16x4_t kbc_arm_bf16_narrow(uint32x4_t bits) {
+    const uint32x4_t upper = vshrq_n_u32(bits, 16);
+    const uint32x4_t exponent = vandq_u32(bits, vdupq_n_u32(0x7f800000u));
+    const uint32x4_t fraction = vandq_u32(bits, vdupq_n_u32(0x007fffffu));
+    const uint32x4_t is_nan = vandq_u32(
+        vceqq_u32(exponent, vdupq_n_u32(0x7f800000u)),
+        vcgtq_u32(fraction, vdupq_n_u32(0)));
+    const uint32x4_t bias = vaddq_u32(vdupq_n_u32(0x7fffu), vandq_u32(upper, vdupq_n_u32(1)));
+    const uint32x4_t rounded = vshrq_n_u32(vaddq_u32(bits, bias), 16);
+    return vmovn_u32(vbslq_u32(is_nan, vorrq_u32(upper, vdupq_n_u32(0x40u)), rounded));
+}
+
+static inline uint32x4_t kbc_arm_bf16_widen(uint16x4_t values) {
+    const uint32x4_t bits = vshlq_n_u32(vmovl_u16(values), 16);
+    const uint32x4_t exponent = vandq_u32(bits, vdupq_n_u32(0x7f800000u));
+    const uint32x4_t fraction = vandq_u32(bits, vdupq_n_u32(0x007fffffu));
+    const uint32x4_t is_nan = vandq_u32(
+        vceqq_u32(exponent, vdupq_n_u32(0x7f800000u)),
+        vcgtq_u32(fraction, vdupq_n_u32(0)));
+    return vorrq_u32(bits, vandq_u32(is_nan, vdupq_n_u32(0x00400000u)));
+}
+
 #define _mm_loadu_si128(p) kbc_arm_load128(p)
 #define _mm_storeu_si128(p, v) kbc_arm_store128((p), (v))
 #define _mm_loadl_epi64(p) kbc_arm_load64(p)

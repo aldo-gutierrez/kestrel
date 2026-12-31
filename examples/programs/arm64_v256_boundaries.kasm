@@ -1,0 +1,216 @@
+.sig main_sig () -> (u64)
+.entry main
+
+.rodata
+.align 32
+source_a:
+  .u64 0x1111111111111111, 0x1111111111111111, 0x1111111111111111, 0x1111111111111111
+source_b:
+  .u64 0x2222222222222222, 0x2222222222222222, 0x2222222222222222, 0x2222222222222222
+expected8:
+  .u64 0x2222222222222211, 0x2222222222222222, 0x2222222222222211, 0x2222222222222222
+expected16:
+  .u64 0x2222222222221111, 0x2222222222222222, 0x2222222222221111, 0x2222222222222222
+expected32:
+  .u64 0x2222222211111111, 0x2222222222222222, 0x2222222211111111, 0x2222222222222222
+expected64:
+  .u64 0x1111111111111111, 0x2222222222222222, 0x1111111111111111, 0x2222222222222222
+mask_bits:
+  .u64 0x10001
+.align 32
+ext_a:
+  .i8 -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128
+  .i8 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127
+ext_b:
+  .i8 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2
+  .i8 -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2
+ext_low:
+  .i16 -256, -256, -256, -256, -256, -256, -256, -256
+  .i16 -256, -256, -256, -256, -256, -256, -256, -256
+ext_high:
+  .i16 -254, -254, -254, -254, -254, -254, -254, -254
+  .i16 -254, -254, -254, -254, -254, -254, -254, -254
+pair_signed:
+  .i16 -256, -256, -256, -256, -256, -256, -256, -256
+  .i16 254, 254, 254, 254, 254, 254, 254, 254
+pair_unsigned:
+  .u16 256, 256, 256, 256, 256, 256, 256, 256
+  .u16 254, 254, 254, 254, 254, 254, 254, 254
+all_ff:
+  .u64 0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff
+all_01:
+  .u64 0x0101010101010101, 0x0101010101010101, 0x0101010101010101, 0x0101010101010101
+zeros:
+  .u64 0, 0, 0, 0
+sum16:
+  .u64 0x0100010001000100, 0x0100010001000100, 0x0100010001000100, 0x0100010001000100
+sum32:
+  .u64 0x0101010001010100, 0x0101010001010100, 0x0101010001010100, 0x0101010001010100
+sum64:
+  .u64 0x0101010101010100, 0x0101010101010100, 0x0101010101010100, 0x0101010101010100
+incremented:
+  .u32 11, 21, 31, 41, 51, 61, 71, 81
+partially_overwritten:
+  .u32 0xffffffff, 21, 0xffffffff, 41, 0xffffffff, 61, 0xffffffff, 81
+one_per_lane:
+  .u32 1, 1, 1, 1, 1, 1, 1, 1
+partial:
+  .u32 123, 0, 0, 0, 0, 0, 0, 0
+first_byte_mask:
+  .u64 0x11111111
+.end
+
+.data
+.align 32
+buffer:
+  .u32 10, 20, 30, 40, 50, 60, 70, 80
+tail:
+  .u32 123
+.end
+
+.func main main_sig
+  ld.const r1, mask_bits
+  vload.const vr0, source_a
+  vload.const vr1, source_b
+  vmask.from_gpr.i8 vr14, r1
+  vselect.i8 vr0, vr0, vr1
+  vload.const vr2, expected8
+  vcmp.eq.i8 vr14, vr0, vr2
+  vmask.all.i8 r2
+  br.z r2, failed
+  vload.const vr0, source_a
+  vload.const vr1, source_b
+  vmask.from_gpr.i8 vr14, r1
+  vselect.i16 vr1, vr0, vr1
+  vload.const vr2, expected16
+  vcmp.eq.i16 vr14, vr1, vr2
+  vmask.all.i16 r2
+  br.z r2, failed
+  vload.const vr0, source_a
+  vload.const vr1, source_b
+  vmask.from_gpr.i8 vr14, r1
+  vselect.f32 vr0, vr0, vr1
+  vload.const vr2, expected32
+  vcmp.eq.i32 vr14, vr0, vr2
+  vmask.all.i32 r2
+  br.z r2, failed
+  vload.const vr0, source_a
+  vload.const vr1, source_b
+  vmask.from_gpr.i8 vr14, r1
+  vselect.i64 vr1, vr0, vr1
+  vload.const vr2, expected64
+  vcmp.eq.i64 vr14, vr1, vr2
+  vmask.all.i64 r2
+  br.z r2, failed
+
+  vload.const vr1, ext_a
+  vload.const vr2, ext_b
+  vextmul.lo.i8 vr1, vr1, vr2
+  vload.const vr3, ext_low
+  vcmp.eq.i16 vr14, vr1, vr3
+  vmask.all.i16 r2
+  br.z r2, failed
+  vload.const vr1, ext_a
+  vload.const vr2, ext_b
+  vextmul.hi.i8 vr2, vr1, vr2
+  vload.const vr3, ext_high
+  vcmp.eq.i16 vr14, vr2, vr3
+  vmask.all.i16 r2
+  br.z r2, failed
+  vload.const vr1, ext_a
+  vextadd.pair.s.i8 vr1, vr1
+  vload.const vr3, pair_signed
+  vcmp.eq.i16 vr14, vr1, vr3
+  vmask.all.i16 r2
+  br.z r2, failed
+  vload.const vr1, ext_a
+  vextadd.pair.u.i8 vr1, vr1
+  vload.const vr3, pair_unsigned
+  vcmp.eq.i16 vr14, vr1, vr3
+  vmask.all.i16 r2
+  br.z r2, failed
+
+  vload.const vr0, all_ff
+  vload.const vr1, all_01
+  vadd.i8 vr0, vr0, vr1
+  vload.const vr2, zeros
+  vcmp.eq.i8 vr14, vr0, vr2
+  vmask.all.i8 r2
+  br.z r2, failed
+  vload.const vr0, all_ff
+  vload.const vr1, all_01
+  vadd.u16 vr1, vr0, vr1
+  vload.const vr2, sum16
+  vcmp.eq.i16 vr14, vr1, vr2
+  vmask.all.i16 r2
+  br.z r2, failed
+  vload.const vr0, all_ff
+  vload.const vr1, all_01
+  vadd.i32 vr0, vr0, vr1
+  vload.const vr2, sum32
+  vcmp.eq.i32 vr14, vr0, vr2
+  vmask.all.i32 r2
+  br.z r2, failed
+  vload.const vr0, all_ff
+  vload.const vr1, all_01
+  vadd.u64 vr1, vr0, vr1
+  vload.const vr2, sum64
+  vcmp.eq.i64 vr14, vr1, vr2
+  vmask.all.i64 r2
+  br.z r2, failed
+
+  lea.global r1, buffer
+  xor r0, r0, r0
+  addi r0, r0, 255
+  vmask.from_gpr.i32 vr14, r0
+  vload.masked.i32 vr0, [r1]
+  vload.const vr1, one_per_lane
+  vadd.i32 vr0, vr0, vr1
+  vstore.masked.i32 vr0, [r1]
+  vload.masked.i32 vr2, [r1]
+  vload.const vr3, incremented
+  vcmp.eq.i32 vr14, vr2, vr3
+  vmask.all.i32 r2
+  br.z r2, failed
+  xor r0, r0, r0
+  addi r0, r0, 85
+  vmask.from_gpr.i32 vr14, r0
+  vload.const vr0, all_ff
+  vstore.masked.i32 vr0, [r1]
+  vload vr2, [r1]
+  vload.const vr3, partially_overwritten
+  vcmp.eq.i32 vr14, vr2, vr3
+  vmask.all.i32 r2
+  br.z r2, failed
+  ld.const r0, first_byte_mask
+  vmask.from_gpr.i8 vr14, r0
+  vload.masked.i32 vr2, [r1]
+  vcmp.eq.i32 vr14, vr2, vr3
+  vmask.all.i32 r2
+  br.z r2, failed
+  lea.global r1, tail
+  xor r0, r0, r0
+  addi r0, r0, 1
+  vmask.from_gpr.i32 vr14, r0
+  vload.masked.i32 vr0, [r1]
+  vload.const vr1, partial
+  vcmp.eq.i32 vr14, vr0, vr1
+  vmask.all.i32 r2
+  br.z r2, failed
+  vmask.from_gpr.i32 vr14, r0
+  vstore.masked.i32 vr0, [r1]
+  xor r0, r0, r0
+  xor r1, r1, r1
+  vmask.from_gpr.i32 vr14, r0
+  vload.masked.i32 vr0, [r1]
+  vstore.masked.i32 vr0, [r1]
+  vload.const vr1, zeros
+  vcmp.eq.i32 vr14, vr0, vr1
+  vmask.all.i32 r2
+  br.z r2, failed
+  xor r0, r0, r0
+  addi r0, r0, 1
+  ret
+failed:
+  trap 1
+.end

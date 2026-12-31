@@ -9,6 +9,10 @@ input_b:
   .i16 -32768, -32768, 32767, 32767, -2, 3, -8, 11
 expected:
   .i32 -2147483648, 2147352578, -9503, 43
+.align 32
+input_b_full:
+  .i16 -32768, -32768, 32767, 32767, -2, 3, -8, 11
+  .u64 0xffffffffffffffff, 0xffffffffffffffff
 .end
 
 .func main main_sig
@@ -21,5 +25,18 @@ expected:
   vload.const.v128 vr3, expected
   vcmp.eq.i32.v128 vr14, vr0, vr3
   vmask.all.i32.v128 r0
+  br.z r0, bad
+
+  vload.const vr2, input_b_full
+  vdot2.i16.s.v128 vr2, vr1, vr2
+  vcmp.eq.i32.v128 vr14, vr2, vr3
+  vmask.all.i32.v128 r0
+  br.z r0, bad
+  vextract.i64 r1, vr2[2]
+  br.nz r1, bad
+  vextract.i64 r1, vr2[3]
+  br.nz r1, bad
   ret
+bad:
+  trap 1
 .end

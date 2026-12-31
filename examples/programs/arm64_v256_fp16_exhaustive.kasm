@@ -1,0 +1,85 @@
+.sig main_sig () -> (u64)
+.sig hash_sig (u64, ptr, u64) -> (u64)
+.entry main
+
+.rodata
+.align 32
+indices:
+  .u16 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+special_a:
+  .u32 0, 0x80000000, 0x7f800000, 0xff800000
+  .u32 0x7f800001, 0x7fc12345, 0xff812345, 0x33800000
+special_b:
+  .u32 0x33000000, 0x33000001, 0x477fefff, 0x477ff000
+  .u32 0x3f801000, 0x3f803000, 0x3f808000, 0x3f818000
+fnv_offset:
+  .u64 14695981039346656037
+fnv_prime:
+  .u64 1099511628211
+limit:
+  .u64 65536
+.end
+
+.data
+.align 32
+scratch:
+  .zero 192
+.end
+
+.func hash hash_sig
+  xor r3, r3, r3
+  ld.const r4, fnv_prime
+hash_loop:
+  br.ge.u r3, r2, hash_done
+  ld.idx.u8 r5, [r1 + r3]
+  xor r0, r0, r5
+  mul r0, r0, r4
+  addi r3, r3, 1
+  jmp hash_loop
+hash_done:
+  ret
+.end
+
+.func main main_sig saved=r10,r11,r12,r13
+  xor r10, r10, r10
+  ld.const r11, fnv_offset
+  lea.global r12, scratch
+  ld.const r13, limit
+  vload.const vr1, indices
+loop:
+  vbroadcast.i16 vr0, r10
+  vadd.i16 vr0, vr0, vr1
+  vcvt.widen.lo.f16 vr2, vr0
+  vcvt.widen.hi.f16 vr3, vr0
+  vcvt.widen.lo.bf16 vr4, vr0
+  vcvt.widen.hi.bf16 vr5, vr0
+  vstore vr2, [r12]
+  vstore vr3, [r12 + 32]
+  vstore vr4, [r12 + 64]
+  vstore vr5, [r12 + 96]
+  vcvt.narrow.f16 vr2, vr2, vr3
+  vcvt.narrow.bf16 vr5, vr4, vr5
+  vstore vr2, [r12 + 128]
+  vstore vr5, [r12 + 160]
+  mov r0, r11
+  mov r1, r12
+  xor r2, r2, r2
+  addi r2, r2, 192
+  call hash
+  mov r11, r0
+  addi r10, r10, 16
+  br.lt.u r10, r13, loop
+  vload.const vr2, special_a
+  vload.const vr3, special_b
+  vcvt.narrow.f16 vr2, vr2, vr3
+  vload.const vr4, special_a
+  vcvt.narrow.bf16 vr3, vr4, vr3
+  vstore vr2, [r12]
+  vstore vr3, [r12 + 32]
+  mov r0, r11
+  mov r1, r12
+  xor r2, r2, r2
+  addi r2, r2, 64
+  call hash
+  ret
+.end

@@ -21,5 +21,18 @@ expected:
   vload.const.v128 vr3, expected
   vcmp.eq.i16.v128 vr14, vr0, vr3
   vmask.all.i16.v128 r0
+  br.z r0, bad
+
+  vload.const vr1, input_a
+  vq15mulr.sat.i16.v128 vr1, vr1, vr2
+  vcmp.eq.i16.v128 vr14, vr1, vr3
+  vmask.all.i16.v128 r0
+  br.z r0, bad
+  vextract.i64 r1, vr1[2]
+  br.nz r1, bad
+  vextract.i64 r1, vr1[3]
+  br.nz r1, bad
   ret
+bad:
+  trap 1
 .end

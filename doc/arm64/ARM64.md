@@ -11,14 +11,21 @@ cc -std=c11 -O2 -ffp-contract=off generated.c -lm -o generated
 The generated C requires AArch64 and macOS. It uses baseline NEON for selected
 128-bit primitives and shared software lane helpers for other operations;
 V256 values retain their 32-byte representation and V128 results clear the
-upper half. Masked memory operations and gathers use checked scalar accesses.
-Strict FMA uses `fma`/`fmaf`, and implicit floating-point contraction must be
-disabled. No SVE, optional CPU extensions, or x86 runtime dispatch are required.
+upper half. V128 and V256 masked 32-bit loads and stores use a checked
+contiguous NEON fast path when every lane is active; other masks and
+non-contiguous ranges use checked lane-wise accesses. Gathers use checked scalar
+accesses. Strict FMA uses `fma`/`fmaf`, and implicit floating-point contraction
+must be disabled. No SVE, optional CPU extensions, or x86 runtime dispatch are
+required.
 
-V128 selects use NEON with the first mask byte of each selected lane, including
-when the mask was produced at a different width. V128 signed and unsigned
-`i32`/`f32` conversions use NEON, preserving saturating float-to-integer
-behavior and zeroing the upper vector half. V256 retains the shared lowerings.
+V128 and V256 selects use NEON with the first mask byte of each selected lane,
+including when the mask was produced at a different width. V128 signed and
+unsigned `i32`/`f32` conversions use NEON, preserving saturating
+float-to-integer behavior and zeroing the upper vector half. V128 and V256
+8- and 16-bit integer adds, widening multiplies, Q15 multiplies, i16 dot
+products, and pairwise extended adds use one or two NEON halves. F16/BF16
+widening and narrowing use NEON with explicit NaN handling; F16 falls back to
+exact software conversion when FPCR is not in the required IEEE mode.
 
 An entry function with no arguments and one GPR-class return value is required.
 Native imports and exports are limited to the integer-only boundary documented

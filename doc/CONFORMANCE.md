@@ -33,6 +33,10 @@ The suite currently checks:
   widths and signed/unsigned conversion boundaries against the interpreter.
   `aot_call_state.kasm` checks direct-call register restoration and exception
   unwinding across AOT targets.
+- ARM64 V128 and V256 checks cover mixed-width masks, aliasing, arithmetic
+  boundaries, active and inactive masked-memory lanes, and F16/BF16
+  conversion of every 16-bit input pattern. The parity runner also checks
+  masked-memory traps and F16 fallback under non-default FPCR modes.
 
 For compiler-backed cross-language checks, run `cargo run -p xtask -- parity`
 from the repository root. It requires a C11 compiler and builds the C/Rust

@@ -137,10 +137,14 @@ fn check_arm64_targets(
     kbc: &Path,
 ) -> Result<(), String> {
     let can_run = cfg!(all(target_arch = "aarch64", target_os = "macos"));
-    for name in AOT_TARGET_PROGRAMS
-        .into_iter()
-        .chain(["arm64_v128_boundaries"])
-    {
+    let mut f16_v128_reference = None;
+    let mut f16_v256_reference = None;
+    for name in AOT_TARGET_PROGRAMS.into_iter().chain([
+        "arm64_v128_boundaries",
+        "arm64_v128_fp16_exhaustive",
+        "arm64_v256_boundaries",
+        "arm64_v256_fp16_exhaustive",
+    ]) {
         let source = root
             .join("examples")
             .join("programs")
@@ -181,7 +185,170 @@ fn check_arm64_targets(
                 "{name} ARM64 result mismatch: KBC={expected} ARM64={actual}"
             ));
         }
-        println!("  matched ARM64 result={expected} (KBC, ARM64 AOT)");
+        match name {
+            "arm64_v128_fp16_exhaustive" => f16_v128_reference = Some(expected),
+            "arm64_v256_fp16_exhaustive" => f16_v256_reference = Some(expected),
+            _ => {}
+        }
+        println!("  matched ARM64 result={actual} (KBC, ARM64 AOT)");
+    }
+    if can_run {
+        check_arm64_masked_traps(root, build_dir, compiler, kbc)?;
+        check_arm64_f16_fpcr(
+            build_dir,
+            compiler,
+            128,
+            f16_v128_reference
+                .as_deref()
+                .ok_or("missing V128 F16 reference")?,
+        )?;
+        check_arm64_f16_fpcr(
+            build_dir,
+            compiler,
+            256,
+            f16_v256_reference
+                .as_deref()
+                .ok_or("missing V256 F16 reference")?,
+        )?;
+    }
+    Ok(())
+}
+
+fn check_arm64_masked_traps(
+    root: &Path,
+    build_dir: &Path,
+    compiler: &Path,
+    kbc: &Path,
+) -> Result<(), String> {
+    for (name, interpreter_error, aot_error) in [
+        (
+            "arm64_v128_masked_load_trap",
+            "memory load is outside module memory",
+            "memory read is outside module memory",
+        ),
+        (
+            "arm64_v128_masked_store_trap",
+            "memory store is outside writable module memory",
+            "memory write is outside writable module memory",
+        ),
+        (
+            "arm64_v256_masked_load_trap",
+            "memory load is outside module memory",
+            "memory read is outside module memory",
+        ),
+        (
+            "arm64_v256_masked_store_trap",
+            "memory store is outside writable module memory",
+            "memory write is outside writable module memory",
+        ),
+    ] {
+        let source = root.join("examples/programs").join(format!("{name}.kasm"));
+        let binary = build_dir.join(format!("{name}.kbc"));
+        let generated = build_dir.join(format!("{name}.c"));
+        let executable = executable_path(build_dir, name);
+        assemble(kbc, &source, &binary, name)?;
+        generate_aot(kbc, &source, &generated, name, "arm64")?;
+        checked_output(
+            Command::new(compiler)
+                .args(["-std=c11", "-O2", "-ffp-contract=off"])
+                .arg(&generated)
+                .arg("-lm")
+                .arg("-o")
+                .arg(&executable),
+            &format!("Compiling {name}"),
+        )?;
+        for (program, args, expected) in [
+            (
+                kbc,
+                vec![OsString::from("run"), binary.clone().into_os_string()],
+                interpreter_error,
+            ),
+            (executable.as_path(), Vec::new(), aot_error),
+        ] {
+            let output = Command::new(program)
+                .args(args)
+                .output()
+                .map_err(|error| format!("running {name}: {error}"))?;
+            if output.status.success()
+                || !String::from_utf8_lossy(&output.stderr).contains(expected)
+            {
+                return Err(format!(
+                    "{name} did not trap as expected: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                ));
+            }
+        }
+    }
+    println!("  ARM64 masked load/store bounds traps match the interpreter");
+    Ok(())
+}
+
+fn check_arm64_f16_fpcr(
+    build_dir: &Path,
+    compiler: &Path,
+    width: usize,
+    expected: &str,
+) -> Result<(), String> {
+    let name = format!("arm64_f16_fpcr_v{width}_driver");
+    let driver = build_dir.join(format!("{name}.c"));
+    let executable = executable_path(build_dir, &name);
+    let mut source = format!(
+        "#define main kbc_generated_main\n#include \"arm64_v{width}_fp16_exhaustive_arm64.c\"\n#undef main\n"
+    );
+    source.push_str(
+        r#"int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    const uint64_t requested = strtoull(argv[1], NULL, 0);
+    uint64_t original, actual;
+    __asm__ volatile("mrs %0, fpcr" : "=r"(original));
+    const uint64_t changed = original | requested;
+    __asm__ volatile("msr fpcr, %0; isb" :: "r"(changed) : "memory");
+    __asm__ volatile("mrs %0, fpcr" : "=r"(actual));
+    if ((actual & requested) != requested) {
+        __asm__ volatile("msr fpcr, %0; isb" :: "r"(original) : "memory");
+        return 77;
+    }
+    const int result = kbc_generated_main();
+    __asm__ volatile("msr fpcr, %0; isb" :: "r"(original) : "memory");
+    return result;
+}
+"#,
+    );
+    fs::write(&driver, source).map_err(|error| format!("writing FPCR test driver: {error}"))?;
+    checked_output(
+        Command::new(compiler)
+            .args(["-std=c11", "-O2", "-ffp-contract=off"])
+            .arg(&driver)
+            .arg("-lm")
+            .arg("-o")
+            .arg(&executable),
+        "Compiling F16 FPCR test",
+    )?;
+    let mut tested = 0;
+    for mode in ["0x80000", "0x400000", "0x100", "0x400", "0x1000"] {
+        let output = Command::new(&executable)
+            .arg(mode)
+            .output()
+            .map_err(|error| format!("running F16 FPCR test: {error}"))?;
+        if output.status.code() == Some(77) {
+            println!("  FPCR mode {mode} unavailable on this host; skipped");
+            continue;
+        }
+        let output = check_output(output, "F16 FPCR test")?;
+        let actual = result_fingerprint(&String::from_utf8_lossy(&output), "F16 FPCR test")?;
+        if actual != expected {
+            return Err(format!(
+                "F16 FPCR mode {mode} mismatch: expected {expected}, got {actual}"
+            ));
+        }
+        tested += 1;
+    }
+    if tested == 0 {
+        println!("  No non-default FPCR modes were available for the V{width} F16 fallback test");
+    } else {
+        println!(
+            "  V{width} F16 fallback matches the interpreter in {tested} non-default FPCR modes"
+        );
     }
     Ok(())
 }
