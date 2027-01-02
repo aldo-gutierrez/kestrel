@@ -79,10 +79,26 @@ def write_module(cases, width, seed):
     data = bench.build_data().replace(
         ".end\n.data\n", f"bench_seed:\n  .u64 {seed}\n.end\n.data\n", 1
     )
+    functions = [write_function(case, index, width) for index, case in enumerate(cases)]
+    if len(cases) > 1:
+        retention_calls = "".join(
+            f"  call bench{index}\n" for index in range(1, len(cases))
+        )
+        # Keep every kernel reachable for AOT's unused-helper pruning.
+        functions[0] = functions[0].replace(
+            "  ret\n.end\n",
+            "  addi r14, r0, 1\n"
+            "  br.eq r14, r0, retain_benchmark_kernels\n"
+            "  ret\n"
+            "retain_benchmark_kernels:\n"
+            + retention_calls
+            + "  ret\n.end\n",
+            1,
+        )
     return (
         ".sig bench_sig () -> (u64)\n.entry bench0\n"
         + data
-        + "".join(write_function(case, index, width) for index, case in enumerate(cases))
+        + "".join(functions)
     )
 
 
@@ -102,7 +118,7 @@ def instrument_aot(source, width, seed):
             bool(line.strip()) and not line.strip().startswith(".")
             for line in setup.splitlines()
         )
-        signature = f"static inline bool kbc_fn{index}("
+        signature = f"static inline void kbc_fn{index}("
         start = source.find(signature)
         start = source.find(signature, start + len(signature))
         end = source.find("\n}\n", start)
@@ -122,6 +138,24 @@ def instrument_aot(source, width, seed):
 
 def runtime_wrapper(c_source):
     wrapper = bench.wrapper_source(c_source)
+    if "static inline void kbc_runtime_init" not in c_source.read_text(encoding="utf-8"):
+        wrapper = wrapper.replace("    kbc_runtime_init();\n", "")
+    wrapper = wrapper.replace(
+        "typedef bool (*bench_fn)(uint64_t [16], uint8_t [16][32], kbc_exception **);",
+        "typedef void (*bench_fn)(uint64_t [16], uint8_t [16][32]);",
+    )
+    wrapper = wrapper.replace("            kbc_exception *pending = NULL;\n", "")
+    wrapper = wrapper.replace(
+        "            const bool completed = bench_functions[case_index](r, vr, &pending);",
+        "            bench_functions[case_index](r, vr);",
+    )
+    wrapper = wrapper.replace(
+        "            if (!completed) {\n"
+        "                fprintf(stderr, \"benchmark function %s failed\\n\", bench_names[case_index]);\n"
+        "                return 3;\n"
+        "            }\n",
+        "",
+    )
     marker = "#define main kbc_generated_main\n"
     entry = "int main(void) {\n"
     if wrapper.count(marker) != 1 or wrapper.count(entry) != 1:

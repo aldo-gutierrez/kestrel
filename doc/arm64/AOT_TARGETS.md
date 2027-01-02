@@ -51,6 +51,10 @@ not isolated hardware instruction latencies or
 guarantees for other CPUs, compilers, or workloads;
 they are not directly comparable to the x86 scalar-C speedup ratios.
 
+The combined KBC input includes a non-taken path from its entry function to
+every kernel so AOT reachability pruning keeps them in the generated C; the
+native wrapper invokes each kernel directly.
+
 The compiler simplifies the original zip/unzip loop to lane moves, so its
 timing does not measure those instructions. The separate feedback case
 retains zip and unzip operations but also includes an add.
