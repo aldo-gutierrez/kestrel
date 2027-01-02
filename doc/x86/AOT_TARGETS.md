@@ -10,6 +10,13 @@ for the 256-bit vector representation. SSE2 also uses the shared software
 vector layer, with SSE2-only fallbacks for operations that SSE4.1 and SSSE3
 provide directly.
 
+The [x86 target header emitter](../../src/aot_x86.rs) retains target feature
+checks. Vector compatibility lowering is organized by operation family in
+[aot_vector/compat](../../src/aot_vector/compat.rs); ARM64 also uses these
+lowerings through its compatibility headers when no ARM64 fast path applies.
+Common runtime, control-flow, scalar, vector, and memory emitters live under
+[src/aot](../../src/aot.rs).
+
 Select a target with `kbc aot <input.kasm> --cpu <auto|sse2-32|sse2|sse4.1|avx|avx2>`.
 The default is `auto`: on x86-64 it selects AVX2 when the generator CPU reports
 AVX2, FMA3, and F16C, otherwise AVX when available, then SSE4.1, then SSE2.

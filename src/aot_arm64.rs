@@ -4,7 +4,7 @@ mod operations;
 
 use std::fmt::Write as _;
 
-use crate::{Function, Instruction, KbcError, Module};
+use crate::{Function, Instruction, KbcError, Module, aot_vector::emit_clear_upper};
 
 pub(crate) use memory::emit_masked_i32;
 
@@ -163,10 +163,4 @@ fn emit_result_halves(
         .unwrap();
     }
     emit_clear_upper(output, rd, vector_bytes);
-}
-
-fn emit_clear_upper(output: &mut String, rd: usize, vector_bytes: usize) {
-    if vector_bytes == 16 {
-        writeln!(output, "    memset(vr[{rd}] + 16u, 0, 16u);").unwrap();
-    }
 }

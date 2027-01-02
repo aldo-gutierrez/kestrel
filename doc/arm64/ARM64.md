@@ -43,7 +43,8 @@ The ARM64 emitter is organized into a [dispatcher](../../src/aot_arm64.rs),
 [operations](../../src/aot_arm64/operations.rs),
 [conversions](../../src/aot_arm64/conversions.rs), and
 [memory](../../src/aot_arm64/memory.rs). Shared checked memory fallbacks are
-in [aot_vector.rs](../../src/aot_vector.rs).
+in [aot_vector.rs](../../src/aot_vector.rs); other compatibility lowerings are
+in [aot_vector/compat](../../src/aot_vector/compat.rs).
 
 An entry function with no arguments and one GPR-class return value is required.
 Native imports and exports are limited to the integer-only boundary documented

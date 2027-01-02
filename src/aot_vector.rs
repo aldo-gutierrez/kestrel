@@ -1,4 +1,14 @@
+mod compat;
+
 use std::fmt::Write as _;
+
+pub(crate) use compat::{emit_pause, emit_runtime_helpers, emit_vector_instruction};
+
+pub(crate) fn emit_clear_upper(output: &mut String, rd: usize, vector_bytes: usize) {
+    if vector_bytes == 16 {
+        writeln!(output, "    memset(vr[{rd}] + 16u, 0, 16u);").unwrap();
+    }
+}
 
 pub(crate) fn emit_masked_memory_fallback(
     output: &mut String,

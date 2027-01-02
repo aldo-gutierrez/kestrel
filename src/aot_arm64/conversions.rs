@@ -35,12 +35,8 @@ pub(super) fn emit_instruction(
                     "vreinterpretq_u8_u32(vcvtq_u32_f32(vreinterpretq_f32_u8(vld1q_u8(vr[{ra}]))))"
                 )
             };
-            writeln!(
-                output,
-                "    vst1q_u8(vr[{rd}], {expression});\n\
-                 \x20   memset(vr[{rd}] + 16u, 0, 16u);"
-            )
-            .unwrap();
+            writeln!(output, "    vst1q_u8(vr[{rd}], {expression});").unwrap();
+            emit_clear_upper(output, rd, vector_bytes);
         }
         0x69 if vector_bytes == 32 && instruction.type4() == 8 && instruction.flags() <= 1 => {
             writeln!(
@@ -98,10 +94,10 @@ pub(super) fn emit_instruction(
                 writeln!(
                     output,
                     "    const uint8x16_t kbc_narrow_out_{pc} = vcombine_u8(vmovn_u16(kbc_narrow_a_{pc}_0), vmovn_u16(kbc_narrow_b_{pc}_0));\n\
-                     \x20   vst1q_u8(vr[{rd}], kbc_narrow_out_{pc});\n\
-                     \x20   memset(vr[{rd}] + 16u, 0, 16u);"
+                     \x20   vst1q_u8(vr[{rd}], kbc_narrow_out_{pc});"
                 )
                 .unwrap();
+                emit_clear_upper(output, rd, vector_bytes);
             } else {
                 writeln!(
                     output,
@@ -134,10 +130,10 @@ pub(super) fn emit_instruction(
                     output,
                     "    const uint16x4_t kbc_bf16_src_{pc} = vreinterpret_u16_u8(vld1_u8(vr[{ra}] + {offset}u));\n\
                      \x20   const uint8x16_t kbc_bf16_lo_{pc} = vreinterpretq_u8_u32(kbc_arm_bf16_widen(kbc_bf16_src_{pc}));\n\
-                     \x20   vst1q_u8(vr[{rd}], kbc_bf16_lo_{pc});\n\
-                     \x20   memset(vr[{rd}] + 16u, 0, 16u);"
+                     \x20   vst1q_u8(vr[{rd}], kbc_bf16_lo_{pc});"
                 )
                 .unwrap();
+                emit_clear_upper(output, rd, vector_bytes);
             } else {
                 writeln!(
                     output,
@@ -164,10 +160,10 @@ pub(super) fn emit_instruction(
                     "    const uint32x4_t kbc_bf16_a_{pc} = vreinterpretq_u32_u8(vld1q_u8(vr[{ra}]));\n\
                      \x20   const uint32x4_t kbc_bf16_b_{pc} = vreinterpretq_u32_u8(vld1q_u8(vr[{rb}]));\n\
                      \x20   const uint8x16_t kbc_bf16_out_{pc} = vreinterpretq_u8_u16(vcombine_u16(kbc_arm_bf16_narrow(kbc_bf16_a_{pc}), kbc_arm_bf16_narrow(kbc_bf16_b_{pc})));\n\
-                     \x20   vst1q_u8(vr[{rd}], kbc_bf16_out_{pc});\n\
-                     \x20   memset(vr[{rd}] + 16u, 0, 16u);"
+                     \x20   vst1q_u8(vr[{rd}], kbc_bf16_out_{pc});"
                 )
                 .unwrap();
+                emit_clear_upper(output, rd, vector_bytes);
             } else {
                 for (name, register) in [("a", ra), ("b", rb)] {
                     writeln!(
