@@ -19,13 +19,15 @@ pub(super) fn emit(
     let next = pc + 1;
     let opcode = instruction.opcode;
     match opcode {
-        0x00 => writeln!(output, "    ;").unwrap(),
-        0x01 => writeln!(output, "    kbc_trap({}u);", word & 0x000F_FFFF).unwrap(),
-        0x02 => {
+        crate::instruction::opcode::NOP => writeln!(output, "    ;").unwrap(),
+        crate::instruction::opcode::TRAP => {
+            writeln!(output, "    kbc_trap({}u);", word & 0x000F_FFFF).unwrap()
+        }
+        crate::instruction::opcode::JMP => {
             let target = branch_target(pc, word & 0x00FF_FFFF, 24, function.instruction_count)?;
             writeln!(output, "    goto kbc_L{target};").unwrap();
         }
-        0x03 => {
+        crate::instruction::opcode::BRANCH => {
             let condition = word as u8 & 0xF;
             let target = branch_target(pc, (word >> 4) & 0xFFF, 12, function.instruction_count)?;
             let branch_ra = ((word >> 20) & 0xF) as usize;
@@ -40,7 +42,7 @@ pub(super) fn emit(
             )
             .unwrap();
         }
-        0x06 => {
+        crate::instruction::opcode::BRANCH_FLOAT => {
             let condition = word as u8 & 0x7;
             let type4 = if word & 0x8 == 0 { 8 } else { 9 };
             let target = branch_target(pc, (word >> 4) & 0xFFF, 12, function.instruction_count)?;
@@ -71,16 +73,20 @@ pub(super) fn emit(
             )
             .unwrap();
         }
-        0x04 | 0x05 => {
+        crate::instruction::opcode::BRANCH_ZERO | crate::instruction::opcode::BRANCH_NONZERO => {
             let target = branch_target(pc, word & 0x000F_FFFF, 20, function.instruction_count)?;
-            let comparison = if opcode == 0x04 { "==" } else { "!=" };
+            let comparison = if opcode == crate::instruction::opcode::BRANCH_ZERO {
+                "=="
+            } else {
+                "!="
+            };
             writeln!(
                 output,
                 "    if (r[{rd}] {comparison} 0) goto kbc_L{target}; else goto kbc_L{next};"
             )
             .unwrap();
         }
-        0x07 => {
+        crate::instruction::opcode::CALL => {
             let target = (word & 0x00FF_FFFF) as usize;
             if target >= module.program.functions.len() {
                 return Err(unsupported(
@@ -139,7 +145,7 @@ pub(super) fn emit(
             )
             .unwrap();
         }
-        0x09 => {
+        crate::instruction::opcode::CALL_FFI => {
             let import_index = (word & 0x00FF_FFFF) as usize;
             let import = &module.program.imports[import_index];
             let signature = &module.program.signatures[import.signature_index];
@@ -158,7 +164,7 @@ pub(super) fn emit(
             )
             .unwrap();
         }
-        0x0A => {
+        crate::instruction::opcode::RETURN => {
             let signature = &module.program.signatures[function.signature_index];
             for register in v128_vector_registers(&signature.return_types, 2) {
                 writeln!(output, "    memset(vr[{register}] + 16u, 0, 16u);").unwrap();
@@ -174,7 +180,7 @@ pub(super) fn emit(
                 "    return;\n"
             });
         }
-        0x0B => {
+        crate::instruction::opcode::SET_CONDITION => {
             let condition = word as u8 & 0xF;
             let expression = (if (word >> 8) & 0xF == 4 {
                 compare_expression_i32(condition, ra, rb)
@@ -184,11 +190,11 @@ pub(super) fn emit(
             .ok_or_else(|| unsupported(function_index, pc, opcode, "invalid integer comparison"))?;
             writeln!(output, "    r[{rd}] = (uint64_t)({expression});").unwrap();
         }
-        0x0C => {
+        crate::instruction::opcode::SELECT => {
             let rc = ((word >> 8) & 0xF) as usize;
             writeln!(output, "    r[{rd}] = r[{rc}] != 0 ? r[{ra}] : r[{rb}];").unwrap();
         }
-        0x0D => {
+        crate::instruction::opcode::BRANCH_TABLE => {
             let offset = (word & 0x000F_FFFF) as usize;
             let count = read_rodata_u32(&module.rodata, offset)?;
             let default = read_rodata_u32(&module.rodata, offset + 4)? as usize;
@@ -215,7 +221,7 @@ pub(super) fn emit(
             }
             writeln!(output, "    default: goto kbc_L{default};\n    }}").unwrap();
         }
-        0x0E => {
+        crate::instruction::opcode::CALL_TAIL => {
             return Err(unsupported(
                 function_index,
                 pc,
@@ -223,7 +229,7 @@ pub(super) fn emit(
                 "tail calls are not yet supported",
             ));
         }
-        0x76 => {
+        crate::instruction::opcode::TRAP_CONDITIONAL => {
             let condition = word as u8 & 0xF;
             let expression = compare_expression(condition, rd, ra).ok_or_else(|| {
                 unsupported(
@@ -236,7 +242,7 @@ pub(super) fn emit(
             let code = (word >> 4) & 0xFFF;
             writeln!(output, "    if ({expression}) kbc_trap({code}u);").unwrap();
         }
-        0x77 => {
+        crate::instruction::opcode::EXCEPTION_THROW => {
             let tag_index = word & 0x000F_FFFF;
             writeln!(
                 output,
@@ -255,7 +261,7 @@ pub(super) fn emit(
             }
             emit_exception_dispatch(output, module, function_index, pc, "    ")?;
         }
-        0x78 => {
+        crate::instruction::opcode::EXCEPTION_THROW_REFERENCE => {
             writeln!(
                 output,
                 "    if (*pending != NULL) kbc_fail(\"nested pending KBC exception\");\n\
@@ -264,7 +270,7 @@ pub(super) fn emit(
             .unwrap();
             emit_exception_dispatch(output, module, function_index, pc, "    ")?;
         }
-        0x79 => {
+        crate::instruction::opcode::EXCEPTION_DROP => {
             writeln!(
                 output,
                 "    if (r[{ra}] != 0) kbc_exception_release(kbc_exception_take(r[{ra}]));"

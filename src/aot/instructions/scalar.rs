@@ -17,8 +17,8 @@ pub(super) fn emit(
     let rb = instruction.rb();
     let opcode = instruction.opcode;
     match opcode {
-        0x10 => writeln!(output, "    r[{rd}] = r[{ra}];").unwrap(),
-        0x11 => {
+        crate::instruction::opcode::MOVE => writeln!(output, "    r[{rd}] = r[{ra}];").unwrap(),
+        crate::instruction::opcode::ADD_IMMEDIATE => {
             let immediate = sign_extend((word >> 4) & 0xFFF, 12);
             if rd == 15 {
                 writeln!(
@@ -44,34 +44,45 @@ pub(super) fn emit(
                 .unwrap();
             }
         }
-        0x12..=0x16 => {
+        crate::instruction::opcode::ADD..=crate::instruction::opcode::MULTIPLY_HIGH_UNSIGNED => {
             let i32_mode = (word >> 8) & 0xF == 4;
             let expression = if i32_mode {
                 match opcode {
-                    0x12 => format!("(uint32_t)((uint32_t)r[{ra}] + (uint32_t)r[{rb}])"),
-                    0x13 => format!("(uint32_t)((uint32_t)r[{ra}] - (uint32_t)r[{rb}])"),
-                    0x14 => format!("(uint32_t)((uint32_t)r[{ra}] * (uint32_t)r[{rb}])"),
-                    0x15 => format!(
+                    crate::instruction::opcode::ADD => {
+                        format!("(uint32_t)((uint32_t)r[{ra}] + (uint32_t)r[{rb}])")
+                    }
+                    crate::instruction::opcode::SUBTRACT => {
+                        format!("(uint32_t)((uint32_t)r[{ra}] - (uint32_t)r[{rb}])")
+                    }
+                    crate::instruction::opcode::MULTIPLY => {
+                        format!("(uint32_t)((uint32_t)r[{ra}] * (uint32_t)r[{rb}])")
+                    }
+                    crate::instruction::opcode::MULTIPLY_HIGH_SIGNED => format!(
                         "(uint32_t)(((int64_t)(int32_t)(uint32_t)r[{ra}] * (int64_t)(int32_t)(uint32_t)r[{rb}]) >> 32)"
                     ),
-                    0x16 => format!(
+                    crate::instruction::opcode::MULTIPLY_HIGH_UNSIGNED => format!(
                         "(uint32_t)(((uint64_t)(uint32_t)r[{ra}] * (uint64_t)(uint32_t)r[{rb}]) >> 32)"
                     ),
                     _ => unreachable!(),
                 }
             } else {
                 match opcode {
-                    0x12 => format!("r[{ra}] + r[{rb}]"),
-                    0x13 => format!("r[{ra}] - r[{rb}]"),
-                    0x14 => format!("r[{ra}] * r[{rb}]"),
-                    0x15 => format!("kbc_mulh_s64(r[{ra}], r[{rb}])"),
-                    0x16 => format!("kbc_mulh_u64(r[{ra}], r[{rb}])"),
+                    crate::instruction::opcode::ADD => format!("r[{ra}] + r[{rb}]"),
+                    crate::instruction::opcode::SUBTRACT => format!("r[{ra}] - r[{rb}]"),
+                    crate::instruction::opcode::MULTIPLY => format!("r[{ra}] * r[{rb}]"),
+                    crate::instruction::opcode::MULTIPLY_HIGH_SIGNED => {
+                        format!("kbc_mulh_s64(r[{ra}], r[{rb}])")
+                    }
+                    crate::instruction::opcode::MULTIPLY_HIGH_UNSIGNED => {
+                        format!("kbc_mulh_u64(r[{ra}], r[{rb}])")
+                    }
                     _ => unreachable!(),
                 }
             };
             writeln!(output, "    r[{rd}] = {expression};").unwrap();
         }
-        0x17..=0x1A => {
+        crate::instruction::opcode::DIVIDE_SIGNED
+            ..=crate::instruction::opcode::REMAINDER_UNSIGNED => {
             let i32_mode = (word >> 8) & 0xF == 4;
             if i32_mode {
                 writeln!(
@@ -79,14 +90,16 @@ pub(super) fn emit(
                     "    if ((uint32_t)r[{rb}] == 0) kbc_fail(\"integer division by zero\");"
                 )
                 .unwrap();
-                if opcode == 0x17 {
+                if opcode == crate::instruction::opcode::DIVIDE_SIGNED {
                     writeln!(
                         output,
                         "    if ((int32_t)(uint32_t)r[{ra}] == INT32_MIN && (int32_t)(uint32_t)r[{rb}] == -1) kbc_fail(\"signed integer division overflow\");"
                     )
                     .unwrap();
                 }
-            } else if opcode == 0x18 || opcode == 0x1A {
+            } else if opcode == crate::instruction::opcode::DIVIDE_UNSIGNED
+                || opcode == crate::instruction::opcode::REMAINDER_UNSIGNED
+            {
                 writeln!(
                     output,
                     "    if (r[{rb}] == 0) kbc_fail(\"integer division by zero\");"
@@ -101,32 +114,40 @@ pub(super) fn emit(
             }
             let expression = if i32_mode {
                 match opcode {
-                    0x17 => format!(
+                    crate::instruction::opcode::DIVIDE_SIGNED => format!(
                         "(uint32_t)((int32_t)(uint32_t)r[{ra}] / (int32_t)(uint32_t)r[{rb}])"
                     ),
-                    0x18 => format!("(uint32_t)r[{ra}] / (uint32_t)r[{rb}]"),
-                    0x19 => format!(
+                    crate::instruction::opcode::DIVIDE_UNSIGNED => {
+                        format!("(uint32_t)r[{ra}] / (uint32_t)r[{rb}]")
+                    }
+                    crate::instruction::opcode::REMAINDER_SIGNED => format!(
                         "((int32_t)(uint32_t)r[{ra}] == INT32_MIN && (int32_t)(uint32_t)r[{rb}] == -1) ? 0u : (uint32_t)((int32_t)(uint32_t)r[{ra}] % (int32_t)(uint32_t)r[{rb}])"
                     ),
-                    0x1A => format!("(uint32_t)r[{ra}] % (uint32_t)r[{rb}]"),
+                    crate::instruction::opcode::REMAINDER_UNSIGNED => {
+                        format!("(uint32_t)r[{ra}] % (uint32_t)r[{rb}]")
+                    }
                     _ => unreachable!(),
                 }
             } else {
                 match opcode {
-                    0x17 => format!("(uint64_t)((int64_t)r[{ra}] / (int64_t)r[{rb}])"),
-                    0x18 => format!("r[{ra}] / r[{rb}]"),
-                    0x19 => format!("(uint64_t)((int64_t)r[{ra}] % (int64_t)r[{rb}])"),
-                    0x1A => format!("r[{ra}] % r[{rb}]"),
+                    crate::instruction::opcode::DIVIDE_SIGNED => {
+                        format!("(uint64_t)((int64_t)r[{ra}] / (int64_t)r[{rb}])")
+                    }
+                    crate::instruction::opcode::DIVIDE_UNSIGNED => format!("r[{ra}] / r[{rb}]"),
+                    crate::instruction::opcode::REMAINDER_SIGNED => {
+                        format!("(uint64_t)((int64_t)r[{ra}] % (int64_t)r[{rb}])")
+                    }
+                    crate::instruction::opcode::REMAINDER_UNSIGNED => format!("r[{ra}] % r[{rb}]"),
                     _ => unreachable!(),
                 }
             };
             writeln!(output, "    r[{rd}] = {expression};").unwrap();
         }
-        0x1B..=0x1D => {
+        crate::instruction::opcode::AND..=crate::instruction::opcode::XOR => {
             if (word >> 8) & 0xF == 4 {
                 let operator = match opcode {
-                    0x1B => "&",
-                    0x1C => "|",
+                    crate::instruction::opcode::AND => "&",
+                    crate::instruction::opcode::OR => "|",
                     _ => "^",
                 };
                 writeln!(
@@ -137,17 +158,17 @@ pub(super) fn emit(
                 return Ok(true);
             }
             let operator = match opcode {
-                0x1B => "&",
-                0x1C => "|",
+                crate::instruction::opcode::AND => "&",
+                crate::instruction::opcode::OR => "|",
                 _ => "^",
             };
             writeln!(output, "    r[{rd}] = r[{ra}] {operator} r[{rb}];").unwrap();
         }
-        0x1E if (word >> 8) & 0xF == 4 => {
+        crate::instruction::opcode::NOT if (word >> 8) & 0xF == 4 => {
             writeln!(output, "    r[{rd}] = (uint32_t)~(uint32_t)r[{ra}];").unwrap()
         }
-        0x1E => writeln!(output, "    r[{rd}] = ~r[{ra}];").unwrap(),
-        0x1F..=0x21 => {
+        crate::instruction::opcode::NOT => writeln!(output, "    r[{rd}] = ~r[{ra}];").unwrap(),
+        crate::instruction::opcode::SHIFT_LEFT..=crate::instruction::opcode::SHIFT_RIGHT_SIGNED => {
             let i32_mode = (word >> 8) & 0xF == 4;
             let count = if i32_mode {
                 format!("((uint32_t)r[{rb}] & 31u)")
@@ -156,22 +177,32 @@ pub(super) fn emit(
             };
             let expression = if i32_mode {
                 match opcode {
-                    0x1F => format!("(uint32_t)((uint32_t)r[{ra}] << {count})"),
-                    0x20 => format!("(uint32_t)r[{ra}] >> {count}"),
-                    0x21 => format!("(uint32_t)((int32_t)(uint32_t)r[{ra}] >> {count})"),
+                    crate::instruction::opcode::SHIFT_LEFT => {
+                        format!("(uint32_t)((uint32_t)r[{ra}] << {count})")
+                    }
+                    crate::instruction::opcode::SHIFT_RIGHT_UNSIGNED => {
+                        format!("(uint32_t)r[{ra}] >> {count}")
+                    }
+                    crate::instruction::opcode::SHIFT_RIGHT_SIGNED => {
+                        format!("(uint32_t)((int32_t)(uint32_t)r[{ra}] >> {count})")
+                    }
                     _ => unreachable!(),
                 }
             } else {
                 match opcode {
-                    0x1F => format!("r[{ra}] << {count}"),
-                    0x20 => format!("r[{ra}] >> {count}"),
-                    0x21 => format!("(uint64_t)((int64_t)r[{ra}] >> {count})"),
+                    crate::instruction::opcode::SHIFT_LEFT => format!("r[{ra}] << {count}"),
+                    crate::instruction::opcode::SHIFT_RIGHT_UNSIGNED => {
+                        format!("r[{ra}] >> {count}")
+                    }
+                    crate::instruction::opcode::SHIFT_RIGHT_SIGNED => {
+                        format!("(uint64_t)((int64_t)r[{ra}] >> {count})")
+                    }
                     _ => unreachable!(),
                 }
             };
             writeln!(output, "    r[{rd}] = {expression};").unwrap();
         }
-        0x22 => {
+        crate::instruction::opcode::SHIFT_LEFT_IMMEDIATE => {
             if word & 0xF == 4 {
                 let shift = ((word >> 4) & 0xFFF) & 31;
                 writeln!(
@@ -184,7 +215,7 @@ pub(super) fn emit(
                 writeln!(output, "    r[{rd}] = r[{ra}] << {shift};").unwrap();
             }
         }
-        0x23 => {
+        crate::instruction::opcode::SHIFT_RIGHT_IMMEDIATE => {
             let i32_mode = matches!(word & 0xF, 4 | 5);
             let shift = ((word >> 4) & 0xFFF) & if i32_mode { 31 } else { 63 };
             if word & 0xF == 0 {
@@ -205,7 +236,7 @@ pub(super) fn emit(
                 .unwrap();
             }
         }
-        0x24 => {
+        crate::instruction::opcode::ALU_IMMEDIATE => {
             let i32_mode = matches!(word & 0xF, 4 | 5 | 6);
             let immediate = sign_extend((word >> 4) & 0xFFF, 12) as u64;
             let operator = match word & 0xF {
@@ -238,7 +269,7 @@ pub(super) fn emit(
                 .unwrap();
             }
         }
-        0x25 => {
+        crate::instruction::opcode::BIT_COUNT => {
             let i32_mode = (word >> 8) & 0xF == 4;
             let operation = match (word & 0xFF, i32_mode) {
                 (0, false) => "kbc_clz64",
@@ -262,7 +293,7 @@ pub(super) fn emit(
                 writeln!(output, "    r[{rd}] = {operation}(r[{ra}]);").unwrap();
             }
         }
-        0x26 => {
+        crate::instruction::opcode::EXTEND => {
             let type4 = ((word >> 8) & 0xF) as u8;
             let is_signed = word & 1 == 0;
             let cast = match (type4, is_signed) {
@@ -288,7 +319,7 @@ pub(super) fn emit(
             };
             writeln!(output, "    r[{rd}] = {expression};").unwrap();
         }
-        0x27 => {
+        crate::instruction::opcode::BITCAST => {
             let type4 = ((word >> 8) & 0xF) as u8;
             let width = match type4 {
                 4 | 8 => 4,
@@ -309,12 +340,12 @@ pub(super) fn emit(
                 writeln!(output, "    memcpy(&r[{rd}], vr[{ra}], {width}u);").unwrap();
             }
         }
-        0x38..=0x3B => {
+        crate::instruction::opcode::FLOAT_ADD..=crate::instruction::opcode::FLOAT_DIVIDE => {
             let type4 = ((word >> 8) & 0xF) as u8;
             let operator = match opcode {
-                0x38 => "+",
-                0x39 => "-",
-                0x3A => "*",
+                crate::instruction::opcode::FLOAT_ADD => "+",
+                crate::instruction::opcode::FLOAT_SUBTRACT => "-",
+                crate::instruction::opcode::FLOAT_MULTIPLY => "*",
                 _ => "/",
             };
             if type4 == 12 {
@@ -346,7 +377,7 @@ pub(super) fn emit(
                 }
             }
         }
-        0x3C => {
+        crate::instruction::opcode::FLOAT_FMA => {
             let type4 = ((word >> 4) & 0xF) as u8;
             let rc = ((word >> 8) & 0xF) as usize;
             let (get, set, fma, gpr) = match type4 {
@@ -373,9 +404,9 @@ pub(super) fn emit(
             }
             writeln!(output, "    {set}({args}, {rd}, {fma}({a}, {b}, {c}));").unwrap();
         }
-        0x3D | 0x3E => {
+        crate::instruction::opcode::FLOAT_SQRT | crate::instruction::opcode::FLOAT_ABS_NEGATE => {
             let type4 = ((word >> 8) & 0xF) as u8;
-            let negate = opcode == 0x3E && word & 1 != 0;
+            let negate = opcode == crate::instruction::opcode::FLOAT_ABS_NEGATE && word & 1 != 0;
             match type4 {
                 12 => {
                     let expression = match (opcode, negate) {
@@ -411,12 +442,12 @@ pub(super) fn emit(
                 }
             }
         }
-        0x3F..=0x41 => {
+        crate::instruction::opcode::FLOAT_COPY_SIGN..=crate::instruction::opcode::FLOAT_MAX => {
             let type4 = ((word >> 8) & 0xF) as u8;
             if type4 == 12 {
                 let operation = match opcode {
-                    0x3F => "copysignf",
-                    0x40 => "kbc_min_f32",
+                    crate::instruction::opcode::FLOAT_COPY_SIGN => "copysignf",
+                    crate::instruction::opcode::FLOAT_MIN => "kbc_min_f32",
                     _ => "kbc_max_f32",
                 };
                 writeln!(
@@ -448,7 +479,7 @@ pub(super) fn emit(
             )
             .unwrap();
         }
-        0x42 => {
+        crate::instruction::opcode::FLOAT_ROUND => {
             let type4 = ((word >> 8) & 0xF) as u8;
             let mode = word & 0x3;
             if type4 == 12 {
@@ -485,7 +516,7 @@ pub(super) fn emit(
             };
             writeln!(output, "    {set}(vr, {rd}, {round}({get}(vr, {ra})));").unwrap();
         }
-        0x43 => {
+        crate::instruction::opcode::FLOAT_SET_CONDITION => {
             let condition = word as u8 & 0xF;
             let type4 = ((word >> 8) & 0xF) as u8;
             if type4 == 12 {
@@ -539,7 +570,7 @@ pub(super) fn emit(
             )
             .unwrap();
         }
-        0x44 => {
+        crate::instruction::opcode::FLOAT_SELECT => {
             let rc = ((word >> 8) & 0xF) as usize;
             let type4 = ((word >> 4) & 0xF) as u8;
             if type4 == 12 {
@@ -568,7 +599,7 @@ pub(super) fn emit(
             )
             .unwrap();
         }
-        0x45 => {
+        crate::instruction::opcode::CONVERT_INT_TO_FLOAT => {
             let type4 = ((word >> 8) & 0xF) as u8;
             let flags = word as u8;
             let source = match (flags >> 1) & 0x3 {
@@ -595,7 +626,7 @@ pub(super) fn emit(
                 }
             }
         }
-        0x46 => {
+        crate::instruction::opcode::CONVERT_FLOAT_TO_INT => {
             let type4 = ((word >> 8) & 0xF) as u8;
             let flags = word as u8;
             let source = match type4 {
@@ -632,7 +663,7 @@ pub(super) fn emit(
                 .unwrap();
             }
         }
-        0x47 => {
+        crate::instruction::opcode::CONVERT_FLOAT_TO_FLOAT => {
             let type4 = ((word >> 8) & 0xF) as u8;
             match (type4, word as u8) {
                 (12, 0) => writeln!(
@@ -665,8 +696,8 @@ pub(super) fn emit(
                 }
             }
         }
-        0x48 => writeln!(output, "    ;").unwrap(),
-        0x49 => {
+        crate::instruction::opcode::PREFETCH => writeln!(output, "    ;").unwrap(),
+        crate::instruction::opcode::BYTE_SWAP => {
             let width = match (word >> 8) & 0xF {
                 4 | 5 => 4,
                 6 | 7 => 8,
@@ -681,9 +712,9 @@ pub(super) fn emit(
             };
             writeln!(output, "    r[{rd}] = kbc_bswap(r[{ra}], {width}u);").unwrap();
         }
-        0x4A | 0x4B => {
+        crate::instruction::opcode::ROTATE_LEFT | crate::instruction::opcode::ROTATE_RIGHT => {
             if (word >> 8) & 0xF == 4 {
-                let rotate = if opcode == 0x4A {
+                let rotate = if opcode == crate::instruction::opcode::ROTATE_LEFT {
                     format!(
                         "((kbc_i32_value_{pc} << kbc_i32_shift_{pc}) | (kbc_i32_value_{pc} >> ((32u - kbc_i32_shift_{pc}) & 31u)))"
                     )
@@ -704,7 +735,7 @@ pub(super) fn emit(
                     output,
                     "    uint64_t kbc_shift_{pc} = r[{rb}] & 63u;\n\
                          \x20   r[{rd}] = kbc_shift_{pc} == 0 ? r[{ra}] : {};",
-                    if opcode == 0x4A {
+                    if opcode == crate::instruction::opcode::ROTATE_LEFT {
                         format!("(r[{ra}] << kbc_shift_{pc}) | (r[{ra}] >> (64u - kbc_shift_{pc}))")
                     } else {
                         format!("(r[{ra}] >> kbc_shift_{pc}) | (r[{ra}] << (64u - kbc_shift_{pc}))")
@@ -713,7 +744,7 @@ pub(super) fn emit(
                 .unwrap();
             }
         }
-        0x75 => {
+        crate::instruction::opcode::ALU_OVERFLOW => {
             let rc = ((word >> 8) & 0xF) as usize;
             let operation = word & 0x3;
             let is_signed = word & 0x4 != 0;
@@ -726,18 +757,18 @@ pub(super) fn emit(
             )
             .unwrap();
         }
-        0x7A => crate::aot_vector::emit_pause(output),
-        0x7B | 0x7C => writeln!(
+        crate::instruction::opcode::PAUSE => crate::aot_vector::emit_pause(output),
+        crate::instruction::opcode::PEXT | crate::instruction::opcode::PDEP => writeln!(
             output,
             "    r[{rd}] = {}(r[{ra}], r[{rb}]);",
-            if opcode == 0x7B {
+            if opcode == crate::instruction::opcode::PEXT {
                 "kbc_pext"
             } else {
                 "kbc_pdep"
             }
         )
         .unwrap(),
-        0x7D => {
+        crate::instruction::opcode::CRC32C => {
             let type4 = ((word >> 8) & 0xF) as u8;
             if type4 > 7 {
                 return Err(unsupported(

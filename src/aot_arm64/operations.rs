@@ -17,17 +17,19 @@ pub(super) fn emit_instruction(
     let rb = instruction.rb();
     let vector_bytes = instruction.vector_bytes;
     match instruction.opcode {
-        0x4D..=0x50 if matches!(instruction.type4(), 8 | 9) => {
+        crate::instruction::opcode::VECTOR_ADD..=crate::instruction::opcode::VECTOR_DIVIDE
+            if matches!(instruction.type4(), 8 | 9) =>
+        {
             let float_type = if instruction.type4() == 8 {
                 "f32"
             } else {
                 "f64"
             };
             let operation = match instruction.opcode {
-                0x4D => "vadd",
-                0x4E => "vsub",
-                0x4F => "vmul",
-                0x50 => "vdiv",
+                crate::instruction::opcode::VECTOR_ADD => "vadd",
+                crate::instruction::opcode::VECTOR_SUBTRACT => "vsub",
+                crate::instruction::opcode::VECTOR_MULTIPLY => "vmul",
+                crate::instruction::opcode::VECTOR_DIVIDE => "vdiv",
                 _ => unreachable!(),
             };
             emit_binary_halves(output, pc, rd, ra, rb, vector_bytes, |a, b| {
@@ -36,7 +38,7 @@ pub(super) fn emit_instruction(
                 )
             });
         }
-        0x52 if matches!(instruction.type4(), 8 | 9) => {
+        crate::instruction::opcode::VECTOR_SQRT if matches!(instruction.type4(), 8 | 9) => {
             let float_type = if instruction.type4() == 8 {
                 "f32"
             } else {
@@ -48,7 +50,7 @@ pub(super) fn emit_instruction(
                 )
             });
         }
-        0x5A if instruction.type4() == 8 => {
+        crate::instruction::opcode::VECTOR_COMPARE if instruction.type4() == 8 => {
             let float_type = "f32";
             let condition = match instruction.flags() & 0x0f {
                 0 => "vceqq",
@@ -100,7 +102,9 @@ pub(super) fn emit_instruction(
             }
             emit_clear_upper(output, 14, vector_bytes);
         }
-        0x5F if instruction.canonical_word() & 0x80 == 0 => {
+        crate::instruction::opcode::VECTOR_BROADCAST
+            if instruction.canonical_word() & 0x80 == 0 =>
+        {
             let bits = vector_width(instruction.type4())
                 .ok_or_else(|| KbcError("invalid vector broadcast type".into()))?
                 * 8;
@@ -114,7 +118,7 @@ pub(super) fn emit_instruction(
             }
             emit_clear_upper(output, rd, vector_bytes);
         }
-        0x5E => {
+        crate::instruction::opcode::VECTOR_SELECT => {
             let width = vector_width(instruction.type4())
                 .ok_or_else(|| KbcError("invalid vector select type".into()))?;
             // A select lane uses its first mask byte even if the mask width differs.
@@ -143,10 +147,12 @@ pub(super) fn emit_instruction(
         }
         0x4D | 0x4E
             if instruction.type4() <= 7
-                && (instruction.opcode == 0x4E || instruction.type4() <= 3 || neon_i32_add) =>
+                && (instruction.opcode == crate::instruction::opcode::VECTOR_SUBTRACT
+                    || instruction.type4() <= 3
+                    || neon_i32_add) =>
         {
             let bits = vector_width(instruction.type4()).expect("verified integer type") * 8;
-            let operation = if instruction.opcode == 0x4D {
+            let operation = if instruction.opcode == crate::instruction::opcode::VECTOR_ADD {
                 "vadd"
             } else {
                 "vsub"
@@ -161,12 +167,12 @@ pub(super) fn emit_instruction(
                 }
             });
         }
-        0x4F if instruction.type4() <= 1 => {
+        crate::instruction::opcode::VECTOR_MULTIPLY if instruction.type4() <= 1 => {
             emit_binary_halves(output, pc, rd, ra, rb, vector_bytes, |a, b| {
                 format!("vmulq_u8({a}, {b})")
             });
         }
-        0x4F if matches!(instruction.type4(), 6 | 7) => {
+        crate::instruction::opcode::VECTOR_MULTIPLY if matches!(instruction.type4(), 6 | 7) => {
             for lane in 0..vector_bytes / 8 {
                 writeln!(
                     output,
@@ -189,7 +195,7 @@ pub(super) fn emit_instruction(
             }
             emit_clear_upper(output, rd, vector_bytes);
         }
-        0x53 if instruction.type4() <= 7 => {
+        crate::instruction::opcode::VECTOR_ABS_NEGATE if instruction.type4() <= 7 => {
             let bits = vector_width(instruction.type4()).expect("verified integer type") * 8;
             let negate = instruction.flags() & 1 != 0;
             emit_unary_halves(output, pc, rd, ra, vector_bytes, |input| {
@@ -203,7 +209,7 @@ pub(super) fn emit_instruction(
                 }
             });
         }
-        0x54 => {
+        crate::instruction::opcode::VECTOR_BITWISE => {
             if instruction.flags() == 3 {
                 emit_unary_halves(output, pc, rd, ra, vector_bytes, |input| {
                     format!("vmvnq_u8({input})")
@@ -220,15 +226,19 @@ pub(super) fn emit_instruction(
                 });
             }
         }
-        0x55 | 0x56 if instruction.type4() == 8 => {
-            let minimum = instruction.opcode == 0x55;
+        crate::instruction::opcode::VECTOR_MIN | crate::instruction::opcode::VECTOR_MAX
+            if instruction.type4() == 8 =>
+        {
+            let minimum = instruction.opcode == crate::instruction::opcode::VECTOR_MIN;
             emit_binary_halves(output, pc, rd, ra, rb, vector_bytes, |a, b| {
                 format!(
                     "vreinterpretq_u8_u32(kbc_arm_minmax_f32(vreinterpretq_u32_u8({a}), vreinterpretq_u32_u8({b}), {minimum}))"
                 )
             });
         }
-        0x58 if instruction.type4() == 6 && instruction.flags() == 2 => {
+        crate::instruction::opcode::VECTOR_SHIFT_GPR
+            if instruction.type4() == 6 && instruction.flags() == 2 =>
+        {
             writeln!(
                 output,
                 "    const int64x2_t kbc_shift_count_{pc} = vdupq_n_s64(-(int64_t)(r[{rb}] & 63u));"
@@ -240,18 +250,20 @@ pub(super) fn emit_instruction(
                 )
             });
         }
-        0x59 if instruction.type4() == 6 && instruction.flags() == 2 => {
+        crate::instruction::opcode::VECTOR_SHIFT_VECTOR
+            if instruction.type4() == 6 && instruction.flags() == 2 =>
+        {
             emit_binary_halves(output, pc, rd, ra, rb, vector_bytes, |a, b| {
                 format!(
                     "vreinterpretq_u8_s64(vshlq_s64(vreinterpretq_s64_u8({a}), vnegq_s64(vreinterpretq_s64_u64(vandq_u64(vreinterpretq_u64_u8({b}), vdupq_n_u64(63))))))"
                 )
             });
         }
-        0x62 | 0x63 => {
+        crate::instruction::opcode::VECTOR_ZIP | crate::instruction::opcode::VECTOR_UNZIP => {
             let bits = vector_width(instruction.type4())
                 .ok_or_else(|| KbcError("invalid vector zip type".into()))?
                 * 8;
-            let operation = if instruction.opcode == 0x62 {
+            let operation = if instruction.opcode == crate::instruction::opcode::VECTOR_ZIP {
                 "vzip"
             } else {
                 "vuzp"
@@ -267,7 +279,7 @@ pub(super) fn emit_instruction(
                 }
             });
         }
-        0x66 => {
+        crate::instruction::opcode::VECTOR_SHUFFLE => {
             emit_binary_halves(output, pc, rd, ra, rb, vector_bytes, |a, b| {
                 format!("vqtbl1q_u8({a}, {b})")
             });
@@ -285,7 +297,7 @@ pub(super) fn emit_instruction(
             )
             .unwrap();
         }
-        0x6E => {
+        crate::instruction::opcode::VECTOR_DOT4 => {
             let rc = instruction.type4() as usize;
             let flags = instruction.flags();
             if flags & !7 != 0 || flags & 3 > 2 {
@@ -304,7 +316,7 @@ pub(super) fn emit_instruction(
             }
             emit_result_halves(output, pc, rd, vector_bytes, "kbc_dot_result");
         }
-        0x6F => {
+        crate::instruction::opcode::VECTOR_POPCOUNT => {
             let width = vector_width(instruction.type4())
                 .filter(|_| instruction.type4() <= 7)
                 .ok_or_else(|| KbcError("invalid vector population-count type".into()))?;
@@ -318,7 +330,7 @@ pub(super) fn emit_instruction(
                 _ => unreachable!(),
             });
         }
-        0x80 => {
+        crate::instruction::opcode::VECTOR_EXTENDED_MULTIPLY => {
             let type4 = instruction.type4();
             if type4 > 5 || instruction.flags() > 1 {
                 return Err(KbcError("invalid vector extended-multiply encoding".into()));
@@ -353,17 +365,21 @@ pub(super) fn emit_instruction(
             }
             emit_clear_upper(output, rd, vector_bytes);
         }
-        0x82 => emit_binary_halves(output, pc, rd, ra, rb, vector_bytes, |a, b| {
-            format!(
-                "vreinterpretq_u8_s16(vqrdmulhq_s16(vreinterpretq_s16_u8({a}), vreinterpretq_s16_u8({b})))"
-            )
-        }),
-        0x84 => emit_binary_halves(output, pc, rd, ra, rb, vector_bytes, |a, b| {
-            format!(
-                "vreinterpretq_u8_s32(vpaddq_s32(vmull_s16(vget_low_s16(vreinterpretq_s16_u8({a})), vget_low_s16(vreinterpretq_s16_u8({b}))), vmull_high_s16(vreinterpretq_s16_u8({a}), vreinterpretq_s16_u8({b}))))"
-            )
-        }),
-        0x86 => {
+        crate::instruction::opcode::VECTOR_Q15_MULTIPLY => {
+            emit_binary_halves(output, pc, rd, ra, rb, vector_bytes, |a, b| {
+                format!(
+                    "vreinterpretq_u8_s16(vqrdmulhq_s16(vreinterpretq_s16_u8({a}), vreinterpretq_s16_u8({b})))"
+                )
+            })
+        }
+        crate::instruction::opcode::VECTOR_DOT2 => {
+            emit_binary_halves(output, pc, rd, ra, rb, vector_bytes, |a, b| {
+                format!(
+                    "vreinterpretq_u8_s32(vpaddq_s32(vmull_s16(vget_low_s16(vreinterpretq_s16_u8({a})), vget_low_s16(vreinterpretq_s16_u8({b}))), vmull_high_s16(vreinterpretq_s16_u8({a}), vreinterpretq_s16_u8({b}))))"
+                )
+            })
+        }
+        crate::instruction::opcode::VECTOR_EXTENDED_ADD_PAIR => {
             let type4 = instruction.type4();
             if type4 > 3 {
                 return Err(KbcError("invalid pairwise extended-add type".into()));

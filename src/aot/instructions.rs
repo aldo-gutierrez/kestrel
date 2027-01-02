@@ -21,7 +21,10 @@ pub(super) fn emit_instruction(
     let opcode = instruction.opcode;
 
     let _ = match opcode {
-        0x00..=0x07 | 0x09..=0x0E | 0x76..=0x79 => control::emit(
+        crate::instruction::opcode::NOP..=crate::instruction::opcode::CALL
+        | crate::instruction::opcode::CALL_FFI..=crate::instruction::opcode::CALL_TAIL
+        | crate::instruction::opcode::TRAP_CONDITIONAL
+            ..=crate::instruction::opcode::EXCEPTION_DROP => control::emit(
             output,
             module,
             function,
@@ -31,7 +34,23 @@ pub(super) fn emit_instruction(
             exceptions_enabled,
             instruction,
         )?,
-        0x28..=0x32 | 0x70..=0x74 => memory::emit(
+        crate::instruction::opcode::LOAD..=crate::instruction::opcode::VECTOR_STORE_MASKED
+        | crate::instruction::opcode::LOAD_INDEXED..=crate::instruction::opcode::TLS_ADDRESS => {
+            memory::emit(
+                output,
+                module,
+                function,
+                function_index,
+                pc,
+                cpu,
+                instruction,
+            )?
+        }
+        crate::instruction::opcode::VECTOR_MOVE..=crate::instruction::opcode::VECTOR_POPCOUNT
+        | crate::instruction::opcode::VECTOR_EXTENDED_MULTIPLY
+        | crate::instruction::opcode::VECTOR_Q15_MULTIPLY
+        | crate::instruction::opcode::VECTOR_DOT2
+        | crate::instruction::opcode::VECTOR_EXTENDED_ADD_PAIR => vector::emit(
             output,
             module,
             function,
@@ -40,16 +59,10 @@ pub(super) fn emit_instruction(
             cpu,
             instruction,
         )?,
-        0x4C..=0x6F | 0x80 | 0x82 | 0x84 | 0x86 => vector::emit(
-            output,
-            module,
-            function,
-            function_index,
-            pc,
-            cpu,
-            instruction,
-        )?,
-        0x10..=0x27 | 0x38..=0x4B | 0x75 | 0x7A..=0x7D => scalar::emit(
+        crate::instruction::opcode::MOVE..=crate::instruction::opcode::BITCAST
+        | crate::instruction::opcode::FLOAT_ADD..=crate::instruction::opcode::ROTATE_RIGHT
+        | crate::instruction::opcode::ALU_OVERFLOW
+        | crate::instruction::opcode::PAUSE..=crate::instruction::opcode::CRC32C => scalar::emit(
             output,
             module,
             function,

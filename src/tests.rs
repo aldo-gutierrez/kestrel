@@ -315,6 +315,22 @@ fn v128_loads_stores_and_round_trips_with_zeroed_upper_halves() {
 }
 
 #[test]
+fn vshuffle_strict_alias_keeps_canonical_disassembly() {
+    let source = r#"
+        .sig main_sig () -> ()
+        .entry main
+        .func main main_sig
+          vshuffle128.b.strict vr0, vr1, vr2
+          ret
+        .end
+    "#;
+    let binary = assemble(source).unwrap();
+    let disassembly = disassemble(&binary).unwrap();
+    assert!(disassembly.contains("vshuffle128.b vr0, vr1, vr2"));
+    assert_eq!(binary, assemble(&disassembly).unwrap());
+}
+
+#[test]
 fn v128_masked_load_skips_inactive_lanes_and_aligned_access_requires_16_bytes() {
     let masked_source = r#"
         .sig main_sig () -> (u64)
@@ -442,6 +458,7 @@ fn v128_masks_shifts_shuffles_and_conversions_use_low_lanes() {
         vector_write_lane(&mut registers.vector, 1, lane, 4, value);
     }
     registers.gpr[6] = 1;
+    registers.vector[5][16..].fill(0xFF);
     for (index, byte) in (1u8..=16).enumerate() {
         registers.vector[7][index] = byte;
     }

@@ -1059,13 +1059,15 @@ impl Module {
             let vector_bytes = instruction.vector_bytes;
             let next_pc = pc + 1;
             match opcode {
-                0x00 => pc = next_pc,
-                0x01 => {
+                crate::instruction::opcode::NOP => pc = next_pc,
+                crate::instruction::opcode::TRAP => {
                     let trap_code = word & 0x000F_FFFF;
                     return Err(error(format!("KBC trap {trap_code}")));
                 }
-                0x02 => pc = branch_target(pc, sign_extend(word & 0x00FF_FFFF, 24))?,
-                0x03 => {
+                crate::instruction::opcode::JMP => {
+                    pc = branch_target(pc, sign_extend(word & 0x00FF_FFFF, 24))?
+                }
+                crate::instruction::opcode::BRANCH => {
                     let ra = ((word >> 20) & 0xF) as usize;
                     let rb = ((word >> 16) & 0xF) as usize;
                     let condition = (word & 0xF) as u8;
@@ -1076,16 +1078,18 @@ impl Module {
                         pc = next_pc;
                     }
                 }
-                0x04 | 0x05 => {
+                crate::instruction::opcode::BRANCH_ZERO
+                | crate::instruction::opcode::BRANCH_NONZERO => {
                     let rd = ((word >> 20) & 0xF) as usize;
-                    let should_branch = (regs[rd] == 0) == (opcode == 0x04);
+                    let should_branch =
+                        (regs[rd] == 0) == (opcode == crate::instruction::opcode::BRANCH_ZERO);
                     if should_branch {
                         pc = branch_target(pc, sign_extend(word & 0x000F_FFFF, 20))?;
                     } else {
                         pc = next_pc;
                     }
                 }
-                0x06 => {
+                crate::instruction::opcode::BRANCH_FLOAT => {
                     let ra = ((word >> 20) & 0xF) as usize;
                     let rb = ((word >> 16) & 0xF) as usize;
                     let condition = (word & 0x7) as u8;
@@ -1096,7 +1100,7 @@ impl Module {
                         pc = next_pc;
                     }
                 }
-                0x07 => {
+                crate::instruction::opcode::CALL => {
                     if !regs[15].is_multiple_of(32) {
                         return Err(error("stack pointer is not 32-byte aligned at call"));
                     }
@@ -1125,7 +1129,7 @@ impl Module {
                     max_frame_depth = 0;
                     pc = 0;
                 }
-                0x08 => {
+                crate::instruction::opcode::CALL_INDIRECT => {
                     if !regs[15].is_multiple_of(32) {
                         return Err(error("stack pointer is not 32-byte aligned at call.ind"));
                     }
@@ -1168,7 +1172,7 @@ impl Module {
                     max_frame_depth = 0;
                     pc = 0;
                 }
-                0x09 => {
+                crate::instruction::opcode::CALL_FFI => {
                     if !regs[15].is_multiple_of(32) {
                         return Err(error("stack pointer is not 32-byte aligned at call.ffi"));
                     }
@@ -1230,7 +1234,7 @@ impl Module {
                         pc = next_pc;
                     }
                 }
-                0x0B => {
+                crate::instruction::opcode::SET_CONDITION => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
@@ -1243,7 +1247,7 @@ impl Module {
                     regs[rd] = u64::from(matched);
                     pc = next_pc;
                 }
-                0x0C => {
+                crate::instruction::opcode::SELECT => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
@@ -1251,7 +1255,7 @@ impl Module {
                     regs[rd] = if regs[rc] != 0 { regs[ra] } else { regs[rb] };
                     pc = next_pc;
                 }
-                0x76 => {
+                crate::instruction::opcode::TRAP_CONDITIONAL => {
                     let ra = ((word >> 20) & 0xF) as usize;
                     let rb = ((word >> 16) & 0xF) as usize;
                     let trap_code = (word >> 4) & 0xFFF;
@@ -1260,7 +1264,7 @@ impl Module {
                     }
                     pc = next_pc;
                 }
-                0x0D => {
+                crate::instruction::opcode::BRANCH_TABLE => {
                     let index_register = ((word >> 20) & 0xF) as usize;
                     let table_offset = (word & 0x000F_FFFF) as usize;
                     let count = read_u32(&self.rodata, table_offset)? as u64;
@@ -1271,7 +1275,7 @@ impl Module {
                     };
                     pc = read_u32(&self.rodata, target_offset)? as usize;
                 }
-                0x0A => {
+                crate::instruction::opcode::RETURN => {
                     if regs[15] != function_entry_sp {
                         return Err(error("function returned with an unbalanced stack pointer"));
                     }
@@ -1308,7 +1312,7 @@ impl Module {
                         });
                     }
                 }
-                0x0E => {
+                crate::instruction::opcode::CALL_TAIL => {
                     if !function_entry_sp.is_multiple_of(32) {
                         return Err(error("stack pointer is not 32-byte aligned at call.tail"));
                     }
@@ -1333,7 +1337,7 @@ impl Module {
                     max_frame_depth = 0;
                     pc = 0;
                 }
-                0x0F => {
+                crate::instruction::opcode::CALL_INDIRECT_TAIL => {
                     if !function_entry_sp.is_multiple_of(32) {
                         return Err(error(
                             "stack pointer is not 32-byte aligned at call.ind.tail",
@@ -1380,13 +1384,13 @@ impl Module {
                     max_frame_depth = 0;
                     pc = 0;
                 }
-                0x10 => {
+                crate::instruction::opcode::MOVE => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     regs[rd] = regs[ra];
                     pc = next_pc;
                 }
-                0x11 => {
+                crate::instruction::opcode::ADD_IMMEDIATE => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let imm = sign_extend((word >> 4) & 0xFFF, 12) as u64;
@@ -1410,7 +1414,8 @@ impl Module {
                     }
                     pc = next_pc;
                 }
-                0x12..=0x16 => {
+                crate::instruction::opcode::ADD
+                    ..=crate::instruction::opcode::MULTIPLY_HIGH_UNSIGNED => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
@@ -1418,29 +1423,36 @@ impl Module {
                     let b = regs[rb] as u32;
                     regs[rd] = if ((word >> 8) & 0xF) as u8 == I32_SELECTOR {
                         match opcode {
-                            0x12 => u64::from(a.wrapping_add(b)),
-                            0x13 => u64::from(a.wrapping_sub(b)),
-                            0x14 => u64::from(a.wrapping_mul(b)),
-                            0x15 => (((a as i32 as i64) * (b as i32 as i64)) >> 32) as u32 as u64,
-                            0x16 => ((u64::from(a) * u64::from(b)) >> 32) as u64,
+                            crate::instruction::opcode::ADD => u64::from(a.wrapping_add(b)),
+                            crate::instruction::opcode::SUBTRACT => u64::from(a.wrapping_sub(b)),
+                            crate::instruction::opcode::MULTIPLY => u64::from(a.wrapping_mul(b)),
+                            crate::instruction::opcode::MULTIPLY_HIGH_SIGNED => {
+                                (((a as i32 as i64) * (b as i32 as i64)) >> 32) as u32 as u64
+                            }
+                            crate::instruction::opcode::MULTIPLY_HIGH_UNSIGNED => {
+                                ((u64::from(a) * u64::from(b)) >> 32) as u64
+                            }
                             _ => unreachable!(),
                         }
                     } else {
                         match opcode {
-                            0x12 => regs[ra].wrapping_add(regs[rb]),
-                            0x13 => regs[ra].wrapping_sub(regs[rb]),
-                            0x14 => regs[ra].wrapping_mul(regs[rb]),
-                            0x15 => {
+                            crate::instruction::opcode::ADD => regs[ra].wrapping_add(regs[rb]),
+                            crate::instruction::opcode::SUBTRACT => regs[ra].wrapping_sub(regs[rb]),
+                            crate::instruction::opcode::MULTIPLY => regs[ra].wrapping_mul(regs[rb]),
+                            crate::instruction::opcode::MULTIPLY_HIGH_SIGNED => {
                                 (((regs[ra] as i64 as i128) * (regs[rb] as i64 as i128)) >> 64)
                                     as u64
                             }
-                            0x16 => ((regs[ra] as u128 * regs[rb] as u128) >> 64) as u64,
+                            crate::instruction::opcode::MULTIPLY_HIGH_UNSIGNED => {
+                                ((regs[ra] as u128 * regs[rb] as u128) >> 64) as u64
+                            }
                             _ => unreachable!(),
                         }
                     };
                     pc = next_pc;
                 }
-                0x17..=0x1A => {
+                crate::instruction::opcode::DIVIDE_SIGNED
+                    ..=crate::instruction::opcode::REMAINDER_UNSIGNED => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
@@ -1452,34 +1464,41 @@ impl Module {
                     }
                     regs[rd] = if i32_mode {
                         match opcode {
-                            0x17 => (a32 as i32)
+                            crate::instruction::opcode::DIVIDE_SIGNED => (a32 as i32)
                                 .checked_div(b32 as i32)
                                 .ok_or_else(|| error("signed integer division overflow"))?
-                                as u32 as u64,
-                            0x18 => u64::from(a32 / b32),
-                            0x19 if a32 as i32 == i32::MIN && b32 as i32 == -1 => 0,
-                            0x19 => ((a32 as i32) % (b32 as i32)) as u32 as u64,
-                            0x1A => u64::from(a32 % b32),
+                                as u32
+                                as u64,
+                            crate::instruction::opcode::DIVIDE_UNSIGNED => u64::from(a32 / b32),
+                            crate::instruction::opcode::REMAINDER_SIGNED
+                                if a32 as i32 == i32::MIN && b32 as i32 == -1 =>
+                            {
+                                0
+                            }
+                            crate::instruction::opcode::REMAINDER_SIGNED => {
+                                ((a32 as i32) % (b32 as i32)) as u32 as u64
+                            }
+                            crate::instruction::opcode::REMAINDER_UNSIGNED => u64::from(a32 % b32),
                             _ => unreachable!(),
                         }
                     } else {
                         match opcode {
-                            0x17 => (regs[ra] as i64)
+                            crate::instruction::opcode::DIVIDE_SIGNED => (regs[ra] as i64)
                                 .checked_div(regs[rb] as i64)
                                 .ok_or_else(|| error("signed integer division overflow"))?
                                 as u64,
-                            0x18 => regs[ra] / regs[rb],
-                            0x19 => (regs[ra] as i64)
+                            crate::instruction::opcode::DIVIDE_UNSIGNED => regs[ra] / regs[rb],
+                            crate::instruction::opcode::REMAINDER_SIGNED => (regs[ra] as i64)
                                 .checked_rem(regs[rb] as i64)
                                 .ok_or_else(|| error("signed integer remainder overflow"))?
                                 as u64,
-                            0x1A => regs[ra] % regs[rb],
+                            crate::instruction::opcode::REMAINDER_UNSIGNED => regs[ra] % regs[rb],
                             _ => unreachable!(),
                         }
                     };
                     pc = next_pc;
                 }
-                0x1B..=0x1D => {
+                crate::instruction::opcode::AND..=crate::instruction::opcode::XOR => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
@@ -1489,14 +1508,14 @@ impl Module {
                         (regs[ra], regs[rb])
                     };
                     regs[rd] = match opcode {
-                        0x1B => a & b,
-                        0x1C => a | b,
-                        0x1D => a ^ b,
+                        crate::instruction::opcode::AND => a & b,
+                        crate::instruction::opcode::OR => a | b,
+                        crate::instruction::opcode::XOR => a ^ b,
                         _ => unreachable!(),
                     };
                     pc = next_pc;
                 }
-                0x1E => {
+                crate::instruction::opcode::NOT => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     regs[rd] = if ((word >> 8) & 0xF) as u8 == I32_SELECTOR {
@@ -1506,7 +1525,8 @@ impl Module {
                     };
                     pc = next_pc;
                 }
-                0x1F..=0x21 => {
+                crate::instruction::opcode::SHIFT_LEFT
+                    ..=crate::instruction::opcode::SHIFT_RIGHT_SIGNED => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
@@ -1515,45 +1535,72 @@ impl Module {
                         let count = (regs[rb] as u32) & 31;
                         let value = regs[ra] as u32;
                         regs[rd] = match opcode {
-                            0x1F => u64::from(value << count),
-                            0x20 => u64::from(value >> count),
-                            0x21 => ((value as i32) >> count) as u32 as u64,
+                            crate::instruction::opcode::SHIFT_LEFT => u64::from(value << count),
+                            crate::instruction::opcode::SHIFT_RIGHT_UNSIGNED => {
+                                u64::from(value >> count)
+                            }
+                            crate::instruction::opcode::SHIFT_RIGHT_SIGNED => {
+                                ((value as i32) >> count) as u32 as u64
+                            }
                             _ => unreachable!(),
                         };
                     } else {
                         let count = (regs[rb] & 63) as u32;
                         regs[rd] = match opcode {
-                            0x1F => regs[ra] << count,
-                            0x20 => regs[ra] >> count,
-                            0x21 => ((regs[ra] as i64) >> count) as u64,
+                            crate::instruction::opcode::SHIFT_LEFT => regs[ra] << count,
+                            crate::instruction::opcode::SHIFT_RIGHT_UNSIGNED => regs[ra] >> count,
+                            crate::instruction::opcode::SHIFT_RIGHT_SIGNED => {
+                                ((regs[ra] as i64) >> count) as u64
+                            }
                             _ => unreachable!(),
                         };
                     }
                     pc = next_pc;
                 }
-                0x22..=0x24 => {
+                crate::instruction::opcode::SHIFT_LEFT_IMMEDIATE
+                    ..=crate::instruction::opcode::ALU_IMMEDIATE => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let imm = (word >> 4) & 0xFFF;
                     let type4 = (word & 0xF) as u8;
                     regs[rd] = match (opcode, type4) {
-                        (0x22, 0) => regs[ra] << (imm & 63),
-                        (0x22, I32_SELECTOR) => u64::from((regs[ra] as u32) << (imm & 31)),
-                        (0x23, 0) => regs[ra] >> (imm & 63),
-                        (0x23, 1) => ((regs[ra] as i64) >> (imm & 63)) as u64,
-                        (0x23, 4) => u64::from((regs[ra] as u32) >> (imm & 31)),
-                        (0x23, 5) => (((regs[ra] as u32 as i32) >> (imm & 31)) as u32) as u64,
-                        (0x24, 0) => regs[ra] & sign_extend(imm, 12) as u64,
-                        (0x24, 1) => regs[ra] | sign_extend(imm, 12) as u64,
-                        (0x24, 2) => regs[ra] ^ sign_extend(imm, 12) as u64,
-                        (0x24, 4) => u64::from((regs[ra] as u32) & (sign_extend(imm, 12) as u32)),
-                        (0x24, 5) => u64::from((regs[ra] as u32) | (sign_extend(imm, 12) as u32)),
-                        (0x24, 6) => u64::from((regs[ra] as u32) ^ (sign_extend(imm, 12) as u32)),
+                        (instruction::opcode::SHIFT_LEFT_IMMEDIATE, 0) => regs[ra] << (imm & 63),
+                        (instruction::opcode::SHIFT_LEFT_IMMEDIATE, I32_SELECTOR) => {
+                            u64::from((regs[ra] as u32) << (imm & 31))
+                        }
+                        (instruction::opcode::SHIFT_RIGHT_IMMEDIATE, 0) => regs[ra] >> (imm & 63),
+                        (instruction::opcode::SHIFT_RIGHT_IMMEDIATE, 1) => {
+                            ((regs[ra] as i64) >> (imm & 63)) as u64
+                        }
+                        (instruction::opcode::SHIFT_RIGHT_IMMEDIATE, 4) => {
+                            u64::from((regs[ra] as u32) >> (imm & 31))
+                        }
+                        (instruction::opcode::SHIFT_RIGHT_IMMEDIATE, 5) => {
+                            (((regs[ra] as u32 as i32) >> (imm & 31)) as u32) as u64
+                        }
+                        (instruction::opcode::ALU_IMMEDIATE, 0) => {
+                            regs[ra] & sign_extend(imm, 12) as u64
+                        }
+                        (instruction::opcode::ALU_IMMEDIATE, 1) => {
+                            regs[ra] | sign_extend(imm, 12) as u64
+                        }
+                        (instruction::opcode::ALU_IMMEDIATE, 2) => {
+                            regs[ra] ^ sign_extend(imm, 12) as u64
+                        }
+                        (instruction::opcode::ALU_IMMEDIATE, 4) => {
+                            u64::from((regs[ra] as u32) & (sign_extend(imm, 12) as u32))
+                        }
+                        (instruction::opcode::ALU_IMMEDIATE, 5) => {
+                            u64::from((regs[ra] as u32) | (sign_extend(imm, 12) as u32))
+                        }
+                        (instruction::opcode::ALU_IMMEDIATE, 6) => {
+                            u64::from((regs[ra] as u32) ^ (sign_extend(imm, 12) as u32))
+                        }
                         _ => unreachable!(),
                     };
                     pc = next_pc;
                 }
-                0x25 => {
+                crate::instruction::opcode::BIT_COUNT => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     regs[rd] = if ((word >> 8) & 0xF) as u8 == I32_SELECTOR {
@@ -1574,7 +1621,7 @@ impl Module {
                     };
                     pc = next_pc;
                 }
-                0x26 => {
+                crate::instruction::opcode::EXTEND => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let type4 = ((word >> 8) & 0xF) as u8;
@@ -1594,7 +1641,7 @@ impl Module {
                     };
                     pc = next_pc;
                 }
-                0x27 => {
+                crate::instruction::opcode::BITCAST => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let type4 = ((word >> 8) & 0xF) as u8;
@@ -1610,20 +1657,20 @@ impl Module {
                     }
                     pc = next_pc;
                 }
-                0x28 | 0x29 => {
+                crate::instruction::opcode::LOAD | crate::instruction::opcode::STORE => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let displacement = sign_extend((word >> 4) & 0xFFF, 12);
                     let address = checked_address(regs[ra], displacement)?;
                     let (width, signed) = scalar_memory_type((word & 0xF) as u8)?;
-                    if opcode == 0x28 {
+                    if opcode == crate::instruction::opcode::LOAD {
                         regs[rd] = self.load_scalar(address, width, signed)?;
                     } else {
                         self.store_scalar(address, width, regs[rd])?;
                     }
                     pc = next_pc;
                 }
-                0x2A => {
+                crate::instruction::opcode::LOAD_CONSTANT => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let offset = (word & 0x000F_FFFF) as usize;
                     regs[rd] = u64::from_le_bytes(
@@ -1633,19 +1680,24 @@ impl Module {
                     );
                     pc = next_pc;
                 }
-                0x2B => {
+                crate::instruction::opcode::LEA => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     regs[rd] = checked_address(regs[ra], sign_extend((word >> 4) & 0xFFF, 12))?;
                     pc = next_pc;
                 }
-                0x2C..=0x2F => {
+                crate::instruction::opcode::VECTOR_LOAD
+                    ..=crate::instruction::opcode::VECTOR_STORE_ALIGNED => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let displacement = sign_extend((word >> 4) & 0xFFF, 12);
                     let address = checked_address(regs[ra], displacement)?;
-                    if opcode == 0x2C || opcode == 0x2D {
-                        if opcode == 0x2D && !address.is_multiple_of(vector_bytes as u64) {
+                    if opcode == crate::instruction::opcode::VECTOR_LOAD
+                        || opcode == crate::instruction::opcode::VECTOR_LOAD_ALIGNED
+                    {
+                        if opcode == crate::instruction::opcode::VECTOR_LOAD_ALIGNED
+                            && !address.is_multiple_of(vector_bytes as u64)
+                        {
                             return Err(error(if vector_bytes == 16 {
                                 "aligned v128 load address is not 16-byte aligned"
                             } else {
@@ -1656,7 +1708,9 @@ impl Module {
                         vr[rd][..vector_bytes].copy_from_slice(value);
                         vr[rd][vector_bytes..].fill(0);
                     } else {
-                        if opcode == 0x2F && !address.is_multiple_of(vector_bytes as u64) {
+                        if opcode == crate::instruction::opcode::VECTOR_STORE_ALIGNED
+                            && !address.is_multiple_of(vector_bytes as u64)
+                        {
                             return Err(error(if vector_bytes == 16 {
                                 "aligned v128 store address is not 16-byte aligned"
                             } else {
@@ -1667,7 +1721,8 @@ impl Module {
                     }
                     pc = next_pc;
                 }
-                0x31 | 0x32 => {
+                crate::instruction::opcode::VECTOR_LOAD_MASKED
+                | crate::instruction::opcode::VECTOR_STORE_MASKED => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let displacement = sign_extend((word >> 4) & 0xFFF, 12);
@@ -1676,7 +1731,7 @@ impl Module {
                     let width = lane_width(type4)?;
                     for lane in 0..vector_bytes / width {
                         if vr[14][lane * width] == 0 {
-                            if opcode == 0x31 {
+                            if opcode == crate::instruction::opcode::VECTOR_LOAD_MASKED {
                                 let start = lane * width;
                                 vr[rd][start..start + width].fill(0);
                             }
@@ -1685,7 +1740,7 @@ impl Module {
                         let lane_address = address
                             .checked_add((lane * width) as u64)
                             .ok_or_else(|| error("masked vector lane address overflows"))?;
-                        if opcode == 0x31 {
+                        if opcode == crate::instruction::opcode::VECTOR_LOAD_MASKED {
                             let value = self.memory_slice(lane_address, width)?;
                             let start = lane * width;
                             vr[rd][start..start + width].copy_from_slice(value);
@@ -1697,16 +1752,18 @@ impl Module {
                             )?;
                         }
                     }
-                    if opcode == 0x31 {
+                    if opcode == crate::instruction::opcode::VECTOR_LOAD_MASKED {
                         vr[rd][vector_bytes..].fill(0);
                     }
                     pc = next_pc;
                 }
-                0x33..=0x37 => {
+                crate::instruction::opcode::ATOMIC_LOAD
+                    ..=crate::instruction::opcode::ATOMIC_FENCE => {
                     execute_atomic(self, &mut regs, opcode, word)?;
                     pc = next_pc;
                 }
-                0x38..=0x3B => {
+                crate::instruction::opcode::FLOAT_ADD
+                    ..=crate::instruction::opcode::FLOAT_DIVIDE => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
@@ -1721,7 +1778,7 @@ impl Module {
                     )?;
                     pc = next_pc;
                 }
-                0x3C => {
+                crate::instruction::opcode::FLOAT_FMA => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
@@ -1729,7 +1786,7 @@ impl Module {
                     execute_fp_fma(&mut vr, &mut regs, rd, ra, rb, rc, word as u8)?;
                     pc = next_pc;
                 }
-                0x3D => {
+                crate::instruction::opcode::FLOAT_SQRT => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     execute_fp_unary(
@@ -1743,7 +1800,7 @@ impl Module {
                     )?;
                     pc = next_pc;
                 }
-                0x3E => {
+                crate::instruction::opcode::FLOAT_ABS_NEGATE => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let negate = word & 1 != 0;
@@ -1758,7 +1815,8 @@ impl Module {
                     )?;
                     pc = next_pc;
                 }
-                0x3F..=0x41 => {
+                crate::instruction::opcode::FLOAT_COPY_SIGN
+                    ..=crate::instruction::opcode::FLOAT_MAX => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
@@ -1766,7 +1824,7 @@ impl Module {
                     execute_fp_special_binary(&mut vr, &mut regs, opcode, rd, ra, rb, type4)?;
                     pc = next_pc;
                 }
-                0x42 => {
+                crate::instruction::opcode::FLOAT_ROUND => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let round_mode = (word & 0x3) as u8;
@@ -1781,7 +1839,7 @@ impl Module {
                     )?;
                     pc = next_pc;
                 }
-                0x43 => {
+                crate::instruction::opcode::FLOAT_SET_CONDITION => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
@@ -1795,7 +1853,7 @@ impl Module {
                     )?);
                     pc = next_pc;
                 }
-                0x44 => {
+                crate::instruction::opcode::FLOAT_SELECT => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
@@ -1812,7 +1870,7 @@ impl Module {
                     }
                     pc = next_pc;
                 }
-                0x45 => {
+                crate::instruction::opcode::CONVERT_INT_TO_FLOAT => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let type4 = ((word >> 8) & 0xF) as u8;
@@ -1820,13 +1878,13 @@ impl Module {
                     execute_i2f(&mut vr, &mut regs, rd, value, type4, word as u8)?;
                     pc = next_pc;
                 }
-                0x46 => {
+                crate::instruction::opcode::CONVERT_FLOAT_TO_INT => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     regs[rd] = execute_f2i(&vr, &regs, ra, ((word >> 8) & 0xF) as u8, word as u8)?;
                     pc = next_pc;
                 }
-                0x47 => {
+                crate::instruction::opcode::CONVERT_FLOAT_TO_FLOAT => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     execute_f2f(
@@ -1839,7 +1897,7 @@ impl Module {
                     )?;
                     pc = next_pc;
                 }
-                0x4C => {
+                crate::instruction::opcode::VECTOR_MOVE => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let source = vr[ra];
@@ -1847,7 +1905,8 @@ impl Module {
                     vr[rd][vector_bytes..].fill(0);
                     pc = next_pc;
                 }
-                0x4D..=0x50 => {
+                crate::instruction::opcode::VECTOR_ADD
+                    ..=crate::instruction::opcode::VECTOR_DIVIDE => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
@@ -1862,7 +1921,7 @@ impl Module {
                     )?;
                     pc = next_pc;
                 }
-                0x51 => {
+                crate::instruction::opcode::VECTOR_FMA => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
@@ -1870,13 +1929,13 @@ impl Module {
                     execute_vector_fma(&mut vr, rd, ra, rb, rc, word as u8, vector_bytes)?;
                     pc = next_pc;
                 }
-                0x52 => {
+                crate::instruction::opcode::VECTOR_SQRT => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     execute_vector_sqrt(&mut vr, rd, ra, ((word >> 8) & 0xF) as u8, vector_bytes)?;
                     pc = next_pc;
                 }
-                0x53 => {
+                crate::instruction::opcode::VECTOR_ABS_NEGATE => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     execute_vector_sign(
@@ -1889,7 +1948,7 @@ impl Module {
                     )?;
                     pc = next_pc;
                 }
-                0x54 => {
+                crate::instruction::opcode::VECTOR_BITWISE => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
@@ -1917,7 +1976,7 @@ impl Module {
                     vr[rd][vector_bytes..].fill(0);
                     pc = next_pc;
                 }
-                0x55 | 0x56 => {
+                crate::instruction::opcode::VECTOR_MIN | crate::instruction::opcode::VECTOR_MAX => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
@@ -1932,18 +1991,19 @@ impl Module {
                     )?;
                     pc = next_pc;
                 }
-                0x57 => {
+                crate::instruction::opcode::VECTOR_ROUND => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let type4 = ((word >> 8) & 0xF) as u8;
                     execute_vector_round(&mut vr, rd, ra, type4, (word & 0x3) as u8, vector_bytes)?;
                     pc = next_pc;
                 }
-                0x58 | 0x59 => {
+                crate::instruction::opcode::VECTOR_SHIFT_GPR
+                | crate::instruction::opcode::VECTOR_SHIFT_VECTOR => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
-                    let count_source = if opcode == 0x58 {
+                    let count_source = if opcode == crate::instruction::opcode::VECTOR_SHIFT_GPR {
                         VectorShiftCount::Uniform(regs[rb])
                     } else {
                         VectorShiftCount::PerLane(rb)
@@ -1959,7 +2019,7 @@ impl Module {
                     )?;
                     pc = next_pc;
                 }
-                0x5A => {
+                crate::instruction::opcode::VECTOR_COMPARE => {
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
                     execute_vector_compare(
@@ -1972,7 +2032,7 @@ impl Module {
                     )?;
                     pc = next_pc;
                 }
-                0x5B => {
+                crate::instruction::opcode::VECTOR_TAIL_MASK => {
                     let remaining = regs[((word >> 16) & 0xF) as usize] as usize;
                     let type4 = ((word >> 8) & 0xF) as u8;
                     let width = lane_width(type4)?;
@@ -1984,7 +2044,7 @@ impl Module {
                     vr[14][vector_bytes..].fill(0);
                     pc = next_pc;
                 }
-                0x5C => {
+                crate::instruction::opcode::VECTOR_MASK_OPERATION => {
                     let rb = ((word >> 12) & 0xF) as usize;
                     let type4 = ((word >> 8) & 0xF) as u8;
                     let op = (word & 0xFF) as u8;
@@ -2017,7 +2077,7 @@ impl Module {
                     }
                     pc = next_pc;
                 }
-                0x5D => {
+                crate::instruction::opcode::VECTOR_MASK_TEST => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let type4 = ((word >> 8) & 0xF) as u8;
                     let width = lane_width(type4)?;
@@ -2032,7 +2092,7 @@ impl Module {
                     };
                     pc = next_pc;
                 }
-                0x5E => {
+                crate::instruction::opcode::VECTOR_SELECT => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
@@ -2049,7 +2109,7 @@ impl Module {
                     vr[rd][vector_bytes..].fill(0);
                     pc = next_pc;
                 }
-                0x5F => {
+                crate::instruction::opcode::VECTOR_BROADCAST => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let type4 = ((word >> 8) & 0xF) as u8;
@@ -2065,7 +2125,7 @@ impl Module {
                     vr[rd][vector_bytes..].fill(0);
                     pc = next_pc;
                 }
-                0x60 => {
+                crate::instruction::opcode::VECTOR_EXTRACT => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let type4 = ((word >> 8) & 0xF) as u8;
@@ -2079,7 +2139,7 @@ impl Module {
                     }
                     pc = next_pc;
                 }
-                0x61 => {
+                crate::instruction::opcode::VECTOR_INSERT => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
@@ -2097,7 +2157,7 @@ impl Module {
                     vr[rd][vector_bytes..].fill(0);
                     pc = next_pc;
                 }
-                0x64 => {
+                crate::instruction::opcode::VECTOR_REVERSE => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let width = lane_width(((word >> 8) & 0xF) as u8)?;
@@ -2112,9 +2172,11 @@ impl Module {
                         });
                         vector_write_lane(&mut vr, rd, lane, width, value);
                     }
+                    clear_vector_upper(&mut vr, rd, vector_bytes);
                     pc = next_pc;
                 }
-                0x62 | 0x63 => {
+                crate::instruction::opcode::VECTOR_ZIP
+                | crate::instruction::opcode::VECTOR_UNZIP => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
@@ -2130,7 +2192,8 @@ impl Module {
                     )?;
                     pc = next_pc;
                 }
-                0x65 | 0x66 => {
+                crate::instruction::opcode::VECTOR_PERMUTE
+                | crate::instruction::opcode::VECTOR_SHUFFLE => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
@@ -2146,7 +2209,7 @@ impl Module {
                     )?;
                     pc = next_pc;
                 }
-                0x67 => {
+                crate::instruction::opcode::VECTOR_REDUCE => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     execute_vector_reduce(
@@ -2159,7 +2222,8 @@ impl Module {
                     )?;
                     pc = next_pc;
                 }
-                0x68 | 0x69 => {
+                crate::instruction::opcode::VECTOR_CONVERT_INT_TO_FLOAT
+                | crate::instruction::opcode::VECTOR_CONVERT_FLOAT_TO_INT => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     execute_vector_conversion(
@@ -2173,7 +2237,8 @@ impl Module {
                     )?;
                     pc = next_pc;
                 }
-                0x6A | 0x6B => {
+                crate::instruction::opcode::VECTOR_WIDEN
+                | crate::instruction::opcode::VECTOR_NARROW => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
@@ -2189,7 +2254,7 @@ impl Module {
                     )?;
                     pc = next_pc;
                 }
-                0x6C => {
+                crate::instruction::opcode::VECTOR_AVERAGE => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
@@ -2203,7 +2268,7 @@ impl Module {
                     )?;
                     pc = next_pc;
                 }
-                0x6D => {
+                crate::instruction::opcode::VECTOR_GATHER => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
@@ -2243,7 +2308,7 @@ impl Module {
                     vr[rd] = result;
                     pc = next_pc;
                 }
-                0x6E => {
+                crate::instruction::opcode::VECTOR_DOT4 => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
@@ -2251,7 +2316,7 @@ impl Module {
                     execute_vector_dot4(&mut vr, rd, ra, rb, rc, word as u8, vector_bytes)?;
                     pc = next_pc;
                 }
-                0x6F => {
+                crate::instruction::opcode::VECTOR_POPCOUNT => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     execute_vector_popcnt(
@@ -2263,7 +2328,7 @@ impl Module {
                     )?;
                     pc = next_pc;
                 }
-                0x80 => {
+                crate::instruction::opcode::VECTOR_EXTENDED_MULTIPLY => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
@@ -2278,21 +2343,21 @@ impl Module {
                     )?;
                     pc = next_pc;
                 }
-                0x82 => {
+                crate::instruction::opcode::VECTOR_Q15_MULTIPLY => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
                     execute_vector_q15(&mut vr, rd, ra, rb, vector_bytes)?;
                     pc = next_pc;
                 }
-                0x84 => {
+                crate::instruction::opcode::VECTOR_DOT2 => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
                     execute_vector_dot2_i16(&mut vr, rd, ra, rb, vector_bytes)?;
                     pc = next_pc;
                 }
-                0x86 => {
+                crate::instruction::opcode::VECTOR_EXTENDED_ADD_PAIR => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     execute_vector_extadd_pair(
@@ -2304,7 +2369,7 @@ impl Module {
                     )?;
                     pc = next_pc;
                 }
-                0x30 => {
+                crate::instruction::opcode::VECTOR_LOAD_CONSTANT => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let offset = (word & 0x000F_FFFF) as usize;
                     vr[rd][..vector_bytes]
@@ -2312,7 +2377,7 @@ impl Module {
                     vr[rd][vector_bytes..].fill(0);
                     pc = next_pc;
                 }
-                0x49 => {
+                crate::instruction::opcode::BYTE_SWAP => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     regs[rd] = match (word >> 8) & 0xF {
@@ -2322,19 +2387,21 @@ impl Module {
                     };
                     pc = next_pc;
                 }
-                0x48 | 0x7A => pc = next_pc,
-                0x7B | 0x7C => {
+                crate::instruction::opcode::PREFETCH | crate::instruction::opcode::PAUSE => {
+                    pc = next_pc
+                }
+                crate::instruction::opcode::PEXT | crate::instruction::opcode::PDEP => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
-                    regs[rd] = if opcode == 0x7B {
+                    regs[rd] = if opcode == crate::instruction::opcode::PEXT {
                         pext64(regs[ra], regs[rb])
                     } else {
                         pdep64(regs[ra], regs[rb])
                     };
                     pc = next_pc;
                 }
-                0x7D => {
+                crate::instruction::opcode::CRC32C => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
@@ -2343,7 +2410,8 @@ impl Module {
                     regs[rd] = u64::from(crc32c_update(regs[ra] as u32, regs[rb], width));
                     pc = next_pc;
                 }
-                0x4A | 0x4B => {
+                crate::instruction::opcode::ROTATE_LEFT
+                | crate::instruction::opcode::ROTATE_RIGHT => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
@@ -2351,14 +2419,14 @@ impl Module {
                     regs[rd] = if i32_mode {
                         let count = (regs[rb] as u32) & 31;
                         let value = regs[ra] as u32;
-                        u64::from(if opcode == 0x4A {
+                        u64::from(if opcode == crate::instruction::opcode::ROTATE_LEFT {
                             value.rotate_left(count)
                         } else {
                             value.rotate_right(count)
                         })
                     } else {
                         let count = (regs[rb] & 63) as u32;
-                        if opcode == 0x4A {
+                        if opcode == crate::instruction::opcode::ROTATE_LEFT {
                             regs[ra].rotate_left(count)
                         } else {
                             regs[ra].rotate_right(count)
@@ -2366,7 +2434,8 @@ impl Module {
                     };
                     pc = next_pc;
                 }
-                0x70 | 0x71 => {
+                crate::instruction::opcode::LOAD_INDEXED
+                | crate::instruction::opcode::STORE_INDEXED => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
@@ -2378,26 +2447,26 @@ impl Module {
                         .checked_add(displacement)
                         .ok_or_else(|| error("memory address overflows"))?;
                     let (width, signed) = scalar_memory_type(((word >> 8) & 0xF) as u8)?;
-                    if opcode == 0x70 {
+                    if opcode == crate::instruction::opcode::LOAD_INDEXED {
                         regs[rd] = self.load_scalar(address, width, signed)?;
                     } else {
                         self.store_scalar(address, width, regs[rd])?;
                     }
                     pc = next_pc;
                 }
-                0x72 => {
+                crate::instruction::opcode::LEA_GLOBAL => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     regs[rd] = (self.globals.as_ptr() as usize as u64)
                         .checked_add((word & 0x000F_FFFF) as u64)
                         .ok_or_else(|| error("global address overflows"))?;
                     pc = next_pc;
                 }
-                0x73 => {
+                crate::instruction::opcode::LEA_FUNCTION => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     regs[rd] = (word & 0x000F_FFFF) as u64;
                     pc = next_pc;
                 }
-                0x74 => {
+                crate::instruction::opcode::TLS_ADDRESS => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let offset = (word & 0x000F_FFFF) as u64;
                     let base = self.ensure_current_tls()?;
@@ -2406,7 +2475,7 @@ impl Module {
                         .ok_or_else(|| error("TLS address overflows"))?;
                     pc = next_pc;
                 }
-                0x75 => {
+                crate::instruction::opcode::ALU_OVERFLOW => {
                     let rd = ((word >> 20) & 0xF) as usize;
                     let ra = ((word >> 16) & 0xF) as usize;
                     let rb = ((word >> 12) & 0xF) as usize;
@@ -2422,7 +2491,7 @@ impl Module {
                     regs[rc] = u64::from(overflow);
                     pc = next_pc;
                 }
-                0x77 => {
+                crate::instruction::opcode::EXCEPTION_THROW => {
                     let tag_index = (word & 0x000F_FFFF) as usize;
                     let tag = self
                         .program
@@ -2442,7 +2511,7 @@ impl Module {
                         &mut max_frame_depth,
                     )?;
                 }
-                0x78 => {
+                crate::instruction::opcode::EXCEPTION_THROW_REFERENCE => {
                     let ra = ((word >> 16) & 0xF) as usize;
                     let handle = regs[ra];
                     if handle == 0 {
@@ -2462,7 +2531,7 @@ impl Module {
                         &mut max_frame_depth,
                     )?;
                 }
-                0x79 => {
+                crate::instruction::opcode::EXCEPTION_DROP => {
                     let ra = ((word >> 16) & 0xF) as usize;
                     let handle = regs[ra];
                     if handle != 0 && self.live_exceptions.remove(&handle).is_none() {
@@ -3056,10 +3125,10 @@ fn execute_fp_binary(
         let a = read_gpr_fp32(regs, ra);
         let b = read_gpr_fp32(regs, rb);
         let result = match opcode {
-            0x38 => a + b,
-            0x39 => a - b,
-            0x3A => a * b,
-            0x3B => a / b,
+            crate::instruction::opcode::FLOAT_ADD => a + b,
+            crate::instruction::opcode::FLOAT_SUBTRACT => a - b,
+            crate::instruction::opcode::FLOAT_MULTIPLY => a * b,
+            crate::instruction::opcode::FLOAT_DIVIDE => a / b,
             _ => unreachable!(),
         };
         write_gpr_fp32(regs, rd, result);
@@ -3067,10 +3136,10 @@ fn execute_fp_binary(
         let a = read_fp32(vr, ra);
         let b = read_fp32(vr, rb);
         let result = match opcode {
-            0x38 => a + b,
-            0x39 => a - b,
-            0x3A => a * b,
-            0x3B => a / b,
+            crate::instruction::opcode::FLOAT_ADD => a + b,
+            crate::instruction::opcode::FLOAT_SUBTRACT => a - b,
+            crate::instruction::opcode::FLOAT_MULTIPLY => a * b,
+            crate::instruction::opcode::FLOAT_DIVIDE => a / b,
             _ => unreachable!(),
         };
         write_fp32(vr, rd, result);
@@ -3078,10 +3147,10 @@ fn execute_fp_binary(
         let a = read_fp64(vr, ra);
         let b = read_fp64(vr, rb);
         let result = match opcode {
-            0x38 => a + b,
-            0x39 => a - b,
-            0x3A => a * b,
-            0x3B => a / b,
+            crate::instruction::opcode::FLOAT_ADD => a + b,
+            crate::instruction::opcode::FLOAT_SUBTRACT => a - b,
+            crate::instruction::opcode::FLOAT_MULTIPLY => a * b,
+            crate::instruction::opcode::FLOAT_DIVIDE => a / b,
             _ => unreachable!(),
         };
         write_fp64(vr, rd, result);
@@ -3240,9 +3309,9 @@ fn execute_fp_special_binary(
         let a = read_gpr_fp32(regs, ra);
         let b = read_gpr_fp32(regs, rb);
         let result = match opcode {
-            0x3F => a.copysign(b),
-            0x40 => fp_min32(a, b),
-            0x41 => fp_max32(a, b),
+            crate::instruction::opcode::FLOAT_COPY_SIGN => a.copysign(b),
+            crate::instruction::opcode::FLOAT_MIN => fp_min32(a, b),
+            crate::instruction::opcode::FLOAT_MAX => fp_max32(a, b),
             _ => unreachable!(),
         };
         write_gpr_fp32(regs, rd, result);
@@ -3250,9 +3319,9 @@ fn execute_fp_special_binary(
         let a = read_fp32(vr, ra);
         let b = read_fp32(vr, rb);
         let result = match opcode {
-            0x3F => a.copysign(b),
-            0x40 => fp_min32(a, b),
-            0x41 => fp_max32(a, b),
+            crate::instruction::opcode::FLOAT_COPY_SIGN => a.copysign(b),
+            crate::instruction::opcode::FLOAT_MIN => fp_min32(a, b),
+            crate::instruction::opcode::FLOAT_MAX => fp_max32(a, b),
             _ => unreachable!(),
         };
         write_fp32(vr, rd, result);
@@ -3260,9 +3329,9 @@ fn execute_fp_special_binary(
         let a = read_fp64(vr, ra);
         let b = read_fp64(vr, rb);
         let result = match opcode {
-            0x3F => a.copysign(b),
-            0x40 => fp_min64(a, b),
-            0x41 => fp_max64(a, b),
+            crate::instruction::opcode::FLOAT_COPY_SIGN => a.copysign(b),
+            crate::instruction::opcode::FLOAT_MIN => fp_min64(a, b),
+            crate::instruction::opcode::FLOAT_MAX => fp_max64(a, b),
             _ => unreachable!(),
         };
         write_fp64(vr, rd, result);
@@ -3516,7 +3585,7 @@ fn execute_vector_binary(
     vector_bytes: usize,
 ) -> Result<(), KbcError> {
     let width = lane_width(type4)?;
-    if opcode == 0x50 && type4 < 8 {
+    if opcode == crate::instruction::opcode::VECTOR_DIVIDE && type4 < 8 {
         return Err(error("invalid vector binary element type"));
     }
     for lane in 0..vector_bytes / width {
@@ -3524,10 +3593,10 @@ fn execute_vector_binary(
             let a = f32::from_bits(vector_read_lane(vr, ra, lane, width) as u32);
             let b = f32::from_bits(vector_read_lane(vr, rb, lane, width) as u32);
             let result = match opcode {
-                0x4D => a + b,
-                0x4E => a - b,
-                0x4F => a * b,
-                0x50 => a / b,
+                crate::instruction::opcode::VECTOR_ADD => a + b,
+                crate::instruction::opcode::VECTOR_SUBTRACT => a - b,
+                crate::instruction::opcode::VECTOR_MULTIPLY => a * b,
+                crate::instruction::opcode::VECTOR_DIVIDE => a / b,
                 _ => unreachable!(),
             };
             vector_write_lane(vr, rd, lane, width, u64::from(result.to_bits()));
@@ -3535,10 +3604,10 @@ fn execute_vector_binary(
             let a = f64::from_bits(vector_read_lane(vr, ra, lane, width));
             let b = f64::from_bits(vector_read_lane(vr, rb, lane, width));
             let result = match opcode {
-                0x4D => a + b,
-                0x4E => a - b,
-                0x4F => a * b,
-                0x50 => a / b,
+                crate::instruction::opcode::VECTOR_ADD => a + b,
+                crate::instruction::opcode::VECTOR_SUBTRACT => a - b,
+                crate::instruction::opcode::VECTOR_MULTIPLY => a * b,
+                crate::instruction::opcode::VECTOR_DIVIDE => a / b,
                 _ => unreachable!(),
             };
             vector_write_lane(vr, rd, lane, width, result.to_bits());
@@ -3546,9 +3615,9 @@ fn execute_vector_binary(
             let a = vector_read_lane(vr, ra, lane, width);
             let b = vector_read_lane(vr, rb, lane, width);
             let result = match opcode {
-                0x4D => a.wrapping_add(b),
-                0x4E => a.wrapping_sub(b),
-                0x4F => a.wrapping_mul(b),
+                crate::instruction::opcode::VECTOR_ADD => a.wrapping_add(b),
+                crate::instruction::opcode::VECTOR_SUBTRACT => a.wrapping_sub(b),
+                crate::instruction::opcode::VECTOR_MULTIPLY => a.wrapping_mul(b),
                 _ => unreachable!(),
             };
             vector_write_lane(vr, rd, lane, width, result);
@@ -3647,7 +3716,7 @@ fn execute_vector_conversion(
     let signed = flags == 0;
     for lane in 0..vector_bytes / width {
         let value = vector_read_lane(vr, ra, lane, width);
-        let converted = if opcode == 0x68 {
+        let converted = if opcode == crate::instruction::opcode::VECTOR_CONVERT_INT_TO_FLOAT {
             if type4 == 8 {
                 let integer = if signed {
                     (value as u32 as i32) as f32
@@ -3798,7 +3867,7 @@ fn execute_vector_zip(
     for half_index in 0..vector_bytes / 16 {
         let lane_base = half_index * lanes_per_half;
         for lane in 0..lanes_per_half / 2 {
-            if opcode == 0x62 {
+            if opcode == crate::instruction::opcode::VECTOR_ZIP {
                 let source_lane = lane_base + usize::from(half) * (lanes_per_half / 2) + lane;
                 let destination_lane = lane_base + lane * 2;
                 let source_a_start = source_lane * width;
@@ -3838,7 +3907,7 @@ fn execute_vector_permute(
     flags: u8,
     vector_bytes: usize,
 ) -> Result<(), KbcError> {
-    if opcode == 0x65 {
+    if opcode == crate::instruction::opcode::VECTOR_PERMUTE {
         if !matches!(type4, 4..=9) || flags != 0 {
             return Err(error("invalid vector permute type or flags"));
         }
@@ -3973,7 +4042,7 @@ fn execute_vector_widen_narrow(
     flags: u8,
     vector_bytes: usize,
 ) -> Result<(), KbcError> {
-    if opcode == 0x6A {
+    if opcode == crate::instruction::opcode::VECTOR_WIDEN {
         if !matches!(type4, 0..=5 | 8 | 0xA | 0xB) || flags > 1 || rb != 0 {
             return Err(error("invalid vector widening type or flags"));
         }
@@ -4393,7 +4462,7 @@ fn execute_vector_minmax(
                 let a = f32::from_bits(a as u32);
                 let b = f32::from_bits(b as u32);
                 u64::from(
-                    if opcode == 0x55 {
+                    if opcode == crate::instruction::opcode::VECTOR_MIN {
                         fp_min32(a, b)
                     } else {
                         fp_max32(a, b)
@@ -4404,7 +4473,7 @@ fn execute_vector_minmax(
             9 => {
                 let a = f64::from_bits(a);
                 let b = f64::from_bits(b);
-                if opcode == 0x55 {
+                if opcode == crate::instruction::opcode::VECTOR_MIN {
                     fp_min64(a, b)
                 } else {
                     fp_max64(a, b)
@@ -4417,8 +4486,12 @@ fn execute_vector_minmax(
                 let choose_a = if signed {
                     let a = sign_extend_width(a, (width * 8) as u32);
                     let b = sign_extend_width(b, (width * 8) as u32);
-                    if opcode == 0x55 { a <= b } else { a >= b }
-                } else if opcode == 0x55 {
+                    if opcode == crate::instruction::opcode::VECTOR_MIN {
+                        a <= b
+                    } else {
+                        a >= b
+                    }
+                } else if opcode == crate::instruction::opcode::VECTOR_MIN {
                     a <= b
                 } else {
                     a >= b
@@ -5185,7 +5258,7 @@ fn execute_atomic(
     let rc = ((word >> 8) & 0xF) as usize;
     let flags = word as u8;
 
-    if opcode == 0x37 {
+    if opcode == crate::instruction::opcode::ATOMIC_FENCE {
         let order = atomic_order(flags)?;
         if order == Ordering::Relaxed {
             return Err(error("atomic fence cannot use relaxed ordering"));
@@ -5200,7 +5273,7 @@ fn execute_atomic(
     if !address.is_multiple_of(width as u64) {
         return Err(error("atomic memory address is misaligned"));
     }
-    if opcode == 0x33
+    if opcode == crate::instruction::opcode::ATOMIC_LOAD
         && memory_range(
             module.rodata.as_ptr() as usize as u64,
             module.rodata.len(),
@@ -5227,9 +5300,9 @@ fn execute_atomic(
             // The pointer is aligned and in bounds in a stable, 32-byte-aligned guest allocation.
             let atomic = unsafe { <$atomic>::from_ptr(pointer.cast::<$value>()) };
             match opcode {
-                0x33 => regs[rd] = atomic.load(order) as u64,
-                0x34 => atomic.store(regs[rb] as $value, order),
-                0x35 => {
+                crate::instruction::opcode::ATOMIC_LOAD => regs[rd] = atomic.load(order) as u64,
+                crate::instruction::opcode::ATOMIC_STORE => atomic.store(regs[rb] as $value, order),
+                crate::instruction::opcode::ATOMIC_COMPARE_EXCHANGE => {
                     let observed = atomic
                         .compare_exchange(
                             regs[rb] as $value,
@@ -5240,7 +5313,7 @@ fn execute_atomic(
                         .unwrap_or_else(|value| value);
                     regs[rd] = observed as u64;
                 }
-                0x36 => {
+                crate::instruction::opcode::ATOMIC_RMW => {
                     let operand = regs[rb] as $value;
                     let old = match flags >> 5 {
                         0 => atomic.swap(operand, order),

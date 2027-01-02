@@ -26,8 +26,15 @@ pub(crate) fn emit_vector_instruction(
     instruction: Instruction,
 ) -> Result<bool, KbcError> {
     match instruction.opcode {
-        0x68 | 0x69 | 0x6A | 0x6B => conversions::emit_instruction(output, pc, instruction),
-        0x6D => memory::emit_instruction(output, pc, instruction),
+        crate::instruction::opcode::VECTOR_CONVERT_INT_TO_FLOAT
+        | crate::instruction::opcode::VECTOR_CONVERT_FLOAT_TO_INT
+        | crate::instruction::opcode::VECTOR_WIDEN
+        | crate::instruction::opcode::VECTOR_NARROW => {
+            conversions::emit_instruction(output, pc, instruction)
+        }
+        crate::instruction::opcode::VECTOR_GATHER => {
+            memory::emit_instruction(output, pc, instruction)
+        }
         _ => operations::emit_instruction(
             output,
             pc,
@@ -60,11 +67,15 @@ fn add_in_vector_chain(
     }) || next.is_some_and(|op| {
         op.vector_bytes == instruction.vector_bytes
             && match op.opcode {
-                0x32 => op.rd() == instruction.rd(),
-                0x54 => {
+                crate::instruction::opcode::VECTOR_STORE_MASKED => op.rd() == instruction.rd(),
+                crate::instruction::opcode::VECTOR_BITWISE => {
                     op.ra() == instruction.rd() || (op.flags() != 3 && op.rb() == instruction.rd())
                 }
-                0x5E | 0x62 | 0x63 => op.ra() == instruction.rd() || op.rb() == instruction.rd(),
+                crate::instruction::opcode::VECTOR_SELECT
+                | crate::instruction::opcode::VECTOR_ZIP
+                | crate::instruction::opcode::VECTOR_UNZIP => {
+                    op.ra() == instruction.rd() || op.rb() == instruction.rd()
+                }
                 _ => false,
             }
     })

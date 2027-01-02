@@ -13,7 +13,7 @@ fn emit_vector_zip(
     half: u8,
 ) -> Result<(), KbcError> {
     let width = vector_width(type4).ok_or_else(|| KbcError("invalid vector zip type".into()))?;
-    if opcode == 0x62 {
+    if opcode == crate::instruction::opcode::VECTOR_ZIP {
         let suffix = match width {
             1 => "epi8",
             2 => "epi16",
@@ -510,7 +510,7 @@ pub(super) fn emit_instruction(
     let vector_bytes = instruction.vector_bytes;
     let opcode = instruction.opcode;
     match opcode {
-        0x62 | 0x63 => {
+        crate::instruction::opcode::VECTOR_ZIP | crate::instruction::opcode::VECTOR_UNZIP => {
             emit_vector_zip(
                 output,
                 pc,
@@ -522,9 +522,13 @@ pub(super) fn emit_instruction(
                 instruction.flags(),
             )?;
         }
-        0x64 => emit_vector_reverse(output, pc, rd, ra, instruction.type4(), vector_bytes)?,
-        0x65 => emit_vector_permute(output, pc, rd, ra, rb, instruction.type4(), vector_bytes)?,
-        0x66 => {
+        crate::instruction::opcode::VECTOR_REVERSE => {
+            emit_vector_reverse(output, pc, rd, ra, instruction.type4(), vector_bytes)?
+        }
+        crate::instruction::opcode::VECTOR_PERMUTE => {
+            emit_vector_permute(output, pc, rd, ra, rb, instruction.type4(), vector_bytes)?
+        }
+        crate::instruction::opcode::VECTOR_SHUFFLE => {
             let controls = format!("_mm256_loadu_si256((const __m256i *)(const void *)vr[{rb}])");
             let too_large = format!(
                 "_mm256_cmpeq_epi8(_mm256_min_epu8({controls}, _mm256_set1_epi8(16)), _mm256_set1_epi8(16))"
@@ -539,7 +543,7 @@ pub(super) fn emit_instruction(
                 format!("_mm256_shuffle_epi8({source}, {safe_controls})"),
             );
         }
-        0x67 => {
+        crate::instruction::opcode::VECTOR_REDUCE => {
             emit_vector_reduce(
                 output,
                 pc,

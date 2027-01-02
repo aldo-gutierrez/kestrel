@@ -19,7 +19,7 @@ fn emit_vector_conversion(
         ));
     }
     let signed = flags == 0;
-    if opcode == 0x68 && type4 == 8 && signed {
+    if opcode == crate::instruction::opcode::VECTOR_CONVERT_INT_TO_FLOAT && type4 == 8 && signed {
         emit_vector_store(
             output,
             rd,
@@ -29,7 +29,7 @@ fn emit_vector_conversion(
         );
         return Ok(());
     }
-    if opcode == 0x68 && type4 == 8 && !signed {
+    if opcode == crate::instruction::opcode::VECTOR_CONVERT_INT_TO_FLOAT && type4 == 8 && !signed {
         let mut scalar = String::new();
         emit_vector_conversion_scalar(&mut scalar, pc, opcode, rd, ra, type4, flags, width);
         emit_commented_scalar(output, &scalar);
@@ -53,21 +53,21 @@ fn emit_vector_conversion(
         );
         return Ok(());
     }
-    if opcode == 0x68 && type4 == 9 {
+    if opcode == crate::instruction::opcode::VECTOR_CONVERT_INT_TO_FLOAT && type4 == 9 {
         let mut scalar = String::new();
         emit_vector_conversion_scalar(&mut scalar, pc, opcode, rd, ra, type4, flags, width);
         emit_commented_scalar(output, &scalar);
         emit_vector_i64_to_f64(output, pc, rd, ra, signed);
         return Ok(());
     }
-    if opcode == 0x69 && type4 == 8 {
+    if opcode == crate::instruction::opcode::VECTOR_CONVERT_FLOAT_TO_INT && type4 == 8 {
         let mut scalar = String::new();
         emit_vector_conversion_scalar(&mut scalar, pc, opcode, rd, ra, type4, flags, width);
         emit_commented_scalar(output, &scalar);
         emit_vector_f32_to_i32(output, pc, rd, ra, signed);
         return Ok(());
     }
-    if opcode == 0x69 && type4 == 9 {
+    if opcode == crate::instruction::opcode::VECTOR_CONVERT_FLOAT_TO_INT && type4 == 9 {
         let mut scalar = String::new();
         emit_vector_conversion_scalar(&mut scalar, pc, opcode, rd, ra, type4, flags, width);
         emit_commented_scalar(output, &scalar);
@@ -81,7 +81,7 @@ fn emit_vector_conversion(
         32 / width
     )
     .unwrap();
-    if opcode == 0x68 {
+    if opcode == crate::instruction::opcode::VECTOR_CONVERT_INT_TO_FLOAT {
         let expression = match (type4, signed) {
             (8, true) => format!("(float)(int32_t)(uint32_t)kbc_value_{pc}"),
             (8, false) => format!("(float)(uint32_t)kbc_value_{pc}"),
@@ -133,7 +133,7 @@ fn emit_vector_conversion_scalar(
         32 / width
     )
     .unwrap();
-    if opcode == 0x68 {
+    if opcode == crate::instruction::opcode::VECTOR_CONVERT_INT_TO_FLOAT {
         let expression = match (type4, signed) {
             (8, true) => format!("(float)(int32_t)(uint32_t)kbc_value_{pc}"),
             (8, false) => format!("(float)(uint32_t)kbc_value_{pc}"),
@@ -357,7 +357,7 @@ fn emit_vector_widen_narrow(
     flags: u8,
     vector_bytes: usize,
 ) -> Result<(), KbcError> {
-    if opcode == 0x6A {
+    if opcode == crate::instruction::opcode::VECTOR_WIDEN {
         if matches!(type4, 0..=5) {
             let source_width = if type4 <= 1 {
                 1
@@ -763,7 +763,8 @@ pub(super) fn emit_instruction(
     let vector_bytes = instruction.vector_bytes;
     let opcode = instruction.opcode;
     match opcode {
-        0x68 | 0x69 => {
+        crate::instruction::opcode::VECTOR_CONVERT_INT_TO_FLOAT
+        | crate::instruction::opcode::VECTOR_CONVERT_FLOAT_TO_INT => {
             emit_vector_conversion(
                 output,
                 pc,
@@ -774,7 +775,7 @@ pub(super) fn emit_instruction(
                 instruction.flags(),
             )?;
         }
-        0x6A | 0x6B => {
+        crate::instruction::opcode::VECTOR_WIDEN | crate::instruction::opcode::VECTOR_NARROW => {
             emit_vector_widen_narrow(
                 output,
                 pc,

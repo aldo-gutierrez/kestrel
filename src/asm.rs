@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use crate::instruction::mnemonic as m;
 use crate::{KbcError, VerifiedModule};
 
 const HEADER_SIZE: usize = 64;
@@ -1307,24 +1308,24 @@ fn encode_imm12(val: i32, line_no: usize) -> Result<u32, KbcError> {
     Ok((val as u32) & 0xFFF)
 }
 
-fn encode_r3(op: u32, rd: u32, ra: u32, rb: u32, type4: u32, flags: u32) -> u32 {
-    (op << 24) | (rd << 20) | (ra << 16) | (rb << 12) | (type4 << 8) | flags
+fn encode_r3(op: u8, rd: u32, ra: u32, rb: u32, type4: u32, flags: u32) -> u32 {
+    (u32::from(op) << 24) | (rd << 20) | (ra << 16) | (rb << 12) | (type4 << 8) | flags
 }
 
-fn encode_r4(op: u32, rd: u32, ra: u32, rb: u32, rc: u32, flags: u32) -> u32 {
-    (op << 24) | (rd << 20) | (ra << 16) | (rb << 12) | (rc << 8) | flags
+fn encode_r4(op: u8, rd: u32, ra: u32, rb: u32, rc: u32, flags: u32) -> u32 {
+    (u32::from(op) << 24) | (rd << 20) | (ra << 16) | (rb << 12) | (rc << 8) | flags
 }
 
-fn encode_i12(op: u32, rd: u32, ra: u32, imm12: u32, type4: u32) -> u32 {
-    (op << 24) | (rd << 20) | (ra << 16) | ((imm12 & 0xFFF) << 4) | (type4 & 0xF)
+fn encode_i12(op: u8, rd: u32, ra: u32, imm12: u32, type4: u32) -> u32 {
+    (u32::from(op) << 24) | (rd << 20) | (ra << 16) | ((imm12 & 0xFFF) << 4) | (type4 & 0xF)
 }
 
-fn encode_k20(op: u32, rd: u32, imm20: u32) -> u32 {
-    (op << 24) | (rd << 20) | (imm20 & 0x000F_FFFF)
+fn encode_k20(op: u8, rd: u32, imm20: u32) -> u32 {
+    (u32::from(op) << 24) | (rd << 20) | (imm20 & 0x000F_FFFF)
 }
 
-fn encode_j24(op: u32, off24: u32) -> u32 {
-    (op << 24) | (off24 & 0x00FF_FFFF)
+fn encode_j24(op: u8, off24: u32) -> u32 {
+    (u32::from(op) << 24) | (off24 & 0x00FF_FFFF)
 }
 
 fn require_ops<'a>(
@@ -1352,7 +1353,7 @@ fn assemble_instruction(
         Some((mnemonic, rest)) => (mnemonic.trim(), rest.trim()),
         None => (text.trim(), ""),
     };
-    let Some(base_mnemonic) = mnemonic.strip_suffix(".v128") else {
+    let Some(base_mnemonic) = mnemonic.strip_suffix(m::VECTOR_128_SUFFIX) else {
         return assemble_instruction_base(text, pc, labels, ctx, line_no);
     };
     let base_text = if operands.is_empty() {
@@ -1365,14 +1366,23 @@ fn assemble_instruction(
     let Some((base_opcode, 32)) = crate::decode_vector_opcode(opcode) else {
         return Err(err(
             line_no,
-            format!("{base_mnemonic}.v128 is not a vector instruction"),
+            format!(
+                "{base_mnemonic}{} is not a vector instruction",
+                m::VECTOR_128_SUFFIX
+            ),
         ));
     };
     let v128_opcode = match base_opcode {
-        0x80 => 0x81,
-        0x82 => 0x83,
-        0x84 => 0x85,
-        0x86 => 0x87,
+        crate::instruction::opcode::VECTOR_EXTENDED_MULTIPLY => {
+            crate::instruction::opcode::VECTOR_EXTENDED_MULTIPLY_V128
+        }
+        crate::instruction::opcode::VECTOR_Q15_MULTIPLY => {
+            crate::instruction::opcode::VECTOR_Q15_MULTIPLY_V128
+        }
+        crate::instruction::opcode::VECTOR_DOT2 => crate::instruction::opcode::VECTOR_DOT2_V128,
+        crate::instruction::opcode::VECTOR_EXTENDED_ADD_PAIR => {
+            crate::instruction::opcode::VECTOR_EXTENDED_ADD_PAIR_V128
+        }
         _ => base_opcode | 0x80,
     };
     Ok((word & 0x00FF_FFFF) | (u32::from(v128_opcode) << 24))
@@ -1395,68 +1405,80 @@ fn assemble_instruction_base(
     }
 
     match mnemonic {
-        "nop" => {
+        m::NOP => {
             require_ops(&ops, 0, line_no)?;
             Ok(0)
         }
-        "ret" => {
+        m::RET => {
             require_ops(&ops, 0, line_no)?;
-            Ok(encode_j24(0x0A, 0))
+            Ok(encode_j24(crate::instruction::opcode::RETURN, 0))
         }
-        "pause" => {
+        m::PAUSE => {
             require_ops(&ops, 0, line_no)?;
-            Ok(encode_j24(0x7A, 0))
+            Ok(encode_j24(crate::instruction::opcode::PAUSE, 0))
         }
-        "trap" => {
+        m::TRAP => {
             require_ops(&ops, 1, line_no)?;
             let code = parse_u64(ops[0], line_no)? as u32;
-            Ok(encode_k20(0x01, 0, code))
+            Ok(encode_k20(crate::instruction::opcode::TRAP, 0, code))
         }
-        "jmp" => {
+        m::JMP => {
             require_ops(&ops, 1, line_no)?;
             let off = resolve_branch_offset(ops[0], pc, labels, 24, line_no)?;
-            Ok(encode_j24(0x02, off))
+            Ok(encode_j24(crate::instruction::opcode::JMP, off))
         }
-        "br.z" | "br.nz" => {
+        m::BRANCH_ZERO | m::BRANCH_NONZERO => {
             require_ops(&ops, 2, line_no)?;
             let rd = parse_gpr(ops[0], line_no)?;
             let off = resolve_branch_offset(ops[1], pc, labels, 20, line_no)?;
-            let op = if mnemonic == "br.z" { 0x04 } else { 0x05 };
+            let op = if mnemonic == m::BRANCH_ZERO {
+                crate::instruction::opcode::BRANCH_ZERO
+            } else {
+                crate::instruction::opcode::BRANCH_NONZERO
+            };
             Ok(encode_k20(op, rd, off))
         }
-        "call" | "call.tail" => {
+        m::CALL | m::CALL_TAIL => {
             require_ops(&ops, 1, line_no)?;
             let target =
                 resolve_named_or_index(ops[0], ctx.func_names, ctx.func_count, line_no)? as u32;
-            let op = if mnemonic == "call" { 0x07 } else { 0x0E };
+            let op = if mnemonic == m::CALL {
+                crate::instruction::opcode::CALL
+            } else {
+                crate::instruction::opcode::CALL_TAIL
+            };
             Ok(encode_j24(op, target))
         }
-        "call.ind" | "call.ind.tail" => {
-            let op = if mnemonic == "call.ind" { 0x08 } else { 0x0F };
+        m::CALL_INDIRECT | m::CALL_INDIRECT_TAIL => {
+            let op = if mnemonic == m::CALL_INDIRECT {
+                crate::instruction::opcode::CALL_INDIRECT
+            } else {
+                crate::instruction::opcode::CALL_INDIRECT_TAIL
+            };
             match ops.len() {
                 1 => {
                     let ra = parse_gpr(ops[0], line_no)?;
-                    Ok((op << 24) | (ra << 16))
+                    Ok((u32::from(op) << 24) | (ra << 16))
                 }
                 2 => {
                     let ra = parse_gpr(ops[0], line_no)?;
                     let sig = resolve_named_or_index(ops[1], ctx.sig_names, ctx.sig_count, line_no)?
                         as u32;
-                    Ok((op << 24) | (1 << 20) | (ra << 16) | (sig & 0xFFFF))
+                    Ok((u32::from(op) << 24) | (1 << 20) | (ra << 16) | (sig & 0xFFFF))
                 }
                 _ => Err(err(line_no, format!("{mnemonic} expects 1 or 2 operands"))),
             }
         }
-        "call.ffi" => {
+        m::CALL_FFI => {
             require_ops(&ops, 1, line_no)?;
             let idx =
                 resolve_named_or_index(ops[0], ctx.import_names, ctx.import_count, line_no)? as u32;
-            Ok(encode_j24(0x09, idx))
+            Ok(encode_j24(crate::instruction::opcode::CALL_FFI, idx))
         }
-        "select" => {
+        m::SELECT => {
             require_ops(&ops, 4, line_no)?;
             Ok(encode_r4(
-                0x0C,
+                crate::instruction::opcode::SELECT,
                 parse_gpr(ops[0], line_no)?,
                 parse_gpr(ops[1], line_no)?,
                 parse_gpr(ops[2], line_no)?,
@@ -1464,16 +1486,20 @@ fn assemble_instruction_base(
                 0,
             ))
         }
-        "br.table" => {
+        m::BRANCH_TABLE => {
             require_ops(&ops, 2, line_no)?;
             let rd = parse_gpr(ops[0], line_no)?;
             let off = resolve_label_or_usize(ops[1], ctx.rodata_labels, line_no)? as u32;
-            Ok(encode_k20(0x0D, rd, off))
+            Ok(encode_k20(
+                crate::instruction::opcode::BRANCH_TABLE,
+                rd,
+                off,
+            ))
         }
-        "mov" => {
+        m::MOVE => {
             require_ops(&ops, 2, line_no)?;
             Ok(encode_r3(
-                0x10,
+                crate::instruction::opcode::MOVE,
                 parse_gpr(ops[0], line_no)?,
                 parse_gpr(ops[1], line_no)?,
                 0,
@@ -1481,38 +1507,53 @@ fn assemble_instruction_base(
                 0,
             ))
         }
-        "addi" => {
+        m::ADD_IMMEDIATE => {
             require_ops(&ops, 3, line_no)?;
             let imm = encode_imm12(parse_i64(ops[2], line_no)? as i32, line_no)?;
             Ok(encode_i12(
-                0x11,
+                crate::instruction::opcode::ADD_IMMEDIATE,
                 parse_gpr(ops[0], line_no)?,
                 parse_gpr(ops[1], line_no)?,
                 imm,
                 0,
             ))
         }
-        "add" | "sub" | "mul" | "mulh.s" | "mulh.u" | "div.s" | "div.u" | "rem.s" | "rem.u"
-        | "and" | "or" | "xor" | "shl" | "shr.u" | "shr.s" | "rol" | "ror" => {
+        m::ADD
+        | m::SUBTRACT
+        | m::MULTIPLY
+        | m::MULTIPLY_HIGH_SIGNED
+        | m::MULTIPLY_HIGH_UNSIGNED
+        | m::DIVIDE_SIGNED
+        | m::DIVIDE_UNSIGNED
+        | m::REMAINDER_SIGNED
+        | m::REMAINDER_UNSIGNED
+        | m::AND
+        | m::OR
+        | m::XOR
+        | m::SHIFT_LEFT
+        | m::SHIFT_RIGHT_UNSIGNED
+        | m::SHIFT_RIGHT_SIGNED
+        | m::ROTATE_LEFT
+        | m::ROTATE_RIGHT => {
             require_ops(&ops, 3, line_no)?;
             let op = match mnemonic {
-                "add" => 0x12,
-                "sub" => 0x13,
-                "mul" => 0x14,
-                "mulh.s" => 0x15,
-                "mulh.u" => 0x16,
-                "div.s" => 0x17,
-                "div.u" => 0x18,
-                "rem.s" => 0x19,
-                "rem.u" => 0x1A,
-                "and" => 0x1B,
-                "or" => 0x1C,
-                "xor" => 0x1D,
-                "shl" => 0x1F,
-                "shr.u" => 0x20,
-                "shr.s" => 0x21,
-                "rol" => 0x4A,
-                "ror" => 0x4B,
+                m::ADD => crate::instruction::opcode::ADD,
+                m::SUBTRACT => crate::instruction::opcode::SUBTRACT,
+                m::MULTIPLY => crate::instruction::opcode::MULTIPLY,
+                m::MULTIPLY_HIGH_SIGNED => crate::instruction::opcode::MULTIPLY_HIGH_SIGNED,
+                m::MULTIPLY_HIGH_UNSIGNED => crate::instruction::opcode::MULTIPLY_HIGH_UNSIGNED,
+                m::DIVIDE_SIGNED => crate::instruction::opcode::DIVIDE_SIGNED,
+                m::DIVIDE_UNSIGNED => crate::instruction::opcode::DIVIDE_UNSIGNED,
+                m::REMAINDER_SIGNED => crate::instruction::opcode::REMAINDER_SIGNED,
+                m::REMAINDER_UNSIGNED => crate::instruction::opcode::REMAINDER_UNSIGNED,
+                m::AND => crate::instruction::opcode::AND,
+                m::OR => crate::instruction::opcode::OR,
+                m::XOR => crate::instruction::opcode::XOR,
+                m::SHIFT_LEFT => crate::instruction::opcode::SHIFT_LEFT,
+                m::SHIFT_RIGHT_UNSIGNED => crate::instruction::opcode::SHIFT_RIGHT_UNSIGNED,
+                m::SHIFT_RIGHT_SIGNED => crate::instruction::opcode::SHIFT_RIGHT_SIGNED,
+                m::ROTATE_LEFT => crate::instruction::opcode::ROTATE_LEFT,
+                m::ROTATE_RIGHT => crate::instruction::opcode::ROTATE_RIGHT,
                 _ => unreachable!(),
             };
             Ok(encode_r3(
@@ -1524,10 +1565,10 @@ fn assemble_instruction_base(
                 0,
             ))
         }
-        "not" => {
+        m::NOT => {
             require_ops(&ops, 2, line_no)?;
             Ok(encode_r3(
-                0x1E,
+                crate::instruction::opcode::NOT,
                 parse_gpr(ops[0], line_no)?,
                 parse_gpr(ops[1], line_no)?,
                 0,
@@ -1535,18 +1576,27 @@ fn assemble_instruction_base(
                 0,
             ))
         }
-        "shli" | "shri.u" | "shri.s" | "andi" | "ori" | "xori" => {
+        m::SHIFT_LEFT_IMMEDIATE
+        | m::SHIFT_RIGHT_IMMEDIATE_UNSIGNED
+        | m::SHIFT_RIGHT_IMMEDIATE_SIGNED
+        | m::AND_IMMEDIATE
+        | m::OR_IMMEDIATE
+        | m::XOR_IMMEDIATE => {
             require_ops(&ops, 3, line_no)?;
             let (op, type4) = match mnemonic {
-                "shli" => (0x22, 0),
-                "shri.u" => (0x23, 0),
-                "shri.s" => (0x23, 1),
-                "andi" => (0x24, 0),
-                "ori" => (0x24, 1),
-                "xori" => (0x24, 2),
+                m::SHIFT_LEFT_IMMEDIATE => (crate::instruction::opcode::SHIFT_LEFT_IMMEDIATE, 0),
+                m::SHIFT_RIGHT_IMMEDIATE_UNSIGNED => {
+                    (crate::instruction::opcode::SHIFT_RIGHT_IMMEDIATE, 0)
+                }
+                m::SHIFT_RIGHT_IMMEDIATE_SIGNED => {
+                    (crate::instruction::opcode::SHIFT_RIGHT_IMMEDIATE, 1)
+                }
+                m::AND_IMMEDIATE => (crate::instruction::opcode::ALU_IMMEDIATE, 0),
+                m::OR_IMMEDIATE => (crate::instruction::opcode::ALU_IMMEDIATE, 1),
+                m::XOR_IMMEDIATE => (crate::instruction::opcode::ALU_IMMEDIATE, 2),
                 _ => unreachable!(),
             };
-            let imm = if op == 0x24 {
+            let imm = if op == crate::instruction::opcode::ALU_IMMEDIATE {
                 encode_imm12(parse_i64(ops[2], line_no)? as i32, line_no)?
             } else {
                 (parse_u64(ops[2], line_no)? as u32) & 0xFFF
@@ -1559,16 +1609,16 @@ fn assemble_instruction_base(
                 type4,
             ))
         }
-        "clz" | "ctz" | "popcnt" => {
+        m::BIT_COUNT_LEADING_ZERO | m::BIT_COUNT_TRAILING_ZERO | m::BIT_COUNT_POPULATION => {
             require_ops(&ops, 2, line_no)?;
             let flags = match mnemonic {
-                "clz" => 0,
-                "ctz" => 1,
-                "popcnt" => 2,
+                m::BIT_COUNT_LEADING_ZERO => 0,
+                m::BIT_COUNT_TRAILING_ZERO => 1,
+                m::BIT_COUNT_POPULATION => 2,
                 _ => unreachable!(),
             };
             Ok(encode_r3(
-                0x25,
+                crate::instruction::opcode::BIT_COUNT,
                 parse_gpr(ops[0], line_no)?,
                 parse_gpr(ops[1], line_no)?,
                 0,
@@ -1576,10 +1626,14 @@ fn assemble_instruction_base(
                 flags,
             ))
         }
-        "pext" | "pdep" => {
+        m::PEXT | m::PDEP => {
             require_ops(&ops, 3, line_no)?;
             Ok(encode_r3(
-                if mnemonic == "pext" { 0x7B } else { 0x7C },
+                if mnemonic == m::PEXT {
+                    crate::instruction::opcode::PEXT
+                } else {
+                    crate::instruction::opcode::PDEP
+                },
                 parse_gpr(ops[0], line_no)?,
                 parse_gpr(ops[1], line_no)?,
                 parse_gpr(ops[2], line_no)?,
@@ -1587,22 +1641,32 @@ fn assemble_instruction_base(
                 0,
             ))
         }
-        "ld.const" => {
+        m::LOAD_CONSTANT => {
             require_ops(&ops, 2, line_no)?;
             let rd = parse_gpr(ops[0], line_no)?;
             let off = resolve_label_or_usize(ops[1], ctx.rodata_labels, line_no)? as u32;
-            Ok(encode_k20(0x2A, rd, off))
+            Ok(encode_k20(
+                crate::instruction::opcode::LOAD_CONSTANT,
+                rd,
+                off,
+            ))
         }
-        "lea" => {
+        m::LEA => {
             if ops.len() == 2 {
                 let rd = parse_gpr(ops[0], line_no)?;
                 let (ra, imm) = parse_mem_imm(ops[1], line_no)?;
-                Ok(encode_i12(0x2B, rd, ra, encode_imm12(imm, line_no)?, 0))
+                Ok(encode_i12(
+                    crate::instruction::opcode::LEA,
+                    rd,
+                    ra,
+                    encode_imm12(imm, line_no)?,
+                    0,
+                ))
             } else if ops.len() == 3 {
                 let rd = parse_gpr(ops[0], line_no)?;
                 let ra = parse_gpr(ops[1], line_no)?;
                 let imm = encode_imm12(parse_i64(ops[2], line_no)? as i32, line_no)?;
-                Ok(encode_i12(0x2B, rd, ra, imm, 0))
+                Ok(encode_i12(crate::instruction::opcode::LEA, rd, ra, imm, 0))
             } else {
                 Err(err(
                     line_no,
@@ -1610,34 +1674,44 @@ fn assemble_instruction_base(
                 ))
             }
         }
-        "vload" | "vload.a" | "vstore" | "vstore.a" => {
+        m::VECTOR_LOAD | m::VECTOR_LOAD_ALIGNED | m::VECTOR_STORE | m::VECTOR_STORE_ALIGNED => {
             require_ops(&ops, 2, line_no)?;
             let op = match mnemonic {
-                "vload" => 0x2C,
-                "vload.a" => 0x2D,
-                "vstore" => 0x2E,
-                "vstore.a" => 0x2F,
+                m::VECTOR_LOAD => crate::instruction::opcode::VECTOR_LOAD,
+                m::VECTOR_LOAD_ALIGNED => crate::instruction::opcode::VECTOR_LOAD_ALIGNED,
+                m::VECTOR_STORE => crate::instruction::opcode::VECTOR_STORE,
+                m::VECTOR_STORE_ALIGNED => crate::instruction::opcode::VECTOR_STORE_ALIGNED,
                 _ => unreachable!(),
             };
             let rd = parse_vr(ops[0], line_no)?;
             let (ra, imm) = parse_mem_imm(ops[1], line_no)?;
             Ok(encode_i12(op, rd, ra, encode_imm12(imm, line_no)?, 0))
         }
-        "vload.const" => {
+        m::VECTOR_LOAD_CONSTANT => {
             require_ops(&ops, 2, line_no)?;
             let rd = parse_vr(ops[0], line_no)?;
             let off = resolve_label_or_usize(ops[1], ctx.rodata_labels, line_no)? as u32;
-            Ok(encode_k20(0x30, rd, off))
+            Ok(encode_k20(
+                crate::instruction::opcode::VECTOR_LOAD_CONSTANT,
+                rd,
+                off,
+            ))
         }
-        "prefetch" => {
+        m::PREFETCH => {
             require_ops(&ops, 1, line_no)?;
             let (ra, imm) = parse_mem_imm(ops[0], line_no)?;
-            Ok(encode_i12(0x48, 0, ra, encode_imm12(imm, line_no)?, 0))
+            Ok(encode_i12(
+                crate::instruction::opcode::PREFETCH,
+                0,
+                ra,
+                encode_imm12(imm, line_no)?,
+                0,
+            ))
         }
-        "vmov" => {
+        m::VECTOR_MOVE => {
             require_ops(&ops, 2, line_no)?;
             Ok(encode_r3(
-                0x4C,
+                crate::instruction::opcode::VECTOR_MOVE,
                 parse_vr(ops[0], line_no)?,
                 parse_vr(ops[1], line_no)?,
                 0,
@@ -1645,16 +1719,16 @@ fn assemble_instruction_base(
                 0,
             ))
         }
-        "vand" | "vor" | "vxor" => {
+        m::VECTOR_AND | m::VECTOR_OR | m::VECTOR_XOR => {
             require_ops(&ops, 3, line_no)?;
             let flags = match mnemonic {
-                "vand" => 0,
-                "vor" => 1,
-                "vxor" => 2,
+                m::VECTOR_AND => 0,
+                m::VECTOR_OR => 1,
+                m::VECTOR_XOR => 2,
                 _ => unreachable!(),
             };
             Ok(encode_r3(
-                0x54,
+                crate::instruction::opcode::VECTOR_BITWISE,
                 parse_vr(ops[0], line_no)?,
                 parse_vr(ops[1], line_no)?,
                 parse_vr(ops[2], line_no)?,
@@ -1662,10 +1736,10 @@ fn assemble_instruction_base(
                 flags,
             ))
         }
-        "vnot" => {
+        m::VECTOR_NOT => {
             require_ops(&ops, 2, line_no)?;
             Ok(encode_r3(
-                0x54,
+                crate::instruction::opcode::VECTOR_BITWISE,
                 parse_vr(ops[0], line_no)?,
                 parse_vr(ops[1], line_no)?,
                 0,
@@ -1673,10 +1747,10 @@ fn assemble_instruction_base(
                 3,
             ))
         }
-        "vmask.not" => {
+        m::VECTOR_MASK_NOT => {
             require_ops(&ops, 2, line_no)?;
             Ok(encode_r3(
-                0x5C,
+                crate::instruction::opcode::VECTOR_MASK_OPERATION,
                 parse_vr(ops[0], line_no)?,
                 parse_vr(ops[1], line_no)?,
                 0,
@@ -1684,11 +1758,11 @@ fn assemble_instruction_base(
                 3,
             ))
         }
-        "vshuffle128.b" | "vshuffle128.b.strict" | "vshuffle128.b.relaxed" => {
+        m::VECTOR_SHUFFLE | m::VECTOR_SHUFFLE_STRICT | m::VECTOR_SHUFFLE_RELAXED => {
             require_ops(&ops, 3, line_no)?;
-            let flags = u32::from(mnemonic == "vshuffle128.b.relaxed");
+            let flags = u32::from(mnemonic == m::VECTOR_SHUFFLE_RELAXED);
             Ok(encode_r3(
-                0x66,
+                crate::instruction::opcode::VECTOR_SHUFFLE,
                 parse_vr(ops[0], line_no)?,
                 parse_vr(ops[1], line_no)?,
                 parse_vr(ops[2], line_no)?,
@@ -1696,36 +1770,44 @@ fn assemble_instruction_base(
                 flags,
             ))
         }
-        "lea.global" => {
+        m::LEA_GLOBAL => {
             require_ops(&ops, 2, line_no)?;
             let rd = parse_gpr(ops[0], line_no)?;
             let off = resolve_label_or_usize(ops[1], ctx.data_labels, line_no)? as u32;
-            Ok(encode_k20(0x72, rd, off))
+            Ok(encode_k20(crate::instruction::opcode::LEA_GLOBAL, rd, off))
         }
-        "lea.func" => {
+        m::LEA_FUNCTION => {
             require_ops(&ops, 2, line_no)?;
             let rd = parse_gpr(ops[0], line_no)?;
             let idx =
                 resolve_named_or_index(ops[1], ctx.func_names, ctx.func_count, line_no)? as u32;
-            Ok(encode_k20(0x73, rd, idx))
+            Ok(encode_k20(
+                crate::instruction::opcode::LEA_FUNCTION,
+                rd,
+                idx,
+            ))
         }
-        "tls.addr" => {
+        m::TLS_ADDRESS => {
             require_ops(&ops, 2, line_no)?;
             let rd = parse_gpr(ops[0], line_no)?;
             let off = resolve_label_or_usize(ops[1], ctx.tdata_labels, line_no)? as u32;
-            Ok(encode_k20(0x74, rd, off))
+            Ok(encode_k20(crate::instruction::opcode::TLS_ADDRESS, rd, off))
         }
-        "eh.throw" => {
+        m::EXCEPTION_THROW => {
             require_ops(&ops, 1, line_no)?;
             let idx = resolve_named_or_index(ops[0], ctx.tag_names, ctx.tag_count, line_no)? as u32;
-            Ok(encode_k20(0x77, 0, idx))
+            Ok(encode_k20(
+                crate::instruction::opcode::EXCEPTION_THROW,
+                0,
+                idx,
+            ))
         }
-        "eh.throw.ref" | "eh.drop" => {
+        m::EXCEPTION_THROW_REFERENCE | m::EXCEPTION_DROP => {
             require_ops(&ops, 1, line_no)?;
-            let op = if mnemonic == "eh.throw.ref" {
-                0x78
+            let op = if mnemonic == m::EXCEPTION_THROW_REFERENCE {
+                crate::instruction::opcode::EXCEPTION_THROW_REFERENCE
             } else {
-                0x79
+                crate::instruction::opcode::EXCEPTION_DROP
             };
             Ok(encode_r3(op, 0, parse_gpr(ops[0], line_no)?, 0, 0, 0))
         }
@@ -1738,31 +1820,46 @@ fn assemble_i32_instruction(
     ops: &[&str],
     line_no: usize,
 ) -> Result<Option<u32>, KbcError> {
-    let Some(base) = mnemonic.strip_suffix(".i32") else {
+    let Some(base) = mnemonic.strip_suffix(m::I32_SUFFIX) else {
         return Ok(None);
     };
     let word = match base {
-        "add" | "sub" | "mul" | "mulh.s" | "mulh.u" | "div.s" | "div.u" | "rem.s" | "rem.u"
-        | "and" | "or" | "xor" | "shl" | "shr.u" | "shr.s" | "rol" | "ror" => {
+        m::ADD
+        | m::SUBTRACT
+        | m::MULTIPLY
+        | m::MULTIPLY_HIGH_SIGNED
+        | m::MULTIPLY_HIGH_UNSIGNED
+        | m::DIVIDE_SIGNED
+        | m::DIVIDE_UNSIGNED
+        | m::REMAINDER_SIGNED
+        | m::REMAINDER_UNSIGNED
+        | m::AND
+        | m::OR
+        | m::XOR
+        | m::SHIFT_LEFT
+        | m::SHIFT_RIGHT_UNSIGNED
+        | m::SHIFT_RIGHT_SIGNED
+        | m::ROTATE_LEFT
+        | m::ROTATE_RIGHT => {
             require_ops(ops, 3, line_no)?;
             let opcode = match base {
-                "add" => 0x12,
-                "sub" => 0x13,
-                "mul" => 0x14,
-                "mulh.s" => 0x15,
-                "mulh.u" => 0x16,
-                "div.s" => 0x17,
-                "div.u" => 0x18,
-                "rem.s" => 0x19,
-                "rem.u" => 0x1A,
-                "and" => 0x1B,
-                "or" => 0x1C,
-                "xor" => 0x1D,
-                "shl" => 0x1F,
-                "shr.u" => 0x20,
-                "shr.s" => 0x21,
-                "rol" => 0x4A,
-                "ror" => 0x4B,
+                m::ADD => crate::instruction::opcode::ADD,
+                m::SUBTRACT => crate::instruction::opcode::SUBTRACT,
+                m::MULTIPLY => crate::instruction::opcode::MULTIPLY,
+                m::MULTIPLY_HIGH_SIGNED => crate::instruction::opcode::MULTIPLY_HIGH_SIGNED,
+                m::MULTIPLY_HIGH_UNSIGNED => crate::instruction::opcode::MULTIPLY_HIGH_UNSIGNED,
+                m::DIVIDE_SIGNED => crate::instruction::opcode::DIVIDE_SIGNED,
+                m::DIVIDE_UNSIGNED => crate::instruction::opcode::DIVIDE_UNSIGNED,
+                m::REMAINDER_SIGNED => crate::instruction::opcode::REMAINDER_SIGNED,
+                m::REMAINDER_UNSIGNED => crate::instruction::opcode::REMAINDER_UNSIGNED,
+                m::AND => crate::instruction::opcode::AND,
+                m::OR => crate::instruction::opcode::OR,
+                m::XOR => crate::instruction::opcode::XOR,
+                m::SHIFT_LEFT => crate::instruction::opcode::SHIFT_LEFT,
+                m::SHIFT_RIGHT_UNSIGNED => crate::instruction::opcode::SHIFT_RIGHT_UNSIGNED,
+                m::SHIFT_RIGHT_SIGNED => crate::instruction::opcode::SHIFT_RIGHT_SIGNED,
+                m::ROTATE_LEFT => crate::instruction::opcode::ROTATE_LEFT,
+                m::ROTATE_RIGHT => crate::instruction::opcode::ROTATE_RIGHT,
                 _ => unreachable!(),
             };
             encode_r3(
@@ -1774,10 +1871,10 @@ fn assemble_i32_instruction(
                 0,
             )
         }
-        "not" => {
+        m::NOT => {
             require_ops(ops, 2, line_no)?;
             encode_r3(
-                0x1E,
+                crate::instruction::opcode::NOT,
                 parse_gpr(ops[0], line_no)?,
                 parse_gpr(ops[1], line_no)?,
                 0,
@@ -1785,28 +1882,42 @@ fn assemble_i32_instruction(
                 0,
             )
         }
-        "addi" => {
+        m::ADD_IMMEDIATE => {
             require_ops(ops, 3, line_no)?;
             encode_i12(
-                0x11,
+                crate::instruction::opcode::ADD_IMMEDIATE,
                 parse_gpr(ops[0], line_no)?,
                 parse_gpr(ops[1], line_no)?,
                 encode_imm12(parse_i64(ops[2], line_no)? as i32, line_no)?,
                 I32_SELECTOR,
             )
         }
-        "shli" | "shri.u" | "shri.s" | "andi" | "ori" | "xori" => {
+        m::SHIFT_LEFT_IMMEDIATE
+        | m::SHIFT_RIGHT_IMMEDIATE_UNSIGNED
+        | m::SHIFT_RIGHT_IMMEDIATE_SIGNED
+        | m::AND_IMMEDIATE
+        | m::OR_IMMEDIATE
+        | m::XOR_IMMEDIATE => {
             require_ops(ops, 3, line_no)?;
             let (opcode, selector) = match base {
-                "shli" => (0x22, I32_SELECTOR),
-                "shri.u" => (0x23, I32_SELECTOR),
-                "shri.s" => (0x23, I32_SELECTOR + 1),
-                "andi" => (0x24, I32_SELECTOR),
-                "ori" => (0x24, I32_SELECTOR + 1),
-                "xori" => (0x24, I32_SELECTOR + 2),
+                m::SHIFT_LEFT_IMMEDIATE => (
+                    crate::instruction::opcode::SHIFT_LEFT_IMMEDIATE,
+                    I32_SELECTOR,
+                ),
+                m::SHIFT_RIGHT_IMMEDIATE_UNSIGNED => (
+                    crate::instruction::opcode::SHIFT_RIGHT_IMMEDIATE,
+                    I32_SELECTOR,
+                ),
+                m::SHIFT_RIGHT_IMMEDIATE_SIGNED => (
+                    crate::instruction::opcode::SHIFT_RIGHT_IMMEDIATE,
+                    I32_SELECTOR + 1,
+                ),
+                m::AND_IMMEDIATE => (crate::instruction::opcode::ALU_IMMEDIATE, I32_SELECTOR),
+                m::OR_IMMEDIATE => (crate::instruction::opcode::ALU_IMMEDIATE, I32_SELECTOR + 1),
+                m::XOR_IMMEDIATE => (crate::instruction::opcode::ALU_IMMEDIATE, I32_SELECTOR + 2),
                 _ => unreachable!(),
             };
-            let immediate = if opcode == 0x24 {
+            let immediate = if opcode == crate::instruction::opcode::ALU_IMMEDIATE {
                 encode_imm12(parse_i64(ops[2], line_no)? as i32, line_no)?
             } else {
                 (parse_u64(ops[2], line_no)? as u32) & 0xFFF
@@ -1819,15 +1930,15 @@ fn assemble_i32_instruction(
                 selector,
             )
         }
-        "clz" | "ctz" | "popcnt" => {
+        m::BIT_COUNT_LEADING_ZERO | m::BIT_COUNT_TRAILING_ZERO | m::BIT_COUNT_POPULATION => {
             require_ops(ops, 2, line_no)?;
             let operation = match base {
-                "clz" => 0,
-                "ctz" => 1,
+                m::BIT_COUNT_LEADING_ZERO => 0,
+                m::BIT_COUNT_TRAILING_ZERO => 1,
                 _ => 2,
             };
             encode_r3(
-                0x25,
+                crate::instruction::opcode::BIT_COUNT,
                 parse_gpr(ops[0], line_no)?,
                 parse_gpr(ops[1], line_no)?,
                 0,
@@ -1835,11 +1946,11 @@ fn assemble_i32_instruction(
                 operation,
             )
         }
-        typed_set if typed_set.starts_with("set.") => {
+        typed_set if typed_set.starts_with(m::SET_CONDITION) => {
             require_ops(ops, 3, line_no)?;
             let cond = parse_int_cond(&typed_set[4..], line_no)?;
             encode_r3(
-                0x0B,
+                crate::instruction::opcode::SET_CONDITION,
                 parse_gpr(ops[0], line_no)?,
                 parse_gpr(ops[1], line_no)?,
                 parse_gpr(ops[2], line_no)?,
@@ -1860,11 +1971,14 @@ fn assemble_suffixed_instruction(
     line_no: usize,
 ) -> Result<u32, KbcError> {
     // br.f<cond>.<f32|f64>
-    if let Some(rest) = mnemonic.strip_prefix("br.f") {
+    if let Some(rest) = mnemonic.strip_prefix(m::BRANCH_FLOAT) {
         require_ops(ops, 3, line_no)?;
-        let (cond_s, ty_s) = rest
-            .rsplit_once('.')
-            .ok_or_else(|| err(line_no, format!("invalid br.fcond mnemonic {mnemonic}")))?;
+        let (cond_s, ty_s) = rest.rsplit_once('.').ok_or_else(|| {
+            err(
+                line_no,
+                format!("invalid {}cond mnemonic {mnemonic}", m::BRANCH_FLOAT),
+            )
+        })?;
         let cond = parse_fp_cond(cond_s, line_no)?;
         let width_bit = match ty_s {
             "f32" => 0,
@@ -1873,7 +1987,7 @@ fn assemble_suffixed_instruction(
         };
         let off = resolve_branch_offset(ops[2], pc, labels, 12, line_no)?;
         return Ok(encode_i12(
-            0x06,
+            crate::instruction::opcode::BRANCH_FLOAT,
             parse_vr(ops[0], line_no)?,
             parse_vr(ops[1], line_no)?,
             off,
@@ -1881,12 +1995,12 @@ fn assemble_suffixed_instruction(
         ));
     }
     // br.<int_cond>
-    if let Some(cond_s) = mnemonic.strip_prefix("br.") {
+    if let Some(cond_s) = mnemonic.strip_prefix(m::BRANCH_CONDITION) {
         require_ops(ops, 3, line_no)?;
         let cond = parse_int_cond(cond_s, line_no)?;
         let off = resolve_branch_offset(ops[2], pc, labels, 12, line_no)?;
         return Ok(encode_i12(
-            0x03,
+            crate::instruction::opcode::BRANCH,
             parse_gpr(ops[0], line_no)?,
             parse_gpr(ops[1], line_no)?,
             off,
@@ -1894,15 +2008,18 @@ fn assemble_suffixed_instruction(
         ));
     }
     // trap.<int_cond>
-    if let Some(cond_s) = mnemonic.strip_prefix("trap.") {
+    if let Some(cond_s) = mnemonic.strip_prefix(m::TRAP_CONDITION_TYPED) {
         require_ops(ops, 3, line_no)?;
         let cond = parse_int_cond(cond_s, line_no)?;
         let code = parse_u64(ops[2], line_no)? as u32;
         if code > 0xFFF {
-            return Err(err(line_no, "trap.cond code exceeds 12 bits"));
+            return Err(err(
+                line_no,
+                format!("{}cond code exceeds 12 bits", m::TRAP_CONDITION_TYPED),
+            ));
         }
         return Ok(encode_i12(
-            0x76,
+            crate::instruction::opcode::TRAP_CONDITIONAL,
             parse_gpr(ops[0], line_no)?,
             parse_gpr(ops[1], line_no)?,
             code,
@@ -1910,11 +2027,11 @@ fn assemble_suffixed_instruction(
         ));
     }
     // set.<int_cond>
-    if let Some(cond_s) = mnemonic.strip_prefix("set.") {
+    if let Some(cond_s) = mnemonic.strip_prefix(m::SET_CONDITION) {
         require_ops(ops, 3, line_no)?;
         let cond = parse_int_cond(cond_s, line_no)?;
         return Ok(encode_r3(
-            0x0B,
+            crate::instruction::opcode::SET_CONDITION,
             parse_gpr(ops[0], line_no)?,
             parse_gpr(ops[1], line_no)?,
             parse_gpr(ops[2], line_no)?,
@@ -1924,13 +2041,13 @@ fn assemble_suffixed_instruction(
     }
     // sext.<type> / zext.<type>
     if let Some(ty_s) = mnemonic
-        .strip_prefix("sext.")
-        .or_else(|| mnemonic.strip_prefix("zext."))
+        .strip_prefix(m::SIGN_EXTEND_TYPED)
+        .or_else(|| mnemonic.strip_prefix(m::ZERO_EXTEND_TYPED))
     {
         require_ops(ops, 2, line_no)?;
-        let flags = u32::from(mnemonic.starts_with("zext."));
+        let flags = u32::from(mnemonic.starts_with(m::ZERO_EXTEND_TYPED));
         return Ok(encode_r3(
-            0x26,
+            crate::instruction::opcode::EXTEND,
             parse_gpr(ops[0], line_no)?,
             parse_gpr(ops[1], line_no)?,
             0,
@@ -1939,10 +2056,10 @@ fn assemble_suffixed_instruction(
         ));
     }
     // bitcast.g2v.<type> / bitcast.v2g.<type>
-    if let Some(ty_s) = mnemonic.strip_prefix("bitcast.g2v.") {
+    if let Some(ty_s) = mnemonic.strip_prefix(m::BITCAST_GPR_TO_VECTOR_TYPED) {
         require_ops(ops, 2, line_no)?;
         return Ok(encode_r3(
-            0x27,
+            crate::instruction::opcode::BITCAST,
             parse_vr(ops[0], line_no)?,
             parse_gpr(ops[1], line_no)?,
             0,
@@ -1950,10 +2067,10 @@ fn assemble_suffixed_instruction(
             0,
         ));
     }
-    if let Some(ty_s) = mnemonic.strip_prefix("bitcast.v2g.") {
+    if let Some(ty_s) = mnemonic.strip_prefix(m::BITCAST_VECTOR_TO_GPR_TYPED) {
         require_ops(ops, 2, line_no)?;
         return Ok(encode_r3(
-            0x27,
+            crate::instruction::opcode::BITCAST,
             parse_gpr(ops[0], line_no)?,
             parse_vr(ops[1], line_no)?,
             0,
@@ -1963,14 +2080,14 @@ fn assemble_suffixed_instruction(
     }
     // ld.idx.<type> / st.idx.<type>
     if let Some(ty_s) = mnemonic
-        .strip_prefix("ld.idx.")
-        .or_else(|| mnemonic.strip_prefix("st.idx."))
+        .strip_prefix(m::LOAD_INDEXED_TYPED)
+        .or_else(|| mnemonic.strip_prefix(m::STORE_INDEXED_TYPED))
     {
         require_ops(ops, 2, line_no)?;
-        let op = if mnemonic.starts_with("ld.") {
-            0x70
+        let op = if mnemonic.starts_with(m::LOAD_TYPED) {
+            crate::instruction::opcode::LOAD_INDEXED
         } else {
-            0x71
+            crate::instruction::opcode::STORE_INDEXED
         };
         let rd = parse_gpr(ops[0], line_no)?;
         let (ra, rb, scale) = parse_mem_idx(ops[1], line_no)?;
@@ -1985,11 +2102,11 @@ fn assemble_suffixed_instruction(
     }
     // ld.<type> / st.<type>
     if let Some(ty_s) = mnemonic
-        .strip_prefix("ld.")
-        .or_else(|| mnemonic.strip_prefix("st."))
+        .strip_prefix(m::LOAD_TYPED)
+        .or_else(|| mnemonic.strip_prefix(m::STORE_TYPED))
     {
         require_ops(ops, 2, line_no)?;
-        let op = if mnemonic.starts_with("ld.") {
+        let op = if mnemonic.starts_with(m::LOAD_TYPED) {
             0x28
         } else {
             0x29
@@ -2006,11 +2123,11 @@ fn assemble_suffixed_instruction(
     }
     // vload.masked.<type> / vstore.masked.<type>
     if let Some(ty_s) = mnemonic
-        .strip_prefix("vload.masked.")
-        .or_else(|| mnemonic.strip_prefix("vstore.masked."))
+        .strip_prefix(m::VECTOR_LOAD_MASKED_TYPED)
+        .or_else(|| mnemonic.strip_prefix(m::VECTOR_STORE_MASKED_TYPED))
     {
         require_ops(ops, 2, line_no)?;
-        let op = if mnemonic.starts_with("vload.") {
+        let op = if mnemonic.starts_with(m::VECTOR_LOAD_TYPED) {
             0x31
         } else {
             0x32
@@ -2026,11 +2143,11 @@ fn assemble_suffixed_instruction(
         ));
     }
     // atomic.*
-    if let Some(rest) = mnemonic.strip_prefix("atomic.") {
-        if let Some(ord_s) = rest.strip_prefix("fence.") {
+    if let Some(rest) = mnemonic.strip_prefix(m::ATOMIC_TYPED) {
+        if let Some(ord_s) = rest.strip_prefix(m::ATOMIC_FENCE) {
             require_ops(ops, 0, line_no)?;
             return Ok(encode_r3(
-                0x37,
+                crate::instruction::opcode::ATOMIC_FENCE,
                 0,
                 0,
                 0,
@@ -2040,7 +2157,10 @@ fn assemble_suffixed_instruction(
         }
         let parts = rest.split('.').collect::<Vec<_>>();
         if parts.len() != 3 {
-            return Err(err(line_no, format!("invalid atomic mnemonic {mnemonic}")));
+            return Err(err(
+                line_no,
+                format!("invalid {} mnemonic {mnemonic}", m::ATOMIC),
+            ));
         }
         let width = parse_atomic_width(parts[1], line_no)?;
         let order = parse_atomic_order(parts[2], line_no)?;
@@ -2052,11 +2172,11 @@ fn assemble_suffixed_instruction(
                 if imm != 0 {
                     return Err(err(
                         line_no,
-                        "atomic.load does not take an immediate offset",
+                        format!("{}.load does not take an immediate offset", m::ATOMIC),
                     ));
                 }
                 Ok(encode_r3(
-                    0x33,
+                    crate::instruction::opcode::ATOMIC_LOAD,
                     parse_gpr(ops[0], line_no)?,
                     ra,
                     0,
@@ -2070,11 +2190,11 @@ fn assemble_suffixed_instruction(
                 if imm != 0 {
                     return Err(err(
                         line_no,
-                        "atomic.store does not take an immediate offset",
+                        format!("{}.store does not take an immediate offset", m::ATOMIC),
                     ));
                 }
                 Ok(encode_r3(
-                    0x34,
+                    crate::instruction::opcode::ATOMIC_STORE,
                     0,
                     ra,
                     parse_gpr(ops[1], line_no)?,
@@ -2086,10 +2206,13 @@ fn assemble_suffixed_instruction(
                 require_ops(ops, 4, line_no)?;
                 let (ra, imm) = parse_mem_imm(ops[1], line_no)?;
                 if imm != 0 {
-                    return Err(err(line_no, "atomic.cas does not take an immediate offset"));
+                    return Err(err(
+                        line_no,
+                        format!("{}.cas does not take an immediate offset", m::ATOMIC),
+                    ));
                 }
                 Ok(encode_r4(
-                    0x35,
+                    crate::instruction::opcode::ATOMIC_COMPARE_EXCHANGE,
                     parse_gpr(ops[0], line_no)?,
                     ra,
                     parse_gpr(ops[2], line_no)?,
@@ -2101,11 +2224,11 @@ fn assemble_suffixed_instruction(
                 require_ops(ops, 3, line_no)?;
                 let rmw_op = match rmw {
                     "xchg" => 0,
-                    "add" => 1,
-                    "sub" => 2,
-                    "and" => 3,
-                    "or" => 4,
-                    "xor" => 5,
+                    m::ADD => 1,
+                    m::SUBTRACT => 2,
+                    m::AND => 3,
+                    m::OR => 4,
+                    m::XOR => 5,
                     _ => return Err(err(line_no, format!("unknown atomic RMW op {rmw}"))),
                 };
                 let (ra, imm) = parse_mem_imm(ops[1], line_no)?;
@@ -2113,7 +2236,7 @@ fn assemble_suffixed_instruction(
                     return Err(err(line_no, "atomic RMW does not take an immediate offset"));
                 }
                 Ok(encode_r3(
-                    0x36,
+                    crate::instruction::opcode::ATOMIC_RMW,
                     parse_gpr(ops[0], line_no)?,
                     ra,
                     parse_gpr(ops[2], line_no)?,
@@ -2124,10 +2247,10 @@ fn assemble_suffixed_instruction(
         };
     }
     // bswap.<type>
-    if let Some(ty_s) = mnemonic.strip_prefix("bswap.") {
+    if let Some(ty_s) = mnemonic.strip_prefix(m::BYTE_SWAP_TYPED) {
         require_ops(ops, 2, line_no)?;
         return Ok(encode_r3(
-            0x49,
+            crate::instruction::opcode::BYTE_SWAP,
             parse_gpr(ops[0], line_no)?,
             parse_gpr(ops[1], line_no)?,
             0,
@@ -2136,15 +2259,18 @@ fn assemble_suffixed_instruction(
         ));
     }
     // alu.ovf.<add|sub|mul>.<s|u><32|64>
-    if let Some(rest) = mnemonic.strip_prefix("alu.ovf.") {
+    if let Some(rest) = mnemonic.strip_prefix(m::ALU_OVERFLOW_TYPED) {
         require_ops(ops, 4, line_no)?;
-        let (op_s, mode_s) = rest
-            .split_once('.')
-            .ok_or_else(|| err(line_no, format!("invalid alu.ovf mnemonic {mnemonic}")))?;
+        let (op_s, mode_s) = rest.split_once('.').ok_or_else(|| {
+            err(
+                line_no,
+                format!("invalid {} mnemonic {mnemonic}", m::ALU_OVERFLOW),
+            )
+        })?;
         let op_bits = match op_s {
-            "add" => 0,
-            "sub" => 1,
-            "mul" => 2,
+            m::ADD => 0,
+            m::SUBTRACT => 1,
+            m::MULTIPLY => 2,
             _ => return Err(err(line_no, format!("invalid alu.ovf op {op_s}"))),
         };
         let mode_bits = match mode_s {
@@ -2155,7 +2281,7 @@ fn assemble_suffixed_instruction(
             _ => return Err(err(line_no, format!("invalid alu.ovf mode {mode_s}"))),
         };
         return Ok(encode_r4(
-            0x75,
+            crate::instruction::opcode::ALU_OVERFLOW,
             parse_gpr(ops[0], line_no)?,
             parse_gpr(ops[1], line_no)?,
             parse_gpr(ops[2], line_no)?,
@@ -2165,13 +2291,25 @@ fn assemble_suffixed_instruction(
     }
     // Scalar FP binary: fadd/fsub/fmul/fdiv/fcopysign/fmin/fmax.<f32|f64>
     for (prefix, op) in [
-        ("fadd.", 0x38u32),
-        ("fsub.", 0x39),
-        ("fmul.", 0x3A),
-        ("fdiv.", 0x3B),
-        ("fcopysign.", 0x3F),
-        ("fmin.", 0x40),
-        ("fmax.", 0x41),
+        (m::FLOAT_ADD_TYPED, crate::instruction::opcode::FLOAT_ADD),
+        (
+            m::FLOAT_SUBTRACT_TYPED,
+            crate::instruction::opcode::FLOAT_SUBTRACT,
+        ),
+        (
+            m::FLOAT_MULTIPLY_TYPED,
+            crate::instruction::opcode::FLOAT_MULTIPLY,
+        ),
+        (
+            m::FLOAT_DIVIDE_TYPED,
+            crate::instruction::opcode::FLOAT_DIVIDE,
+        ),
+        (
+            m::FLOAT_COPY_SIGN_TYPED,
+            crate::instruction::opcode::FLOAT_COPY_SIGN,
+        ),
+        (m::FLOAT_MIN_TYPED, crate::instruction::opcode::FLOAT_MIN),
+        (m::FLOAT_MAX_TYPED, crate::instruction::opcode::FLOAT_MAX),
     ] {
         if let Some(ty_s) = mnemonic.strip_prefix(prefix) {
             require_ops(ops, 3, line_no)?;
@@ -2192,10 +2330,10 @@ fn assemble_suffixed_instruction(
             return Ok(encode_r3(op, rd, ra, rb, ty, 0));
         }
     }
-    if let Some(ty_s) = mnemonic.strip_prefix("vpopcnt.") {
+    if let Some(ty_s) = mnemonic.strip_prefix(m::VECTOR_POPCOUNT_TYPED) {
         require_ops(ops, 2, line_no)?;
         return Ok(encode_r3(
-            0x6F,
+            crate::instruction::opcode::VECTOR_POPCOUNT,
             parse_vr(ops[0], line_no)?,
             parse_vr(ops[1], line_no)?,
             0,
@@ -2203,14 +2341,14 @@ fn assemble_suffixed_instruction(
             0,
         ));
     }
-    if let Some(ty_s) = mnemonic.strip_prefix("crc32c.") {
+    if let Some(ty_s) = mnemonic.strip_prefix(m::CRC32C_TYPED) {
         require_ops(ops, 3, line_no)?;
         let ty = parse_type4(ty_s, line_no)?;
         if ty > 7 {
             return Err(err(line_no, "crc32c requires an integer width"));
         }
         return Ok(encode_r3(
-            0x7D,
+            crate::instruction::opcode::CRC32C,
             parse_gpr(ops[0], line_no)?,
             parse_gpr(ops[1], line_no)?,
             parse_gpr(ops[2], line_no)?,
@@ -2220,44 +2358,101 @@ fn assemble_suffixed_instruction(
     }
     // Scalar & Vector FMA: fmadd/fmsub/fnmadd/fnmsub.<f32|f64>, vfmadd/...
     for (prefix, op, mode) in [
-        ("fmadd.", 0x3Cu32, 0u32),
-        ("fmsub.", 0x3C, 1),
-        ("fnmadd.", 0x3C, 2),
-        ("fnmsub.", 0x3C, 3),
-        ("vfmadd.", 0x51, 0),
-        ("vfmsub.", 0x51, 1),
-        ("vfnmadd.", 0x51, 2),
-        ("vfnmsub.", 0x51, 3),
+        (
+            m::FLOAT_MULTIPLY_ADD_TYPED,
+            crate::instruction::opcode::FLOAT_FMA,
+            0u32,
+        ),
+        (
+            m::FLOAT_MULTIPLY_SUBTRACT_TYPED,
+            crate::instruction::opcode::FLOAT_FMA,
+            1,
+        ),
+        (
+            m::FLOAT_NEGATIVE_MULTIPLY_ADD_TYPED,
+            crate::instruction::opcode::FLOAT_FMA,
+            2,
+        ),
+        (
+            m::FLOAT_NEGATIVE_MULTIPLY_SUBTRACT_TYPED,
+            crate::instruction::opcode::FLOAT_FMA,
+            3,
+        ),
+        (
+            m::VECTOR_FLOAT_MULTIPLY_ADD_TYPED,
+            crate::instruction::opcode::VECTOR_FMA,
+            0,
+        ),
+        (
+            m::VECTOR_FLOAT_MULTIPLY_SUBTRACT_TYPED,
+            crate::instruction::opcode::VECTOR_FMA,
+            1,
+        ),
+        (
+            m::VECTOR_FLOAT_NEGATIVE_MULTIPLY_ADD_TYPED,
+            crate::instruction::opcode::VECTOR_FMA,
+            2,
+        ),
+        (
+            m::VECTOR_FLOAT_NEGATIVE_MULTIPLY_SUBTRACT_TYPED,
+            crate::instruction::opcode::VECTOR_FMA,
+            3,
+        ),
     ] {
         if let Some(ty_s) = mnemonic.strip_prefix(prefix) {
             require_ops(ops, 4, line_no)?;
             let ty = parse_type4(ty_s, line_no)?;
-            let (rd, ra, rb, rc) = if op == 0x3C && ty == GPR_F32_SELECTOR {
-                (
-                    parse_gpr(ops[0], line_no)?,
-                    parse_gpr(ops[1], line_no)?,
-                    parse_gpr(ops[2], line_no)?,
-                    parse_gpr(ops[3], line_no)?,
-                )
-            } else {
-                (
-                    parse_vr(ops[0], line_no)?,
-                    parse_vr(ops[1], line_no)?,
-                    parse_vr(ops[2], line_no)?,
-                    parse_vr(ops[3], line_no)?,
-                )
-            };
+            let (rd, ra, rb, rc) =
+                if op == crate::instruction::opcode::FLOAT_FMA && ty == GPR_F32_SELECTOR {
+                    (
+                        parse_gpr(ops[0], line_no)?,
+                        parse_gpr(ops[1], line_no)?,
+                        parse_gpr(ops[2], line_no)?,
+                        parse_gpr(ops[3], line_no)?,
+                    )
+                } else {
+                    (
+                        parse_vr(ops[0], line_no)?,
+                        parse_vr(ops[1], line_no)?,
+                        parse_vr(ops[2], line_no)?,
+                        parse_vr(ops[3], line_no)?,
+                    )
+                };
             return Ok(encode_r4(op, rd, ra, rb, rc, (ty << 4) | mode));
         }
     }
     // Scalar FP unary: fsqrt/fabs/fneg.<f32|f64>
     for (prefix, op, flags) in [
-        ("fsqrt.", 0x3Du32, 0u32),
-        ("fabs.", 0x3E, 0),
-        ("fneg.", 0x3E, 1),
-        ("vfsqrt.", 0x52, 0),
-        ("vabs.", 0x53, 0),
-        ("vneg.", 0x53, 1),
+        (
+            m::FLOAT_SQRT_TYPED,
+            crate::instruction::opcode::FLOAT_SQRT,
+            0u32,
+        ),
+        (
+            m::FLOAT_ABS_TYPED,
+            crate::instruction::opcode::FLOAT_ABS_NEGATE,
+            0,
+        ),
+        (
+            m::FLOAT_NEGATE_TYPED,
+            crate::instruction::opcode::FLOAT_ABS_NEGATE,
+            1,
+        ),
+        (
+            m::VECTOR_FLOAT_SQRT_TYPED,
+            crate::instruction::opcode::VECTOR_SQRT,
+            0,
+        ),
+        (
+            m::VECTOR_ABS_TYPED,
+            crate::instruction::opcode::VECTOR_ABS_NEGATE,
+            0,
+        ),
+        (
+            m::VECTOR_NEGATE_TYPED,
+            crate::instruction::opcode::VECTOR_ABS_NEGATE,
+            1,
+        ),
     ] {
         if let Some(ty_s) = mnemonic.strip_prefix(prefix) {
             require_ops(ops, 2, line_no)?;
@@ -2272,26 +2467,33 @@ fn assemble_suffixed_instruction(
     }
     // fround/vfround.<mode>.<f32|f64>
     if let Some(rest) = mnemonic
-        .strip_prefix("fround.")
-        .or_else(|| mnemonic.strip_prefix("vfround."))
+        .strip_prefix(m::FLOAT_ROUND_TYPED)
+        .or_else(|| mnemonic.strip_prefix(m::VECTOR_FLOAT_ROUND_TYPED))
     {
         require_ops(ops, 2, line_no)?;
         let op = if mnemonic.starts_with('v') {
             0x57
         } else {
-            0x42
+            crate::instruction::opcode::FLOAT_ROUND
         };
-        let (mode_s, ty_s) = rest
-            .split_once('.')
-            .ok_or_else(|| err(line_no, format!("invalid round mnemonic {mnemonic}")))?;
+        let (mode_s, ty_s) = rest.split_once('.').ok_or_else(|| {
+            err(
+                line_no,
+                format!("invalid {} mnemonic {mnemonic}", m::FLOAT_ROUND),
+            )
+        })?;
         return Ok(encode_r3(
             op,
-            if op == 0x42 && parse_type4(ty_s, line_no)? == GPR_F32_SELECTOR {
+            if op == crate::instruction::opcode::FLOAT_ROUND
+                && parse_type4(ty_s, line_no)? == GPR_F32_SELECTOR
+            {
                 parse_gpr(ops[0], line_no)?
             } else {
                 parse_vr(ops[0], line_no)?
             },
-            if op == 0x42 && parse_type4(ty_s, line_no)? == GPR_F32_SELECTOR {
+            if op == crate::instruction::opcode::FLOAT_ROUND
+                && parse_type4(ty_s, line_no)? == GPR_F32_SELECTOR
+            {
                 parse_gpr(ops[1], line_no)?
             } else {
                 parse_vr(ops[1], line_no)?
@@ -2302,13 +2504,16 @@ fn assemble_suffixed_instruction(
         ));
     }
     // fset.<cond>.<f32|f64>
-    if let Some(rest) = mnemonic.strip_prefix("fset.") {
+    if let Some(rest) = mnemonic.strip_prefix(m::FLOAT_SET_CONDITION_TYPED) {
         require_ops(ops, 3, line_no)?;
-        let (cond_s, ty_s) = rest
-            .split_once('.')
-            .ok_or_else(|| err(line_no, format!("invalid fset mnemonic {mnemonic}")))?;
+        let (cond_s, ty_s) = rest.split_once('.').ok_or_else(|| {
+            err(
+                line_no,
+                format!("invalid {} mnemonic {mnemonic}", m::FLOAT_SET_CONDITION),
+            )
+        })?;
         return Ok(encode_r3(
-            0x43,
+            crate::instruction::opcode::FLOAT_SET_CONDITION,
             parse_gpr(ops[0], line_no)?,
             if parse_type4(ty_s, line_no)? == GPR_F32_SELECTOR {
                 parse_gpr(ops[1], line_no)?
@@ -2325,11 +2530,11 @@ fn assemble_suffixed_instruction(
         ));
     }
     // fselect.<f32|f64>
-    if let Some(ty_s) = mnemonic.strip_prefix("fselect.") {
+    if let Some(ty_s) = mnemonic.strip_prefix(m::FLOAT_SELECT_TYPED) {
         require_ops(ops, 4, line_no)?;
         let ty = parse_type4(ty_s, line_no)?;
         return Ok(encode_r4(
-            0x44,
+            crate::instruction::opcode::FLOAT_SELECT,
             if ty == GPR_F32_SELECTOR {
                 parse_gpr(ops[0], line_no)?
             } else {
@@ -2350,14 +2555,17 @@ fn assemble_suffixed_instruction(
         ));
     }
     // cvt.i2f.<int>.<fp> / cvt.f2i.sat.<fp>.<int> / cvt.f2f.<fp>
-    if let Some(rest) = mnemonic.strip_prefix("cvt.i2f.") {
+    if let Some(rest) = mnemonic.strip_prefix(m::CONVERT_INT_TO_FLOAT_TYPED) {
         require_ops(ops, 2, line_no)?;
-        let (int_s, fp_s) = rest
-            .split_once('.')
-            .ok_or_else(|| err(line_no, format!("invalid cvt.i2f mnemonic {mnemonic}")))?;
+        let (int_s, fp_s) = rest.split_once('.').ok_or_else(|| {
+            err(
+                line_no,
+                format!("invalid {} mnemonic {mnemonic}", m::CONVERT_INT_TO_FLOAT),
+            )
+        })?;
         let flags = parse_scalar_cvt_int_flags(int_s, line_no)?;
         return Ok(encode_r3(
-            0x45,
+            crate::instruction::opcode::CONVERT_INT_TO_FLOAT,
             if parse_type4(fp_s, line_no)? == GPR_F32_SELECTOR {
                 parse_gpr(ops[0], line_no)?
             } else {
@@ -2369,14 +2577,17 @@ fn assemble_suffixed_instruction(
             flags,
         ));
     }
-    if let Some(rest) = mnemonic.strip_prefix("cvt.f2i.sat.") {
+    if let Some(rest) = mnemonic.strip_prefix(m::CONVERT_FLOAT_TO_INT_TYPED) {
         require_ops(ops, 2, line_no)?;
-        let (fp_s, int_s) = rest
-            .rsplit_once('.')
-            .ok_or_else(|| err(line_no, format!("invalid cvt.f2i.sat mnemonic {mnemonic}")))?;
+        let (fp_s, int_s) = rest.rsplit_once('.').ok_or_else(|| {
+            err(
+                line_no,
+                format!("invalid {} mnemonic {mnemonic}", m::CONVERT_FLOAT_TO_INT),
+            )
+        })?;
         let flags = parse_scalar_cvt_int_flags(int_s, line_no)?;
         return Ok(encode_r3(
-            0x46,
+            crate::instruction::opcode::CONVERT_FLOAT_TO_INT,
             parse_gpr(ops[0], line_no)?,
             if parse_type4(fp_s, line_no)? == GPR_F32_SELECTOR {
                 parse_gpr(ops[1], line_no)?
@@ -2388,19 +2599,19 @@ fn assemble_suffixed_instruction(
             flags,
         ));
     }
-    if let Some(fp_s) = mnemonic.strip_prefix("cvt.f2f.") {
+    if let Some(fp_s) = mnemonic.strip_prefix(m::CONVERT_FLOAT_TO_FLOAT_TYPED) {
         require_ops(ops, 2, line_no)?;
         return match fp_s {
-            "f32.gpr" => Ok(encode_r3(
-                0x47,
+            m::FLOAT_GPR => Ok(encode_r3(
+                crate::instruction::opcode::CONVERT_FLOAT_TO_FLOAT,
                 parse_gpr(ops[0], line_no)?,
                 parse_vr(ops[1], line_no)?,
                 0,
                 GPR_F32_SELECTOR,
                 0,
             )),
-            "gpr.f64" => Ok(encode_r3(
-                0x47,
+            m::CONVERT_FLOAT_TO_GPR => Ok(encode_r3(
+                crate::instruction::opcode::CONVERT_FLOAT_TO_FLOAT,
                 parse_vr(ops[0], line_no)?,
                 parse_gpr(ops[1], line_no)?,
                 0,
@@ -2408,7 +2619,7 @@ fn assemble_suffixed_instruction(
                 1,
             )),
             _ => Ok(encode_r3(
-                0x47,
+                crate::instruction::opcode::CONVERT_FLOAT_TO_FLOAT,
                 parse_vr(ops[0], line_no)?,
                 parse_vr(ops[1], line_no)?,
                 0,
@@ -2419,15 +2630,33 @@ fn assemble_suffixed_instruction(
     }
     // Vector binary: vadd/vsub/vmul/vfdiv/vmin/vmax/vselect/vpermute/vavg.<type>
     for (prefix, op) in [
-        ("vadd.", 0x4Du32),
-        ("vsub.", 0x4E),
-        ("vmul.", 0x4F),
-        ("vfdiv.", 0x50),
-        ("vmin.", 0x55),
-        ("vmax.", 0x56),
-        ("vselect.", 0x5E),
-        ("vpermute.", 0x65),
-        ("vavg.", 0x6C),
+        (m::VECTOR_ADD_TYPED, crate::instruction::opcode::VECTOR_ADD),
+        (
+            m::VECTOR_SUBTRACT_TYPED,
+            crate::instruction::opcode::VECTOR_SUBTRACT,
+        ),
+        (
+            m::VECTOR_MULTIPLY_TYPED,
+            crate::instruction::opcode::VECTOR_MULTIPLY,
+        ),
+        (
+            m::VECTOR_FLOAT_DIVIDE_TYPED,
+            crate::instruction::opcode::VECTOR_DIVIDE,
+        ),
+        (m::VECTOR_MIN_TYPED, crate::instruction::opcode::VECTOR_MIN),
+        (m::VECTOR_MAX_TYPED, crate::instruction::opcode::VECTOR_MAX),
+        (
+            m::VECTOR_SELECT_TYPED,
+            crate::instruction::opcode::VECTOR_SELECT,
+        ),
+        (
+            m::VECTOR_PERMUTE_TYPED,
+            crate::instruction::opcode::VECTOR_PERMUTE,
+        ),
+        (
+            m::VECTOR_AVERAGE_TYPED,
+            crate::instruction::opcode::VECTOR_AVERAGE,
+        ),
     ] {
         if let Some(ty_s) = mnemonic.strip_prefix(prefix) {
             require_ops(ops, 3, line_no)?;
@@ -2443,14 +2672,17 @@ fn assemble_suffixed_instruction(
     }
     // vshift.gpr.<sll|srl|sra>.<type> / vshift.vr.<sll|srl|sra>.<type>
     if let Some(rest) = mnemonic
-        .strip_prefix("vshift.gpr.")
-        .or_else(|| mnemonic.strip_prefix("vshift.vr."))
+        .strip_prefix(m::VECTOR_SHIFT_GPR_TYPED)
+        .or_else(|| mnemonic.strip_prefix(m::VECTOR_SHIFT_VECTOR_TYPED))
     {
         require_ops(ops, 3, line_no)?;
-        let is_gpr = mnemonic.starts_with("vshift.gpr.");
-        let (dir_s, ty_s) = rest
-            .split_once('.')
-            .ok_or_else(|| err(line_no, format!("invalid vshift mnemonic {mnemonic}")))?;
+        let is_gpr = mnemonic.starts_with(m::VECTOR_SHIFT_GPR_TYPED);
+        let (dir_s, ty_s) = rest.split_once('.').ok_or_else(|| {
+            err(
+                line_no,
+                format!("invalid {} mnemonic {mnemonic}", m::VECTOR_SHIFT),
+            )
+        })?;
         let flags = match dir_s {
             "sll" => 0,
             "srl" => 1,
@@ -2463,7 +2695,11 @@ fn assemble_suffixed_instruction(
             parse_vr(ops[2], line_no)?
         };
         return Ok(encode_r3(
-            if is_gpr { 0x58 } else { 0x59 },
+            if is_gpr {
+                crate::instruction::opcode::VECTOR_SHIFT_GPR
+            } else {
+                crate::instruction::opcode::VECTOR_SHIFT_VECTOR
+            },
             parse_vr(ops[0], line_no)?,
             parse_vr(ops[1], line_no)?,
             rb,
@@ -2472,20 +2708,23 @@ fn assemble_suffixed_instruction(
         ));
     }
     // vcmp[.<and|or|xor>].<cond>.<type>
-    if let Some(rest) = mnemonic.strip_prefix("vcmp.") {
+    if let Some(rest) = mnemonic.strip_prefix(m::VECTOR_COMPARE_TYPED) {
         require_ops(ops, 3, line_no)?;
-        let (combine, rest) = if let Some(r) = rest.strip_prefix("and.") {
+        let (combine, rest) = if let Some(r) = rest.strip_prefix(m::AND_TYPED) {
             (1u32, r)
-        } else if let Some(r) = rest.strip_prefix("or.") {
+        } else if let Some(r) = rest.strip_prefix(m::OR_TYPED) {
             (2u32, r)
-        } else if let Some(r) = rest.strip_prefix("xor.") {
+        } else if let Some(r) = rest.strip_prefix(m::XOR_TYPED) {
             (3u32, r)
         } else {
             (0u32, rest)
         };
-        let (cond_s, ty_s) = rest
-            .rsplit_once('.')
-            .ok_or_else(|| err(line_no, format!("invalid vcmp mnemonic {mnemonic}")))?;
+        let (cond_s, ty_s) = rest.rsplit_once('.').ok_or_else(|| {
+            err(
+                line_no,
+                format!("invalid {} mnemonic {mnemonic}", m::VECTOR_COMPARE),
+            )
+        })?;
         let ty = parse_type4(ty_s, line_no)?;
         let cond = if ty >= 8 {
             parse_fp_cond(cond_s, line_no)?
@@ -2493,7 +2732,7 @@ fn assemble_suffixed_instruction(
             parse_int_cond(cond_s, line_no)?
         };
         return Ok(encode_r3(
-            0x5A,
+            crate::instruction::opcode::VECTOR_COMPARE,
             parse_vr(ops[0], line_no)?,
             parse_vr(ops[1], line_no)?,
             parse_vr(ops[2], line_no)?,
@@ -2502,10 +2741,10 @@ fn assemble_suffixed_instruction(
         ));
     }
     // vtail.mask.<type>
-    if let Some(ty_s) = mnemonic.strip_prefix("vtail.mask.") {
+    if let Some(ty_s) = mnemonic.strip_prefix(m::VECTOR_TAIL_MASK_TYPED) {
         require_ops(ops, 2, line_no)?;
         return Ok(encode_r3(
-            0x5B,
+            crate::instruction::opcode::VECTOR_TAIL_MASK,
             parse_vr(ops[0], line_no)?,
             parse_gpr(ops[1], line_no)?,
             0,
@@ -2514,22 +2753,25 @@ fn assemble_suffixed_instruction(
         ));
     }
     // vmask.<and|or|xor|from_gpr|any|all|to_gpr>.<type>
-    if let Some(rest) = mnemonic.strip_prefix("vmask.") {
-        let (op_s, ty_s) = rest
-            .split_once('.')
-            .ok_or_else(|| err(line_no, format!("invalid vmask mnemonic {mnemonic}")))?;
+    if let Some(rest) = mnemonic.strip_prefix(m::VECTOR_MASK_TYPED) {
+        let (op_s, ty_s) = rest.split_once('.').ok_or_else(|| {
+            err(
+                line_no,
+                format!("invalid {} mnemonic {mnemonic}", m::VECTOR_MASK),
+            )
+        })?;
         let ty = parse_type4(ty_s, line_no)?;
         return match op_s {
-            "and" | "or" | "xor" => {
+            m::AND | m::OR | m::XOR => {
                 require_ops(ops, 3, line_no)?;
                 let mode = match op_s {
-                    "and" => 0,
-                    "or" => 1,
-                    "xor" => 2,
+                    m::AND => 0,
+                    m::OR => 1,
+                    m::XOR => 2,
                     _ => unreachable!(),
                 };
                 Ok(encode_r3(
-                    0x5C,
+                    crate::instruction::opcode::VECTOR_MASK_OPERATION,
                     parse_vr(ops[0], line_no)?,
                     parse_vr(ops[1], line_no)?,
                     parse_gpr(ops[2], line_no)?,
@@ -2540,7 +2782,7 @@ fn assemble_suffixed_instruction(
             "from_gpr" => {
                 require_ops(ops, 2, line_no)?;
                 Ok(encode_r3(
-                    0x5C,
+                    crate::instruction::opcode::VECTOR_MASK_OPERATION,
                     parse_vr(ops[0], line_no)?,
                     0,
                     parse_gpr(ops[1], line_no)?,
@@ -2556,31 +2798,52 @@ fn assemble_suffixed_instruction(
                     "to_gpr" => 2,
                     _ => unreachable!(),
                 };
-                Ok(encode_r3(0x5D, parse_gpr(ops[0], line_no)?, 0, 0, ty, mode))
+                Ok(encode_r3(
+                    crate::instruction::opcode::VECTOR_MASK_TEST,
+                    parse_gpr(ops[0], line_no)?,
+                    0,
+                    0,
+                    ty,
+                    mode,
+                ))
             }
             _ => Err(err(line_no, format!("unknown vmask operation {op_s}"))),
         };
     }
     // vbroadcast.<type> vr[rd], ra  OR  vr[rd], vr[ra][lane]
-    if let Some(ty_s) = mnemonic.strip_prefix("vbroadcast.") {
+    if let Some(ty_s) = mnemonic.strip_prefix(m::VECTOR_BROADCAST_TYPED) {
         require_ops(ops, 2, line_no)?;
         let ty = parse_type4(ty_s, line_no)?;
         let rd = parse_vr(ops[0], line_no)?;
         return if ops[1].contains('[') {
             let (ra, lane) = parse_vr_lane(ops[1], line_no)?;
-            Ok(encode_r3(0x5F, rd, ra, 0, ty, 0x80 | (lane & 0x1F)))
+            Ok(encode_r3(
+                crate::instruction::opcode::VECTOR_BROADCAST,
+                rd,
+                ra,
+                0,
+                ty,
+                0x80 | (lane & 0x1F),
+            ))
         } else {
-            Ok(encode_r3(0x5F, rd, parse_gpr(ops[1], line_no)?, 0, ty, 0))
+            Ok(encode_r3(
+                crate::instruction::opcode::VECTOR_BROADCAST,
+                rd,
+                parse_gpr(ops[1], line_no)?,
+                0,
+                ty,
+                0,
+            ))
         };
     }
     // vextract.<type> rd|vr[rd], vr[ra][lane]
-    if let Some(ty_s) = mnemonic.strip_prefix("vextract.") {
+    if let Some(ty_s) = mnemonic.strip_prefix(m::VECTOR_EXTRACT_TYPED) {
         require_ops(ops, 2, line_no)?;
         let ty = parse_type4(ty_s, line_no)?;
         let (ra, lane) = parse_vr_lane(ops[1], line_no)?;
         return if ops[0].starts_with("vr") {
             Ok(encode_r3(
-                0x60,
+                crate::instruction::opcode::VECTOR_EXTRACT,
                 parse_vr(ops[0], line_no)?,
                 ra,
                 0,
@@ -2589,7 +2852,7 @@ fn assemble_suffixed_instruction(
             ))
         } else {
             Ok(encode_r3(
-                0x60,
+                crate::instruction::opcode::VECTOR_EXTRACT,
                 parse_gpr(ops[0], line_no)?,
                 ra,
                 0,
@@ -2599,7 +2862,7 @@ fn assemble_suffixed_instruction(
         };
     }
     // vinsert.<type> vr[rd], vr[ra], rb|vr[rb], lane
-    if let Some(ty_s) = mnemonic.strip_prefix("vinsert.") {
+    if let Some(ty_s) = mnemonic.strip_prefix(m::VECTOR_INSERT_TYPED) {
         require_ops(ops, 4, line_no)?;
         let ty = parse_type4(ty_s, line_no)?;
         let rd = parse_vr(ops[0], line_no)?;
@@ -2607,7 +2870,7 @@ fn assemble_suffixed_instruction(
         let lane = (parse_u64(ops[3], line_no)? as u32) & 0x1F;
         return if ops[2].starts_with("vr") {
             Ok(encode_r3(
-                0x61,
+                crate::instruction::opcode::VECTOR_INSERT,
                 rd,
                 ra,
                 parse_vr(ops[2], line_no)?,
@@ -2616,7 +2879,7 @@ fn assemble_suffixed_instruction(
             ))
         } else {
             Ok(encode_r3(
-                0x61,
+                crate::instruction::opcode::VECTOR_INSERT,
                 rd,
                 ra,
                 parse_gpr(ops[2], line_no)?,
@@ -2627,21 +2890,28 @@ fn assemble_suffixed_instruction(
     }
     // vzip.<lo|hi>.<type> / vunzip.<lo|hi>.<type>
     if let Some(rest) = mnemonic
-        .strip_prefix("vzip.")
-        .or_else(|| mnemonic.strip_prefix("vunzip."))
+        .strip_prefix(m::VECTOR_ZIP_TYPED)
+        .or_else(|| mnemonic.strip_prefix(m::VECTOR_UNZIP_TYPED))
     {
         require_ops(ops, 3, line_no)?;
-        let op = if mnemonic.starts_with("vzip.") {
-            0x62
+        let op = if mnemonic.starts_with(m::VECTOR_ZIP_TYPED) {
+            crate::instruction::opcode::VECTOR_ZIP
         } else {
-            0x63
+            crate::instruction::opcode::VECTOR_UNZIP
         };
-        let (half_s, ty_s) = rest
-            .split_once('.')
-            .ok_or_else(|| err(line_no, format!("invalid vzip/vunzip mnemonic {mnemonic}")))?;
+        let (half_s, ty_s) = rest.split_once('.').ok_or_else(|| {
+            err(
+                line_no,
+                format!(
+                    "invalid {}/{} mnemonic {mnemonic}",
+                    m::VECTOR_ZIP,
+                    m::VECTOR_UNZIP
+                ),
+            )
+        })?;
         let half = match half_s {
-            "lo" => 0,
-            "hi" => 1,
+            m::VECTOR_ZIP_LO => 0,
+            m::VECTOR_ZIP_HI => 1,
             _ => return Err(err(line_no, format!("expected lo or hi, got {half_s}"))),
         };
         return Ok(encode_r3(
@@ -2654,10 +2924,10 @@ fn assemble_suffixed_instruction(
         ));
     }
     // vreverse.<type>
-    if let Some(ty_s) = mnemonic.strip_prefix("vreverse.") {
+    if let Some(ty_s) = mnemonic.strip_prefix(m::VECTOR_REVERSE_TYPED) {
         require_ops(ops, 2, line_no)?;
         return Ok(encode_r3(
-            0x64,
+            crate::instruction::opcode::VECTOR_REVERSE,
             parse_vr(ops[0], line_no)?,
             parse_vr(ops[1], line_no)?,
             0,
@@ -2666,22 +2936,25 @@ fn assemble_suffixed_instruction(
         ));
     }
     // vreduce.<op>.<type>
-    if let Some(rest) = mnemonic.strip_prefix("vreduce.") {
+    if let Some(rest) = mnemonic.strip_prefix(m::VECTOR_REDUCE_TYPED) {
         require_ops(ops, 2, line_no)?;
-        let (op_s, ty_s) = rest
-            .split_once('.')
-            .ok_or_else(|| err(line_no, format!("invalid vreduce mnemonic {mnemonic}")))?;
+        let (op_s, ty_s) = rest.split_once('.').ok_or_else(|| {
+            err(
+                line_no,
+                format!("invalid {} mnemonic {mnemonic}", m::VECTOR_REDUCE),
+            )
+        })?;
         let flags = match op_s {
-            "add" => 0,
+            m::ADD => 0,
             "min" => 1,
             "max" => 2,
-            "and" => 3,
-            "or" => 4,
-            "xor" => 5,
+            m::AND => 3,
+            m::OR => 4,
+            m::XOR => 5,
             _ => return Err(err(line_no, format!("unknown vreduce op {op_s}"))),
         };
         return Ok(encode_r3(
-            0x67,
+            crate::instruction::opcode::VECTOR_REDUCE,
             parse_vr(ops[0], line_no)?,
             parse_vr(ops[1], line_no)?,
             0,
@@ -2691,18 +2964,21 @@ fn assemble_suffixed_instruction(
     }
     // vcvt.i2f.<s|u>.<f32|f64> / vcvt.f2i.sat.<s|u>.<f32|f64>
     if let Some(rest) = mnemonic
-        .strip_prefix("vcvt.i2f.")
-        .or_else(|| mnemonic.strip_prefix("vcvt.f2i.sat."))
+        .strip_prefix(m::VECTOR_CONVERT_INT_TO_FLOAT_TYPED)
+        .or_else(|| mnemonic.strip_prefix(m::VECTOR_CONVERT_FLOAT_TO_INT_TYPED))
     {
         require_ops(ops, 2, line_no)?;
-        let op = if mnemonic.starts_with("vcvt.i2f.") {
-            0x68
+        let op = if mnemonic.starts_with(m::VECTOR_CONVERT_INT_TO_FLOAT_TYPED) {
+            crate::instruction::opcode::VECTOR_CONVERT_INT_TO_FLOAT
         } else {
-            0x69
+            crate::instruction::opcode::VECTOR_CONVERT_FLOAT_TO_INT
         };
-        let (sign_s, fp_s) = rest
-            .split_once('.')
-            .ok_or_else(|| err(line_no, format!("invalid vcvt mnemonic {mnemonic}")))?;
+        let (sign_s, fp_s) = rest.split_once('.').ok_or_else(|| {
+            err(
+                line_no,
+                format!("invalid {} mnemonic {mnemonic}", m::VECTOR_CONVERT),
+            )
+        })?;
         let flags = match sign_s {
             "s" => 0,
             "u" => 1,
@@ -2718,18 +2994,21 @@ fn assemble_suffixed_instruction(
         ));
     }
     // vcvt.widen.<lo|hi>.<type>
-    if let Some(rest) = mnemonic.strip_prefix("vcvt.widen.") {
+    if let Some(rest) = mnemonic.strip_prefix(m::VECTOR_CONVERT_WIDEN_TYPED) {
         require_ops(ops, 2, line_no)?;
-        let (half_s, ty_s) = rest
-            .split_once('.')
-            .ok_or_else(|| err(line_no, format!("invalid vcvt.widen mnemonic {mnemonic}")))?;
+        let (half_s, ty_s) = rest.split_once('.').ok_or_else(|| {
+            err(
+                line_no,
+                format!("invalid {} mnemonic {mnemonic}", m::VECTOR_CONVERT_WIDEN),
+            )
+        })?;
         let half = match half_s {
-            "lo" => 0,
-            "hi" => 1,
+            m::VECTOR_ZIP_LO => 0,
+            m::VECTOR_ZIP_HI => 1,
             _ => return Err(err(line_no, format!("expected lo or hi, got {half_s}"))),
         };
         return Ok(encode_r3(
-            0x6A,
+            crate::instruction::opcode::VECTOR_WIDEN,
             parse_vr(ops[0], line_no)?,
             parse_vr(ops[1], line_no)?,
             0,
@@ -2737,10 +3016,10 @@ fn assemble_suffixed_instruction(
             half,
         ));
     }
-    if mnemonic == "vq15mulr.sat.i16" {
+    if mnemonic == m::VECTOR_Q15_MULTIPLY {
         require_ops(ops, 3, line_no)?;
         return Ok(encode_r3(
-            0x82,
+            crate::instruction::opcode::VECTOR_Q15_MULTIPLY,
             parse_vr(ops[0], line_no)?,
             parse_vr(ops[1], line_no)?,
             parse_vr(ops[2], line_no)?,
@@ -2748,10 +3027,10 @@ fn assemble_suffixed_instruction(
             0,
         ));
     }
-    if mnemonic == "vdot2.i16.s" {
+    if mnemonic == m::VECTOR_DOT2 {
         require_ops(ops, 3, line_no)?;
         return Ok(encode_r3(
-            0x84,
+            crate::instruction::opcode::VECTOR_DOT2,
             parse_vr(ops[0], line_no)?,
             parse_vr(ops[1], line_no)?,
             parse_vr(ops[2], line_no)?,
@@ -2759,11 +3038,17 @@ fn assemble_suffixed_instruction(
             0,
         ));
     }
-    if let Some(rest) = mnemonic.strip_prefix("vextadd.pair.") {
+    if let Some(rest) = mnemonic.strip_prefix(m::VECTOR_EXTENDED_ADD_PAIR_TYPED) {
         require_ops(ops, 2, line_no)?;
-        let (sign, ty) = rest
-            .split_once('.')
-            .ok_or_else(|| err(line_no, format!("invalid vextadd mnemonic {mnemonic}")))?;
+        let (sign, ty) = rest.split_once('.').ok_or_else(|| {
+            err(
+                line_no,
+                format!(
+                    "invalid {} mnemonic {mnemonic}",
+                    m::VECTOR_EXTENDED_ADD_PAIR
+                ),
+            )
+        })?;
         let type4 = match (sign, ty) {
             ("s", "i8") => 0,
             ("u", "i8") => 1,
@@ -2772,12 +3057,15 @@ fn assemble_suffixed_instruction(
             _ => {
                 return Err(err(
                     line_no,
-                    "vextadd.pair supports signed/unsigned i8 and i16 inputs",
+                    format!(
+                        "{} supports signed/unsigned i8 and i16 inputs",
+                        m::VECTOR_EXTENDED_ADD_PAIR
+                    ),
                 ));
             }
         };
         return Ok(encode_r3(
-            0x86,
+            crate::instruction::opcode::VECTOR_EXTENDED_ADD_PAIR,
             parse_vr(ops[0], line_no)?,
             parse_vr(ops[1], line_no)?,
             0,
@@ -2786,25 +3074,34 @@ fn assemble_suffixed_instruction(
         ));
     }
     // vextmul.<lo|hi>.<signed|unsigned source type>
-    if let Some(rest) = mnemonic.strip_prefix("vextmul.") {
+    if let Some(rest) = mnemonic.strip_prefix(m::VECTOR_EXTENDED_MULTIPLY_TYPED) {
         require_ops(ops, 3, line_no)?;
-        let (half_s, ty_s) = rest
-            .split_once('.')
-            .ok_or_else(|| err(line_no, format!("invalid vextmul mnemonic {mnemonic}")))?;
+        let (half_s, ty_s) = rest.split_once('.').ok_or_else(|| {
+            err(
+                line_no,
+                format!(
+                    "invalid {} mnemonic {mnemonic}",
+                    m::VECTOR_EXTENDED_MULTIPLY
+                ),
+            )
+        })?;
         let half = match half_s {
-            "lo" => 0,
-            "hi" => 1,
+            m::VECTOR_ZIP_LO => 0,
+            m::VECTOR_ZIP_HI => 1,
             _ => return Err(err(line_no, format!("expected lo or hi, got {half_s}"))),
         };
         let type4 = parse_type4(ty_s, line_no)?;
         if type4 > 5 {
             return Err(err(
                 line_no,
-                "vextmul supports only i8/u8, i16/u16, and i32/u32",
+                format!(
+                    "{} supports only i8/u8, i16/u16, and i32/u32",
+                    m::VECTOR_EXTENDED_MULTIPLY
+                ),
             ));
         }
         return Ok(encode_r3(
-            0x80,
+            crate::instruction::opcode::VECTOR_EXTENDED_MULTIPLY,
             parse_vr(ops[0], line_no)?,
             parse_vr(ops[1], line_no)?,
             parse_vr(ops[2], line_no)?,
@@ -2813,7 +3110,7 @@ fn assemble_suffixed_instruction(
         ));
     }
     // vcvt.narrow.<wrap|sat>.<int> / vcvt.narrow.<f64|f16|bf16>
-    if let Some(rest) = mnemonic.strip_prefix("vcvt.narrow.") {
+    if let Some(rest) = mnemonic.strip_prefix(m::VECTOR_NARROW_TYPED) {
         require_ops(ops, 3, line_no)?;
         let (ty, flags) = match rest {
             "f64" => (9, 0),
@@ -2821,7 +3118,10 @@ fn assemble_suffixed_instruction(
             "bf16" => (8, 1),
             _ => {
                 let (mode_s, ty_s) = rest.split_once('.').ok_or_else(|| {
-                    err(line_no, format!("invalid vcvt.narrow mnemonic {mnemonic}"))
+                    err(
+                        line_no,
+                        format!("invalid {} mnemonic {mnemonic}", m::VECTOR_NARROW),
+                    )
                 })?;
                 let flags = match mode_s {
                     "wrap" => 0,
@@ -2832,7 +3132,7 @@ fn assemble_suffixed_instruction(
             }
         };
         return Ok(encode_r3(
-            0x6B,
+            crate::instruction::opcode::VECTOR_NARROW,
             parse_vr(ops[0], line_no)?,
             parse_vr(ops[1], line_no)?,
             parse_vr(ops[2], line_no)?,
@@ -2841,16 +3141,19 @@ fn assemble_suffixed_instruction(
         ));
     }
     // vgather.<type>.<s|u>[.masked] vr[rd], [ra + vr[rb] * scale]
-    if let Some(rest) = mnemonic.strip_prefix("vgather.") {
+    if let Some(rest) = mnemonic.strip_prefix(m::VECTOR_GATHER_TYPED) {
         require_ops(ops, 2, line_no)?;
         let (masked, rest) = if let Some(r) = rest.strip_suffix(".masked") {
             (4u32, r)
         } else {
             (0u32, rest)
         };
-        let (ty_s, sign_s) = rest
-            .split_once('.')
-            .ok_or_else(|| err(line_no, format!("invalid vgather mnemonic {mnemonic}")))?;
+        let (ty_s, sign_s) = rest.split_once('.').ok_or_else(|| {
+            err(
+                line_no,
+                format!("invalid {} mnemonic {mnemonic}", m::VECTOR_GATHER),
+            )
+        })?;
         let unsigned = match sign_s {
             "s" => 0u32,
             "u" => 8u32,
@@ -2864,7 +3167,7 @@ fn assemble_suffixed_instruction(
         let rd = parse_vr(ops[0], line_no)?;
         let (ra, rb, scale) = parse_mem_vidx(ops[1], line_no)?;
         return Ok(encode_r3(
-            0x6D,
+            crate::instruction::opcode::VECTOR_GATHER,
             rd,
             ra,
             rb,
@@ -2873,11 +3176,14 @@ fn assemble_suffixed_instruction(
         ));
     }
     // vdot4.<s8s8|u8u8|u8s8>.<wrap|sat> vr[rd], vr[ra], vr[rb], vr[rc]
-    if let Some(rest) = mnemonic.strip_prefix("vdot4.") {
+    if let Some(rest) = mnemonic.strip_prefix(m::VECTOR_DOT4_TYPED) {
         require_ops(ops, 4, line_no)?;
-        let (mode_s, ovf_s) = rest
-            .split_once('.')
-            .ok_or_else(|| err(line_no, format!("invalid vdot4 mnemonic {mnemonic}")))?;
+        let (mode_s, ovf_s) = rest.split_once('.').ok_or_else(|| {
+            err(
+                line_no,
+                format!("invalid {} mnemonic {mnemonic}", m::VECTOR_DOT4),
+            )
+        })?;
         let mode = match mode_s {
             "s8s8" => 0u32,
             "u8u8" => 1u32,
@@ -2890,7 +3196,7 @@ fn assemble_suffixed_instruction(
             _ => return Err(err(line_no, format!("invalid vdot4 overflow {ovf_s}"))),
         };
         return Ok(encode_r4(
-            0x6E,
+            crate::instruction::opcode::VECTOR_DOT4,
             parse_vr(ops[0], line_no)?,
             parse_vr(ops[1], line_no)?,
             parse_vr(ops[2], line_no)?,

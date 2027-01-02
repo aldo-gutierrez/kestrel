@@ -18,7 +18,7 @@ pub(super) fn emit(
     let vector_bytes = instruction.vector_bytes;
     let opcode = instruction.opcode;
     match opcode {
-        0x28 | 0x29 => {
+        crate::instruction::opcode::LOAD | crate::instruction::opcode::STORE => {
             let displacement = sign_extend((word >> 4) & 0xFFF, 12);
             let (width, is_signed) = memory_type((word & 0xF) as u8).ok_or_else(|| {
                 unsupported(function_index, pc, opcode, "invalid scalar memory type")
@@ -28,7 +28,7 @@ pub(super) fn emit(
                 "    uint64_t kbc_addr_{pc} = kbc_addr_add(r[{ra}], ({displacement}LL));"
             )
             .unwrap();
-            if opcode == 0x28 {
+            if opcode == crate::instruction::opcode::LOAD {
                 writeln!(
                     output,
                     "    r[{rd}] = kbc_load(kbc_addr_{pc}, {width}u, {is_signed});"
@@ -38,7 +38,7 @@ pub(super) fn emit(
                 writeln!(output, "    kbc_store(kbc_addr_{pc}, {width}u, r[{rd}]);").unwrap();
             }
         }
-        0x2A => {
+        crate::instruction::opcode::LOAD_CONSTANT => {
             let offset = (word & 0x000F_FFFF) as usize;
             let bytes = module.rodata.get(offset..offset + 8).ok_or_else(|| {
                 unsupported(function_index, pc, opcode, "constant is out of bounds")
@@ -46,7 +46,7 @@ pub(super) fn emit(
             let value = u64::from_le_bytes(bytes.try_into().expect("8-byte slice"));
             writeln!(output, "    r[{rd}] = UINT64_C(0x{value:016X});").unwrap();
         }
-        0x2B => {
+        crate::instruction::opcode::LEA => {
             let displacement = sign_extend((word >> 4) & 0xFFF, 12);
             writeln!(
                 output,
@@ -54,10 +54,11 @@ pub(super) fn emit(
             )
             .unwrap();
         }
-        0x2C..=0x2F => {
+        crate::instruction::opcode::VECTOR_LOAD
+            ..=crate::instruction::opcode::VECTOR_STORE_ALIGNED => {
             crate::aot_vector::emit_vector_instruction(output, function_index, pc, instruction)?;
         }
-        0x30 => {
+        crate::instruction::opcode::VECTOR_LOAD_CONSTANT => {
             let offset = (word & 0x000F_FFFF) as usize;
             let bytes = module
                 .rodata
@@ -85,7 +86,8 @@ pub(super) fn emit(
                 .unwrap();
             }
         }
-        0x31 | 0x32 => {
+        crate::instruction::opcode::VECTOR_LOAD_MASKED
+        | crate::instruction::opcode::VECTOR_STORE_MASKED => {
             let displacement = sign_extend((word >> 4) & 0xFFF, 12);
             let type4 = (word & 0xF) as u8;
             let width = vector_width(type4).ok_or_else(|| {
@@ -113,11 +115,11 @@ pub(super) fn emit(
                     vector_bytes,
                 );
             }
-            if opcode == 0x31 {
+            if opcode == crate::instruction::opcode::VECTOR_LOAD_MASKED {
                 crate::aot_vector::emit_clear_upper(output, rd, vector_bytes);
             }
         }
-        0x70 | 0x71 => {
+        crate::instruction::opcode::LOAD_INDEXED | crate::instruction::opcode::STORE_INDEXED => {
             let scale = word & 0x3;
             let type4 = ((word >> 8) & 0xF) as u8;
             let (width, is_signed) = memory_type(type4).ok_or_else(|| {
@@ -128,7 +130,7 @@ pub(super) fn emit(
                 "    uint64_t kbc_addr_{pc} = kbc_addr_index(r[{ra}], r[{rb}], {scale}u);"
             )
             .unwrap();
-            if opcode == 0x70 {
+            if opcode == crate::instruction::opcode::LOAD_INDEXED {
                 writeln!(
                     output,
                     "    r[{rd}] = kbc_load(kbc_addr_{pc}, {width}u, {is_signed});"
@@ -138,7 +140,7 @@ pub(super) fn emit(
                 writeln!(output, "    kbc_store(kbc_addr_{pc}, {width}u, r[{rd}]);").unwrap();
             }
         }
-        0x72 => {
+        crate::instruction::opcode::LEA_GLOBAL => {
             let offset = (word & 0x000F_FFFF) as usize;
             writeln!(
                 output,
@@ -146,7 +148,7 @@ pub(super) fn emit(
             )
             .unwrap();
         }
-        0x73 => {
+        crate::instruction::opcode::LEA_FUNCTION => {
             let target = (word & 0x000F_FFFF) as usize;
             if target >= module.program.functions.len() {
                 return Err(unsupported(
@@ -158,7 +160,7 @@ pub(super) fn emit(
             }
             writeln!(output, "    r[{rd}] = UINT64_C({target});").unwrap();
         }
-        0x74 => {
+        crate::instruction::opcode::TLS_ADDRESS => {
             let offset = word & 0x000F_FFFF;
             writeln!(
                 output,

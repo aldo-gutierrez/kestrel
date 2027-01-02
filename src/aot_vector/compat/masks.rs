@@ -179,10 +179,10 @@ pub(super) fn emit_instruction(
     let vector_bytes = instruction.vector_bytes;
     let opcode = instruction.opcode;
     match opcode {
-        0x5A => {
+        crate::instruction::opcode::VECTOR_COMPARE => {
             emit_vector_compare(output, pc, ra, rb, instruction.type4(), instruction.flags())?;
         }
-        0x5B => {
+        crate::instruction::opcode::VECTOR_TAIL_MASK => {
             let type4 = instruction.type4();
             let width = vector_width(type4)
                 .ok_or_else(|| unsupported(function_index, pc, opcode, "invalid tail-mask type"))?;
@@ -212,10 +212,10 @@ pub(super) fn emit_instruction(
             };
             emit_vector_store(output, 14, format!("{compare}({count_set}, {index_set})"));
         }
-        0x5C => {
+        crate::instruction::opcode::VECTOR_MASK_OPERATION => {
             emit_vector_mask_operation(output, pc, rb, instruction.type4(), instruction.flags())?
         }
-        0x5D => {
+        crate::instruction::opcode::VECTOR_MASK_TEST => {
             let type4 = instruction.type4();
             let width = vector_width(type4)
                 .ok_or_else(|| unsupported(function_index, pc, opcode, "invalid mask-test type"))?;
@@ -242,7 +242,7 @@ pub(super) fn emit_instruction(
             )
             .unwrap();
         }
-        0x5E => {
+        crate::instruction::opcode::VECTOR_SELECT => {
             let mask = "_mm256_loadu_si256((const __m256i *)(const void *)vr[14])";
             let lhs = format!("_mm256_loadu_si256((const __m256i *)(const void *)vr[{ra}])");
             let rhs = format!("_mm256_loadu_si256((const __m256i *)(const void *)vr[{rb}])");
@@ -252,7 +252,7 @@ pub(super) fn emit_instruction(
                 format!("_mm256_blendv_epi8({rhs}, {lhs}, {mask})"),
             );
         }
-        0x5F => {
+        crate::instruction::opcode::VECTOR_BROADCAST => {
             let type4 = instruction.type4();
             let width = vector_width(type4).ok_or_else(|| {
                 unsupported(function_index, pc, opcode, "invalid vector broadcast type")
@@ -274,7 +274,7 @@ pub(super) fn emit_instruction(
                 emit_broadcast_value(output, rd, type4, width, value);
             }
         }
-        0x60 => {
+        crate::instruction::opcode::VECTOR_EXTRACT => {
             let type4 = instruction.type4();
             let width = vector_width(type4).ok_or_else(|| {
                 unsupported(function_index, pc, opcode, "invalid vector extract type")
@@ -299,7 +299,7 @@ pub(super) fn emit_instruction(
                 writeln!(output, "    kbc_vwrite(vr[{rd}], 0u, {width}u, {value});").unwrap();
             }
         }
-        0x61 => {
+        crate::instruction::opcode::VECTOR_INSERT => {
             let type4 = instruction.type4();
             let width = vector_width(type4).ok_or_else(|| {
                 unsupported(function_index, pc, opcode, "invalid vector insert type")

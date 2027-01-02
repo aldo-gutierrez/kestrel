@@ -13,7 +13,7 @@ fn emit_vector_binary(
 ) -> Result<(), KbcError> {
     let width =
         vector_width(type4).ok_or_else(|| KbcError("invalid vector binary element type".into()))?;
-    if opcode == 0x50 && type4 < 8 {
+    if opcode == crate::instruction::opcode::VECTOR_DIVIDE && type4 < 8 {
         return Err(KbcError("invalid vector divide element type".into()));
     }
     if type4 >= 8 {
@@ -24,10 +24,10 @@ fn emit_vector_binary(
             "_mm256_castpd_si256"
         };
         let operation = match opcode {
-            0x4D => "add",
-            0x4E => "sub",
-            0x4F => "mul",
-            0x50 => "div",
+            crate::instruction::opcode::VECTOR_ADD => "add",
+            crate::instruction::opcode::VECTOR_SUBTRACT => "sub",
+            crate::instruction::opcode::VECTOR_MULTIPLY => "mul",
+            crate::instruction::opcode::VECTOR_DIVIDE => "div",
             _ => unreachable!(),
         };
         emit_vector_store(
@@ -39,9 +39,9 @@ fn emit_vector_binary(
                 if type4 == 8 { "float" } else { "double" },
             ),
         );
-    } else if opcode == 0x4F && width == 1 {
+    } else if opcode == crate::instruction::opcode::VECTOR_MULTIPLY && width == 1 {
         emit_vector_mul_i8(output, pc, rd, ra, rb, width);
-    } else if opcode == 0x4F && width == 8 {
+    } else if opcode == crate::instruction::opcode::VECTOR_MULTIPLY && width == 8 {
         emit_vector_mul_i64(output, pc, rd, ra, rb, width);
     } else {
         let suffix = match width {
@@ -52,9 +52,9 @@ fn emit_vector_binary(
             _ => unreachable!(),
         };
         let operation = match opcode {
-            0x4D => "add",
-            0x4E => "sub",
-            0x4F => "mullo",
+            crate::instruction::opcode::VECTOR_ADD => "add",
+            crate::instruction::opcode::VECTOR_SUBTRACT => "sub",
+            crate::instruction::opcode::VECTOR_MULTIPLY => "mullo",
             _ => unreachable!(),
         };
         emit_vector_store(
@@ -80,9 +80,9 @@ fn emit_vector_binary_scalar(
     opcode: u8,
 ) {
     let operation = match opcode {
-        0x4D => format!("kbc_a_{pc} + kbc_b_{pc}"),
-        0x4E => format!("kbc_a_{pc} - kbc_b_{pc}"),
-        0x4F => format!("kbc_a_{pc} * kbc_b_{pc}"),
+        crate::instruction::opcode::VECTOR_ADD => format!("kbc_a_{pc} + kbc_b_{pc}"),
+        crate::instruction::opcode::VECTOR_SUBTRACT => format!("kbc_a_{pc} - kbc_b_{pc}"),
+        crate::instruction::opcode::VECTOR_MULTIPLY => format!("kbc_a_{pc} * kbc_b_{pc}"),
         _ => unreachable!(),
     };
     writeln!(
@@ -352,7 +352,11 @@ fn emit_vector_minmax(
             (4, false) => "epu32",
             _ => unreachable!(),
         };
-        let operation = if opcode == 0x55 { "min" } else { "max" };
+        let operation = if opcode == crate::instruction::opcode::VECTOR_MIN {
+            "min"
+        } else {
+            "max"
+        };
         emit_vector_store(
             output,
             rd,
@@ -367,12 +371,20 @@ fn emit_vector_minmax(
         let condition = if signed {
             format!(
                 "kbc_vsign(kbc_a_{pc}, 64u) {} kbc_vsign(kbc_b_{pc}, 64u)",
-                if opcode == 0x55 { "<=" } else { ">=" }
+                if opcode == crate::instruction::opcode::VECTOR_MIN {
+                    "<="
+                } else {
+                    ">="
+                }
             )
         } else {
             format!(
                 "kbc_a_{pc} {} kbc_b_{pc}",
-                if opcode == 0x55 { "<=" } else { ">=" }
+                if opcode == crate::instruction::opcode::VECTOR_MIN {
+                    "<="
+                } else {
+                    ">="
+                }
             )
         };
         writeln!(
@@ -405,7 +417,7 @@ fn emit_vector_minmax(
                 format!("_mm256_xor_si256({rhs}, {sign})"),
             )
         };
-        let (compare_left, compare_right) = if opcode == 0x55 {
+        let (compare_left, compare_right) = if opcode == crate::instruction::opcode::VECTOR_MIN {
             (compare_lhs, compare_rhs)
         } else {
             (compare_rhs, compare_lhs)
@@ -435,7 +447,11 @@ fn emit_vector_minmax_scalar(
     type4: u8,
     width: usize,
 ) {
-    let operation = if opcode == 0x55 { "min" } else { "max" };
+    let operation = if opcode == crate::instruction::opcode::VECTOR_MIN {
+        "min"
+    } else {
+        "max"
+    };
     writeln!(
         output,
         "    for (unsigned kbc_lane_{pc} = 0; kbc_lane_{pc} < {}u; ++kbc_lane_{pc}) {{\n\
@@ -492,8 +508,16 @@ fn emit_vector_fp_minmax(
             "_CMP_EQ_OQ",
         )
     };
-    let intrinsic = if opcode == 0x55 { "min" } else { "max" };
-    let zero_operation = if opcode == 0x55 { "or" } else { "and" };
+    let intrinsic = if opcode == crate::instruction::opcode::VECTOR_MIN {
+        "min"
+    } else {
+        "max"
+    };
+    let zero_operation = if opcode == crate::instruction::opcode::VECTOR_MIN {
+        "or"
+    } else {
+        "and"
+    };
     writeln!(
         output,
         "    const {vector_type} kbc_fp_a_{pc} = _mm256_loadu_{suffix}((const {scalar_type} *)(const void *)vr[{ra}]);\n\
@@ -529,7 +553,7 @@ fn emit_vector_shift(
         vector_width(type4).ok_or_else(|| KbcError("invalid vector shift element type".into()))?;
     let arithmetic = operation == 2;
     let left = operation == 0;
-    if opcode == 0x58 && width == 8 && arithmetic {
+    if opcode == crate::instruction::opcode::VECTOR_SHIFT_GPR && width == 8 && arithmetic {
         let mut scalar = String::new();
         emit_vector_shift_scalar(&mut scalar, pc, opcode, rd, ra, rb, width, left, arithmetic);
         emit_commented_scalar(output, &scalar);
@@ -548,7 +572,7 @@ fn emit_vector_shift(
             rd,
             format!("_mm256_or_si256(kbc_shift_logical_{pc}, kbc_shift_fill_{pc})"),
         );
-    } else if opcode == 0x58 && width > 1 {
+    } else if opcode == crate::instruction::opcode::VECTOR_SHIFT_GPR && width > 1 {
         let suffix = match width {
             2 => "epi16",
             4 => "epi32",
@@ -569,7 +593,7 @@ fn emit_vector_shift(
             rd,
             format!("{intrinsic}({}, {count})", emit_vector_load(ra)),
         );
-    } else if opcode == 0x59 && width == 4 {
+    } else if opcode == crate::instruction::opcode::VECTOR_SHIFT_VECTOR && width == 4 {
         let suffix = if left {
             "sllv"
         } else if arithmetic {
@@ -587,7 +611,8 @@ fn emit_vector_shift(
             rd,
             format!("_mm256_{suffix}_epi32({}, {counts})", emit_vector_load(ra)),
         );
-    } else if opcode == 0x59 && width == 8 && !arithmetic {
+    } else if opcode == crate::instruction::opcode::VECTOR_SHIFT_VECTOR && width == 8 && !arithmetic
+    {
         let suffix = if left { "sllv" } else { "srlv" };
         let counts = format!(
             "_mm256_and_si256({}, _mm256_set1_epi64x({}))",
@@ -599,7 +624,8 @@ fn emit_vector_shift(
             rd,
             format!("_mm256_{suffix}_epi64({}, {counts})", emit_vector_load(ra)),
         );
-    } else if opcode == 0x59 && width == 8 && arithmetic {
+    } else if opcode == crate::instruction::opcode::VECTOR_SHIFT_VECTOR && width == 8 && arithmetic
+    {
         let mut scalar = String::new();
         emit_vector_shift_scalar(&mut scalar, pc, opcode, rd, ra, rb, width, left, arithmetic);
         emit_commented_scalar(output, &scalar);
@@ -636,7 +662,7 @@ fn emit_vector_shift_scalar(
     left: bool,
     arithmetic: bool,
 ) {
-    let count = if opcode == 0x58 {
+    let count = if opcode == crate::instruction::opcode::VECTOR_SHIFT_GPR {
         format!("(r[{rb}] & {}u)", width * 8 - 1)
     } else {
         format!(
@@ -1226,12 +1252,12 @@ pub(super) fn emit_instruction(
     let vector_bytes = instruction.vector_bytes;
     let opcode = instruction.opcode;
     match opcode {
-        0x4C => emit_vector_copy(output, rd, ra),
-        0x4D..=0x50 => {
+        crate::instruction::opcode::VECTOR_MOVE => emit_vector_copy(output, rd, ra),
+        crate::instruction::opcode::VECTOR_ADD..=crate::instruction::opcode::VECTOR_DIVIDE => {
             let type4 = instruction.type4();
             emit_vector_binary(output, pc, opcode, rd, ra, rb, type4)?;
         }
-        0x51 => {
+        crate::instruction::opcode::VECTOR_FMA => {
             let rc = ((word >> 8) & 0xF) as usize;
             let type4 = ((word >> 4) & 0xF) as u8;
             let flags = (word & 0xF) as u8;
@@ -1245,7 +1271,7 @@ pub(super) fn emit_instruction(
             }
             emit_vector_fma(output, pc, rd, ra, rb, rc, type4, flags)?;
         }
-        0x52 => {
+        crate::instruction::opcode::VECTOR_SQRT => {
             let type4 = instruction.type4();
             let (load, store, sqrt) = match type4 {
                 8 => (
@@ -1270,12 +1296,12 @@ pub(super) fn emit_instruction(
             let intrinsic = format!("{sqrt}({load})");
             writeln!(output, "    {}", store.replace("{}", &intrinsic)).unwrap();
         }
-        0x53 => {
+        crate::instruction::opcode::VECTOR_ABS_NEGATE => {
             let type4 = instruction.type4();
             let negate = word & 1 != 0;
             emit_vector_sign(output, pc, rd, ra, type4, negate)?;
         }
-        0x54 => {
+        crate::instruction::opcode::VECTOR_BITWISE => {
             let expression = match word & 0x3 {
                 0 => format!(
                     "_mm256_and_si256(_mm256_loadu_si256((const __m256i *)(const void *)vr[{ra}]), _mm256_loadu_si256((const __m256i *)(const void *)vr[{rb}]))"
@@ -1293,10 +1319,10 @@ pub(super) fn emit_instruction(
             };
             emit_vector_store(output, rd, expression);
         }
-        0x55 | 0x56 => {
+        crate::instruction::opcode::VECTOR_MIN | crate::instruction::opcode::VECTOR_MAX => {
             emit_vector_minmax(output, pc, opcode, rd, ra, rb, instruction.type4())?;
         }
-        0x57 => {
+        crate::instruction::opcode::VECTOR_ROUND => {
             let type4 = instruction.type4();
             let mode = (word & 0x3) as u8;
             let (load, store, round) = match type4 {
@@ -1336,7 +1362,8 @@ pub(super) fn emit_instruction(
             };
             writeln!(output, "    {}", store.replace("{}", &intrinsic)).unwrap();
         }
-        0x58 | 0x59 => {
+        crate::instruction::opcode::VECTOR_SHIFT_GPR
+        | crate::instruction::opcode::VECTOR_SHIFT_VECTOR => {
             emit_vector_shift(
                 output,
                 pc,
@@ -1348,7 +1375,7 @@ pub(super) fn emit_instruction(
                 instruction.flags(),
             )?;
         }
-        0x80 => {
+        crate::instruction::opcode::VECTOR_EXTENDED_MULTIPLY => {
             emit_vector_extmul(
                 output,
                 function_index,
@@ -1361,10 +1388,10 @@ pub(super) fn emit_instruction(
                 vector_bytes,
             )?;
         }
-        0x82 => {
+        crate::instruction::opcode::VECTOR_Q15_MULTIPLY => {
             emit_vector_q15(output, pc, rd, ra, rb, vector_bytes);
         }
-        0x84 => {
+        crate::instruction::opcode::VECTOR_DOT2 => {
             let lhs = emit_vector_load(ra);
             let rhs = emit_vector_load(rb);
             let expression = if vector_bytes == 32 {
@@ -1382,7 +1409,7 @@ pub(super) fn emit_instruction(
             };
             emit_vector_store(output, rd, expression);
         }
-        0x86 => {
+        crate::instruction::opcode::VECTOR_EXTENDED_ADD_PAIR => {
             emit_vector_extadd_pair(
                 output,
                 function_index,
@@ -1393,7 +1420,7 @@ pub(super) fn emit_instruction(
                 vector_bytes,
             )?;
         }
-        0x6C => {
+        crate::instruction::opcode::VECTOR_AVERAGE => {
             let type4 = instruction.type4();
             let width = vector_width(type4).ok_or_else(|| {
                 unsupported(function_index, pc, opcode, "invalid vector average type")
@@ -1413,7 +1440,7 @@ pub(super) fn emit_instruction(
                 emit_vector_average_fallback(output, pc, rd, ra, rb, type4, width);
             }
         }
-        0x6E => emit_vector_dot4(
+        crate::instruction::opcode::VECTOR_DOT4 => emit_vector_dot4(
             output,
             pc,
             rd,
@@ -1422,7 +1449,7 @@ pub(super) fn emit_instruction(
             ((word >> 8) & 0xF) as usize,
             instruction.flags(),
         )?,
-        0x6F => {
+        crate::instruction::opcode::VECTOR_POPCOUNT => {
             let type4 = instruction.type4();
             let width = vector_width(type4).ok_or_else(|| {
                 unsupported(

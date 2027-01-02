@@ -28,23 +28,46 @@ pub(crate) fn emit_vector_instruction(
     let vector_bytes = instruction.vector_bytes;
 
     match opcode {
-        0x2C..=0x2F | 0x6D => memory::emit_instruction(output, function_index, pc, instruction)?,
-        0x5A..=0x61 => masks::emit_instruction(output, function_index, pc, instruction)?,
-        0x62..=0x67 => permutations::emit_instruction(output, function_index, pc, instruction)?,
-        0x68..=0x6B => conversions::emit_instruction(output, function_index, pc, instruction)?,
-        0x4C..=0x59 | 0x6C | 0x6E | 0x6F | 0x80 | 0x82 | 0x84 | 0x86 => {
+        crate::instruction::opcode::VECTOR_LOAD
+            ..=crate::instruction::opcode::VECTOR_STORE_ALIGNED
+        | crate::instruction::opcode::VECTOR_GATHER => {
+            memory::emit_instruction(output, function_index, pc, instruction)?
+        }
+        crate::instruction::opcode::VECTOR_COMPARE..=crate::instruction::opcode::VECTOR_INSERT => {
+            masks::emit_instruction(output, function_index, pc, instruction)?
+        }
+        crate::instruction::opcode::VECTOR_ZIP..=crate::instruction::opcode::VECTOR_REDUCE => {
+            permutations::emit_instruction(output, function_index, pc, instruction)?
+        }
+        crate::instruction::opcode::VECTOR_CONVERT_INT_TO_FLOAT
+            ..=crate::instruction::opcode::VECTOR_NARROW => {
+            conversions::emit_instruction(output, function_index, pc, instruction)?
+        }
+        crate::instruction::opcode::VECTOR_MOVE
+            ..=crate::instruction::opcode::VECTOR_SHIFT_VECTOR
+        | crate::instruction::opcode::VECTOR_AVERAGE
+        | crate::instruction::opcode::VECTOR_DOT4
+        | crate::instruction::opcode::VECTOR_POPCOUNT
+        | crate::instruction::opcode::VECTOR_EXTENDED_MULTIPLY
+        | crate::instruction::opcode::VECTOR_Q15_MULTIPLY
+        | crate::instruction::opcode::VECTOR_DOT2
+        | crate::instruction::opcode::VECTOR_EXTENDED_ADD_PAIR => {
             arithmetic::emit_instruction(output, function_index, pc, instruction)?
         }
         _ => unreachable!("non-vector opcode routed to the compatibility backend"),
     }
-    if matches!(opcode, 0x2C..=0x2F) {
+    if matches!(
+        opcode,
+        crate::instruction::opcode::VECTOR_LOAD..=crate::instruction::opcode::VECTOR_STORE_ALIGNED
+    ) {
         return Ok(());
     }
     if vector_bytes == 16 {
         let result_register = match opcode {
-            0x5D => None,
-            0x5A..=0x5C => Some(14),
-            0x60 if word & 0x80 == 0 => None,
+            crate::instruction::opcode::VECTOR_MASK_TEST => None,
+            crate::instruction::opcode::VECTOR_COMPARE
+                ..=crate::instruction::opcode::VECTOR_MASK_OPERATION => Some(14),
+            crate::instruction::opcode::VECTOR_EXTRACT if word & 0x80 == 0 => None,
             _ => Some(rd),
         };
         if let Some(register) = result_register {

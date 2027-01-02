@@ -45,7 +45,8 @@ pub(super) fn emit_instruction(
     let vector_bytes = instruction.vector_bytes;
     let opcode = instruction.opcode;
     match opcode {
-        0x2C..=0x2F => {
+        crate::instruction::opcode::VECTOR_LOAD
+            ..=crate::instruction::opcode::VECTOR_STORE_ALIGNED => {
             let displacement = sign_extend((word >> 4) & 0xFFF, 12);
             let address = format!("kbc_addr_{pc}");
             writeln!(
@@ -55,7 +56,9 @@ pub(super) fn emit_instruction(
             .unwrap();
             if vector_bytes == 16 {
                 let is_load = matches!(opcode, 0x2C | 0x2D);
-                if opcode == 0x2D || opcode == 0x2F {
+                if opcode == crate::instruction::opcode::VECTOR_LOAD_ALIGNED
+                    || opcode == crate::instruction::opcode::VECTOR_STORE_ALIGNED
+                {
                     writeln!(
                         output,
                         "    if (((uintptr_t){address} & 15u) != 0) kbc_fail(\"aligned v128 access address is not 16-byte aligned\");"
@@ -81,8 +84,10 @@ pub(super) fn emit_instruction(
                 }
                 return Ok(());
             }
-            if opcode == 0x2C || opcode == 0x2D {
-                if opcode == 0x2D {
+            if opcode == crate::instruction::opcode::VECTOR_LOAD
+                || opcode == crate::instruction::opcode::VECTOR_LOAD_ALIGNED
+            {
+                if opcode == crate::instruction::opcode::VECTOR_LOAD_ALIGNED {
                     writeln!(
                         output,
                         "    if (((uintptr_t){address} & 31u) != 0) kbc_fail(\"aligned vector load address is not 32-byte aligned\");"
@@ -94,7 +99,7 @@ pub(super) fn emit_instruction(
                     "    const uint8_t *kbc_ptr_{pc} = kbc_read_ptr({address}, 32);"
                 )
                 .unwrap();
-                let load_intrinsic = if opcode == 0x2D {
+                let load_intrinsic = if opcode == crate::instruction::opcode::VECTOR_LOAD_ALIGNED {
                     "_mm256_load_si256"
                 } else {
                     "_mm256_loadu_si256"
@@ -105,7 +110,7 @@ pub(super) fn emit_instruction(
                 )
                 .unwrap();
             } else {
-                if opcode == 0x2F {
+                if opcode == crate::instruction::opcode::VECTOR_STORE_ALIGNED {
                     writeln!(
                         output,
                         "    if (((uintptr_t){address} & 31u) != 0) kbc_fail(\"aligned vector store address is not 32-byte aligned\");"
@@ -117,7 +122,8 @@ pub(super) fn emit_instruction(
                     "    uint8_t *kbc_ptr_{pc} = kbc_write_ptr({address}, 32);"
                 )
                 .unwrap();
-                let store_intrinsic = if opcode == 0x2F {
+                let store_intrinsic = if opcode == crate::instruction::opcode::VECTOR_STORE_ALIGNED
+                {
                     "_mm256_store_si256"
                 } else {
                     "_mm256_storeu_si256"
@@ -129,7 +135,7 @@ pub(super) fn emit_instruction(
                 .unwrap();
             }
         }
-        0x6D => emit_vector_gather(
+        crate::instruction::opcode::VECTOR_GATHER => emit_vector_gather(
             output,
             pc,
             rd,

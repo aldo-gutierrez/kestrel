@@ -112,9 +112,13 @@ pub fn generate_c_for(module: &Module, cpu: AotCpu) -> Result<String, KbcError> 
         || module.program.functions.iter().any(|function| {
             let start = function.code_word_offset;
             let end = start + function.instruction_count;
-            module.program.code[start..end]
-                .iter()
-                .any(|word| matches!(Instruction::decode(*word).opcode, 0x77..=0x79))
+            module.program.code[start..end].iter().any(|word| {
+                matches!(
+                    Instruction::decode(*word).opcode,
+                    crate::instruction::opcode::EXCEPTION_THROW
+                        ..=crate::instruction::opcode::EXCEPTION_DROP
+                )
+            })
         });
 
     let mut runtime_requirements = crate::aot_vector::RuntimeRequirements::default();
@@ -123,8 +127,12 @@ pub fn generate_c_for(module: &Module, cpu: AotCpu) -> Result<String, KbcError> 
         let end = start + function.instruction_count;
         for word in &module.program.code[start..end] {
             match Instruction::decode(*word).opcode {
-                0x5D => runtime_requirements.mask_bits = true,
-                0x7B..=0x7D => runtime_requirements.bit_helpers = true,
+                crate::instruction::opcode::VECTOR_MASK_TEST => {
+                    runtime_requirements.mask_bits = true
+                }
+                crate::instruction::opcode::PEXT..=crate::instruction::opcode::CRC32C => {
+                    runtime_requirements.bit_helpers = true
+                }
                 _ => {}
             }
         }
@@ -494,7 +502,8 @@ fn emitted_stack_size(module: &Module) -> usize {
             let end = start + function.instruction_count;
             module.program.code[start..end].iter().any(|word| {
                 let instruction = Instruction::decode(*word);
-                instruction.opcode == 0x11 && instruction.rd() == 15
+                instruction.opcode == crate::instruction::opcode::ADD_IMMEDIATE
+                    && instruction.rd() == 15
             })
         })
     {

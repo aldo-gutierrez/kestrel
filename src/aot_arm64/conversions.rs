@@ -14,7 +14,9 @@ pub(super) fn emit_instruction(
     let rb = instruction.rb();
     let vector_bytes = instruction.vector_bytes;
     match instruction.opcode {
-        0x68 if instruction.type4() == 8 && instruction.flags() <= 1 => {
+        crate::instruction::opcode::VECTOR_CONVERT_INT_TO_FLOAT
+            if instruction.type4() == 8 && instruction.flags() <= 1 =>
+        {
             let signed = instruction.flags() == 0;
             emit_unary_halves(output, pc, rd, ra, vector_bytes, |a| {
                 if signed {
@@ -24,7 +26,9 @@ pub(super) fn emit_instruction(
                 }
             });
         }
-        0x69 if vector_bytes == 16 && instruction.type4() == 8 && instruction.flags() <= 1 => {
+        crate::instruction::opcode::VECTOR_CONVERT_FLOAT_TO_INT
+            if vector_bytes == 16 && instruction.type4() == 8 && instruction.flags() <= 1 =>
+        {
             // AArch64 float-to-integer conversions saturate and map NaN to zero.
             let expression = if instruction.flags() == 0 {
                 format!(
@@ -38,7 +42,9 @@ pub(super) fn emit_instruction(
             writeln!(output, "    vst1q_u8(vr[{rd}], {expression});").unwrap();
             emit_clear_upper(output, rd, vector_bytes);
         }
-        0x69 if vector_bytes == 32 && instruction.type4() == 8 && instruction.flags() <= 1 => {
+        crate::instruction::opcode::VECTOR_CONVERT_FLOAT_TO_INT
+            if vector_bytes == 32 && instruction.type4() == 8 && instruction.flags() <= 1 =>
+        {
             writeln!(
                 output,
                 "    kbc_arm_f32_to_i32_v256(vr[{rd}], vr[{ra}], {});",
@@ -50,7 +56,7 @@ pub(super) fn emit_instruction(
             )
             .unwrap();
         }
-        0x6A if instruction.type4() <= 5 => {
+        crate::instruction::opcode::VECTOR_WIDEN if instruction.type4() <= 5 => {
             let type4 = instruction.type4();
             let signedness = if type4 & 1 == 0 { "s" } else { "u" };
             let bits = vector_width(type4).expect("verified integer type") * 8;
@@ -79,7 +85,9 @@ pub(super) fn emit_instruction(
             }
             emit_clear_upper(output, rd, vector_bytes);
         }
-        0x6B if matches!(instruction.type4(), 2 | 3) && instruction.flags() == 0 => {
+        crate::instruction::opcode::VECTOR_NARROW
+            if matches!(instruction.type4(), 2 | 3) && instruction.flags() == 0 =>
+        {
             for (name, register) in [("a", ra), ("b", rb)] {
                 for half in 0..vector_bytes / 16 {
                     writeln!(
@@ -109,7 +117,7 @@ pub(super) fn emit_instruction(
                 .unwrap();
             }
         }
-        0x6A if instruction.type4() == 0xA => {
+        crate::instruction::opcode::VECTOR_WIDEN if instruction.type4() == 0xA => {
             if instruction.flags() > 1 {
                 return Err(KbcError("invalid f16 widening half".into()));
             }
@@ -120,7 +128,7 @@ pub(super) fn emit_instruction(
             )
             .unwrap();
         }
-        0x6A if instruction.type4() == 0xB => {
+        crate::instruction::opcode::VECTOR_WIDEN if instruction.type4() == 0xB => {
             if instruction.flags() > 1 {
                 return Err(KbcError("invalid bf16 widening half".into()));
             }
@@ -146,14 +154,18 @@ pub(super) fn emit_instruction(
                 .unwrap();
             }
         }
-        0x6B if instruction.type4() == 8 && instruction.flags() == 0 => {
+        crate::instruction::opcode::VECTOR_NARROW
+            if instruction.type4() == 8 && instruction.flags() == 0 =>
+        {
             writeln!(
                 output,
                 "    kbc_arm_f16_narrow_vector(vr[{rd}], vr[{ra}], vr[{rb}], {vector_bytes}u);"
             )
             .unwrap();
         }
-        0x6B if instruction.type4() == 8 && instruction.flags() == 1 => {
+        crate::instruction::opcode::VECTOR_NARROW
+            if instruction.type4() == 8 && instruction.flags() == 1 =>
+        {
             if vector_bytes == 16 {
                 writeln!(
                     output,

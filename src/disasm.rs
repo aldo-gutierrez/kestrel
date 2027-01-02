@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
+use crate::instruction::mnemonic as m;
 use crate::{KbcError, VerifiedModule};
 
 const HEADER_SIZE: usize = 64;
@@ -329,9 +330,13 @@ fn emit_data_section(out: &mut String, name: &str, bytes: &[u8]) {
 fn branch_target_pc(word: u32, pc: usize) -> Option<usize> {
     let op = (word >> 24) as u8;
     let offset = match op {
-        0x02 => sign_extend(word & 0x00FF_FFFF, 24),
-        0x03 | 0x06 => sign_extend((word >> 4) & 0xFFF, 12),
-        0x04 | 0x05 => sign_extend(word & 0x000F_FFFF, 20),
+        crate::instruction::opcode::JMP => sign_extend(word & 0x00FF_FFFF, 24),
+        crate::instruction::opcode::BRANCH | crate::instruction::opcode::BRANCH_FLOAT => {
+            sign_extend((word >> 4) & 0xFFF, 12)
+        }
+        crate::instruction::opcode::BRANCH_ZERO | crate::instruction::opcode::BRANCH_NONZERO => {
+            sign_extend(word & 0x000F_FFFF, 20)
+        }
         _ => return None,
     };
     usize::try_from(pc as i64 + 1 + offset).ok()
@@ -361,9 +366,9 @@ fn disassemble_instruction(word: u32, pc: usize, import_names: &[String]) -> Str
     if instruction.vector_bytes == 16 {
         let decoded = disassemble_instruction_base(instruction.canonical_word(), pc, import_names);
         if let Some((mnemonic, operands)) = decoded.split_once(' ') {
-            return format!("{mnemonic}.v128 {operands}");
+            return format!("{mnemonic}{} {operands}", m::VECTOR_128_SUFFIX);
         }
-        return format!("{decoded}.v128");
+        return format!("{decoded}{}", m::VECTOR_128_SUFFIX);
     }
     disassemble_instruction_base(word, pc, import_names)
 }
@@ -379,133 +384,167 @@ fn disassemble_instruction_base(word: u32, pc: usize, import_names: &[String]) -
     let i12_type = word & 0xF;
 
     match op {
-        0x00 => "nop".to_string(),
-        0x01 => format!("trap {}", word & 0x000F_FFFF),
-        0x02 => format!(
-            "jmp L{}",
+        crate::instruction::opcode::NOP => m::NOP.to_string(),
+        crate::instruction::opcode::TRAP => format!("{} {}", m::TRAP, word & 0x000F_FFFF),
+        crate::instruction::opcode::JMP => format!(
+            "{} L{}",
+            m::JMP,
             (pc as i64 + 1 + sign_extend(word & 0x00FF_FFFF, 24)) as usize
         ),
-        0x03 => format!(
-            "br.{} {}, {}, L{}",
+        crate::instruction::opcode::BRANCH => format!(
+            "{}.{} {}, {}, L{}",
+            m::BRANCH,
             int_cond_name(i12_type),
             format_gpr(rd),
             format_gpr(ra),
             (pc as i64 + 1 + i12_imm) as usize
         ),
-        0x04 => format!(
-            "br.z {}, L{}",
+        crate::instruction::opcode::BRANCH_ZERO => format!(
+            "{} {}, L{}",
+            m::BRANCH_ZERO,
             format_gpr(rd),
             (pc as i64 + 1 + sign_extend(word & 0x000F_FFFF, 20)) as usize
         ),
-        0x05 => format!(
-            "br.nz {}, L{}",
+        crate::instruction::opcode::BRANCH_NONZERO => format!(
+            "{} {}, L{}",
+            m::BRANCH_NONZERO,
             format_gpr(rd),
             (pc as i64 + 1 + sign_extend(word & 0x000F_FFFF, 20)) as usize
         ),
-        0x06 => {
+        crate::instruction::opcode::BRANCH_FLOAT => {
             let width = if i12_type & 8 == 0 { "f32" } else { "f64" };
             format!(
-                "br.f{}.{width} vr{rd}, vr{ra}, L{}",
+                "{}.f{}.{width} vr{rd}, vr{ra}, L{}",
+                m::BRANCH,
                 fp_cond_name(i12_type & 7),
                 (pc as i64 + 1 + i12_imm) as usize
             )
         }
-        0x07 => format!("call f{}", word & 0x00FF_FFFF),
-        0x08 => {
+        crate::instruction::opcode::CALL => format!("{} f{}", m::CALL, word & 0x00FF_FFFF),
+        crate::instruction::opcode::CALL_INDIRECT => {
             if rd == 1 {
-                format!("call.ind {}, s{}", format_gpr(ra), word & 0xFFFF)
+                format!(
+                    "{} {}, s{}",
+                    m::CALL_INDIRECT,
+                    format_gpr(ra),
+                    word & 0xFFFF
+                )
             } else {
-                format!("call.ind {}", format_gpr(ra))
+                format!("{} {}", m::CALL_INDIRECT, format_gpr(ra))
             }
         }
-        0x09 => {
+        crate::instruction::opcode::CALL_FFI => {
             let idx = (word & 0x00FF_FFFF) as usize;
             if let Some(name) = import_names.get(idx) {
-                format!("call.ffi {name}")
+                format!("{} {name}", m::CALL_FFI)
             } else {
-                format!("call.ffi {idx}")
+                format!("{} {idx}", m::CALL_FFI)
             }
         }
-        0x0A => "ret".to_string(),
-        0x0B => format!(
-            "set.{}{} {}, {}, {}",
+        crate::instruction::opcode::RETURN => m::RET.to_string(),
+        crate::instruction::opcode::SET_CONDITION => format!(
+            "{}{}{} {}, {}, {}",
+            m::SET_CONDITION,
             int_cond_name(flags & 0xF),
-            if type4 == 4 { ".i32" } else { "" },
+            if type4 == 4 { m::I32_SUFFIX } else { "" },
             format_gpr(rd),
             format_gpr(ra),
             format_gpr(rb)
         ),
-        0x0C => format!(
-            "select {}, {}, {}, {}",
+        crate::instruction::opcode::SELECT => format!(
+            "{} {}, {}, {}, {}",
+            m::SELECT,
             format_gpr(rd),
             format_gpr(ra),
             format_gpr(rb),
             format_gpr(type4)
         ),
-        0x0D => format!("br.table {}, {}", format_gpr(rd), word & 0x000F_FFFF),
-        0x0E => format!("call.tail f{}", word & 0x00FF_FFFF),
-        0x0F => {
+        crate::instruction::opcode::BRANCH_TABLE => {
+            format!(
+                "{} {}, {}",
+                m::BRANCH_TABLE,
+                format_gpr(rd),
+                word & 0x000F_FFFF
+            )
+        }
+        crate::instruction::opcode::CALL_TAIL => {
+            format!("{} f{}", m::CALL_TAIL, word & 0x00FF_FFFF)
+        }
+        crate::instruction::opcode::CALL_INDIRECT_TAIL => {
             if rd == 1 {
-                format!("call.ind.tail {}, s{}", format_gpr(ra), word & 0xFFFF)
+                format!(
+                    "{} {}, s{}",
+                    m::CALL_INDIRECT_TAIL,
+                    format_gpr(ra),
+                    word & 0xFFFF
+                )
             } else {
-                format!("call.ind.tail {}", format_gpr(ra))
+                format!("{} {}", m::CALL_INDIRECT_TAIL, format_gpr(ra))
             }
         }
-        0x10 => format!("mov {}, {}", format_gpr(rd), format_gpr(ra)),
-        0x11 => format!(
-            "addi{} {}, {}, {i12_imm}",
-            if i12_type == 4 { ".i32" } else { "" },
+        crate::instruction::opcode::MOVE => {
+            format!("{} {}, {}", m::MOVE, format_gpr(rd), format_gpr(ra))
+        }
+        crate::instruction::opcode::ADD_IMMEDIATE => format!(
+            "{}{} {}, {}, {i12_imm}",
+            m::ADD_IMMEDIATE,
+            if i12_type == 4 { m::I32_SUFFIX } else { "" },
             format_gpr(rd),
             format_gpr(ra)
         ),
-        0x12..=0x1D | 0x1F..=0x21 | 0x4A | 0x4B => {
+        crate::instruction::opcode::ADD..=crate::instruction::opcode::XOR
+        | crate::instruction::opcode::SHIFT_LEFT..=crate::instruction::opcode::SHIFT_RIGHT_SIGNED
+        | crate::instruction::opcode::ROTATE_LEFT
+        | crate::instruction::opcode::ROTATE_RIGHT => {
             let name = match op {
-                0x12 => "add",
-                0x13 => "sub",
-                0x14 => "mul",
-                0x15 => "mulh.s",
-                0x16 => "mulh.u",
-                0x17 => "div.s",
-                0x18 => "div.u",
-                0x19 => "rem.s",
-                0x1A => "rem.u",
-                0x1B => "and",
-                0x1C => "or",
-                0x1D => "xor",
-                0x1F => "shl",
-                0x20 => "shr.u",
-                0x21 => "shr.s",
-                0x4A => "rol",
-                0x4B => "ror",
+                crate::instruction::opcode::ADD => m::ADD,
+                crate::instruction::opcode::SUBTRACT => m::SUBTRACT,
+                crate::instruction::opcode::MULTIPLY => m::MULTIPLY,
+                crate::instruction::opcode::MULTIPLY_HIGH_SIGNED => m::MULTIPLY_HIGH_SIGNED,
+                crate::instruction::opcode::MULTIPLY_HIGH_UNSIGNED => m::MULTIPLY_HIGH_UNSIGNED,
+                crate::instruction::opcode::DIVIDE_SIGNED => m::DIVIDE_SIGNED,
+                crate::instruction::opcode::DIVIDE_UNSIGNED => m::DIVIDE_UNSIGNED,
+                crate::instruction::opcode::REMAINDER_SIGNED => m::REMAINDER_SIGNED,
+                crate::instruction::opcode::REMAINDER_UNSIGNED => m::REMAINDER_UNSIGNED,
+                crate::instruction::opcode::AND => m::AND,
+                crate::instruction::opcode::OR => m::OR,
+                crate::instruction::opcode::XOR => m::XOR,
+                crate::instruction::opcode::SHIFT_LEFT => m::SHIFT_LEFT,
+                crate::instruction::opcode::SHIFT_RIGHT_UNSIGNED => m::SHIFT_RIGHT_UNSIGNED,
+                crate::instruction::opcode::SHIFT_RIGHT_SIGNED => m::SHIFT_RIGHT_SIGNED,
+                crate::instruction::opcode::ROTATE_LEFT => m::ROTATE_LEFT,
+                crate::instruction::opcode::ROTATE_RIGHT => m::ROTATE_RIGHT,
                 _ => unreachable!(),
             };
             format!(
                 "{name}{} {}, {}, {}",
-                if type4 == 4 { ".i32" } else { "" },
+                if type4 == 4 { m::I32_SUFFIX } else { "" },
                 format_gpr(rd),
                 format_gpr(ra),
                 format_gpr(rb)
             )
         }
-        0x1E => format!(
-            "not{} {}, {}",
-            if type4 == 4 { ".i32" } else { "" },
+        crate::instruction::opcode::NOT => format!(
+            "{}{} {}, {}",
+            m::NOT,
+            if type4 == 4 { m::I32_SUFFIX } else { "" },
             format_gpr(rd),
             format_gpr(ra)
         ),
-        0x22 => format!(
-            "shli{} {}, {}, {}",
-            if i12_type == 4 { ".i32" } else { "" },
+        crate::instruction::opcode::SHIFT_LEFT_IMMEDIATE => format!(
+            "{}{} {}, {}, {}",
+            m::SHIFT_LEFT_IMMEDIATE,
+            if i12_type == 4 { m::I32_SUFFIX } else { "" },
             format_gpr(rd),
             format_gpr(ra),
             (word >> 4) & 0xFFF
         ),
-        0x23 => {
+        crate::instruction::opcode::SHIFT_RIGHT_IMMEDIATE => {
             let name = match i12_type {
-                0 => "shri.u",
-                1 => "shri.s",
-                4 => "shri.u.i32",
-                _ => "shri.s.i32",
+                0 => m::SHIFT_RIGHT_IMMEDIATE_UNSIGNED,
+                1 => m::SHIFT_RIGHT_IMMEDIATE_SIGNED,
+                4 => m::SHIFT_RIGHT_IMMEDIATE_UNSIGNED_I32,
+                _ => m::SHIFT_RIGHT_IMMEDIATE_SIGNED_I32,
             };
             format!(
                 "{name} {}, {}, {}",
@@ -514,22 +553,22 @@ fn disassemble_instruction_base(word: u32, pc: usize, import_names: &[String]) -
                 (word >> 4) & 0xFFF
             )
         }
-        0x24 => {
+        crate::instruction::opcode::ALU_IMMEDIATE => {
             let name = match i12_type {
-                0 => "andi",
-                1 => "ori",
-                2 => "xori",
-                4 => "andi.i32",
-                5 => "ori.i32",
-                _ => "xori.i32",
+                0 => m::AND_IMMEDIATE,
+                1 => m::OR_IMMEDIATE,
+                2 => m::XOR_IMMEDIATE,
+                4 => m::AND_IMMEDIATE_I32,
+                5 => m::OR_IMMEDIATE_I32,
+                _ => m::XOR_IMMEDIATE_I32,
             };
             format!("{name} {}, {}, {i12_imm}", format_gpr(rd), format_gpr(ra))
         }
-        0x25 => {
+        crate::instruction::opcode::BIT_COUNT => {
             let name = match flags {
-                0 => "clz",
-                1 => "ctz",
-                _ => "popcnt",
+                0 => m::BIT_COUNT_LEADING_ZERO,
+                1 => m::BIT_COUNT_TRAILING_ZERO,
+                _ => m::BIT_COUNT_POPULATION,
             };
             let name = if type4 == 4 {
                 format!("{name}.i32")
@@ -538,22 +577,31 @@ fn disassemble_instruction_base(word: u32, pc: usize, import_names: &[String]) -
             };
             format!("{name} {}, {}", format_gpr(rd), format_gpr(ra))
         }
-        0x7B | 0x7C => format!(
+        crate::instruction::opcode::PEXT | crate::instruction::opcode::PDEP => format!(
             "{} {}, {}, {}",
-            if op == 0x7B { "pext" } else { "pdep" },
+            if op == crate::instruction::opcode::PEXT {
+                m::PEXT
+            } else {
+                m::PDEP
+            },
             format_gpr(rd),
             format_gpr(ra),
             format_gpr(rb)
         ),
-        0x7D => format!(
-            "crc32c.{} {}, {}, {}",
+        crate::instruction::opcode::CRC32C => format!(
+            "{}.{} {}, {}, {}",
+            m::CRC32C,
             type4_name(type4),
             format_gpr(rd),
             format_gpr(ra),
             format_gpr(rb)
         ),
-        0x26 => {
-            let name = if flags == 0 { "sext" } else { "zext" };
+        crate::instruction::opcode::EXTEND => {
+            let name = if flags == 0 {
+                m::SIGN_EXTEND
+            } else {
+                m::ZERO_EXTEND
+            };
             format!(
                 "{name}.{} {}, {}",
                 type4_name(type4),
@@ -561,66 +609,111 @@ fn disassemble_instruction_base(word: u32, pc: usize, import_names: &[String]) -
                 format_gpr(ra)
             )
         }
-        0x27 => {
+        crate::instruction::opcode::BITCAST => {
             if flags == 0 {
                 format!(
-                    "bitcast.g2v.{} vr{rd}, {}",
+                    "{}.{} vr{rd}, {}",
+                    m::BITCAST_GPR_TO_VECTOR,
                     type4_name(type4),
                     format_gpr(ra)
                 )
             } else {
                 format!(
-                    "bitcast.v2g.{} {}, vr{ra}",
+                    "{}.{} {}, vr{ra}",
+                    m::BITCAST_VECTOR_TO_GPR,
                     type4_name(type4),
                     format_gpr(rd)
                 )
             }
         }
-        0x28 => format!(
-            "ld.{} {}, {}",
+        crate::instruction::opcode::LOAD => format!(
+            "{}.{} {}, {}",
+            m::LOAD,
             type4_name(i12_type),
             format_gpr(rd),
             format_mem_imm(ra, i12_imm)
         ),
-        0x29 => format!(
-            "st.{} {}, {}",
+        crate::instruction::opcode::STORE => format!(
+            "{}.{} {}, {}",
+            m::STORE,
             type4_name(i12_type),
             format_gpr(rd),
             format_mem_imm(ra, i12_imm)
         ),
-        0x2A => format!("ld.const {}, {}", format_gpr(rd), word & 0x000F_FFFF),
-        0x2B => format!("lea {}, {}", format_gpr(rd), format_mem_imm(ra, i12_imm)),
-        0x2C => format!("vload vr{rd}, {}", format_mem_imm(ra, i12_imm)),
-        0x2D => format!("vload.a vr{rd}, {}", format_mem_imm(ra, i12_imm)),
-        0x2E => format!("vstore vr{rd}, {}", format_mem_imm(ra, i12_imm)),
-        0x2F => format!("vstore.a vr{rd}, {}", format_mem_imm(ra, i12_imm)),
-        0x30 => format!("vload.const vr{rd}, {}", word & 0x000F_FFFF),
-        0x31 => format!(
-            "vload.masked.{} vr{rd}, {}",
+        crate::instruction::opcode::LOAD_CONSTANT => {
+            format!(
+                "{} {}, {}",
+                m::LOAD_CONSTANT,
+                format_gpr(rd),
+                word & 0x000F_FFFF
+            )
+        }
+        crate::instruction::opcode::LEA => {
+            format!(
+                "{} {}, {}",
+                m::LEA,
+                format_gpr(rd),
+                format_mem_imm(ra, i12_imm)
+            )
+        }
+        crate::instruction::opcode::VECTOR_LOAD => {
+            format!("{} vr{rd}, {}", m::VECTOR_LOAD, format_mem_imm(ra, i12_imm))
+        }
+        crate::instruction::opcode::VECTOR_LOAD_ALIGNED => {
+            format!(
+                "{} vr{rd}, {}",
+                m::VECTOR_LOAD_ALIGNED,
+                format_mem_imm(ra, i12_imm)
+            )
+        }
+        crate::instruction::opcode::VECTOR_STORE => {
+            format!(
+                "{} vr{rd}, {}",
+                m::VECTOR_STORE,
+                format_mem_imm(ra, i12_imm)
+            )
+        }
+        crate::instruction::opcode::VECTOR_STORE_ALIGNED => {
+            format!(
+                "{} vr{rd}, {}",
+                m::VECTOR_STORE_ALIGNED,
+                format_mem_imm(ra, i12_imm)
+            )
+        }
+        crate::instruction::opcode::VECTOR_LOAD_CONSTANT => {
+            format!("{} vr{rd}, {}", m::VECTOR_LOAD_CONSTANT, word & 0x000F_FFFF)
+        }
+        crate::instruction::opcode::VECTOR_LOAD_MASKED => format!(
+            "{}.{} vr{rd}, {}",
+            m::VECTOR_LOAD_MASKED,
             type4_name(i12_type),
             format_mem_imm(ra, i12_imm)
         ),
-        0x32 => format!(
-            "vstore.masked.{} vr{rd}, {}",
+        crate::instruction::opcode::VECTOR_STORE_MASKED => format!(
+            "{}.{} vr{rd}, {}",
+            m::VECTOR_STORE_MASKED,
             type4_name(i12_type),
             format_mem_imm(ra, i12_imm)
         ),
-        0x33 => format!(
-            "atomic.load.{}.{} {}, [{}]",
+        crate::instruction::opcode::ATOMIC_LOAD => format!(
+            "{}.load.{}.{} {}, [{}]",
+            m::ATOMIC,
             atomic_width_name((flags >> 3) & 3),
             atomic_order_name(flags & 7),
             format_gpr(rd),
             format_gpr(ra)
         ),
-        0x34 => format!(
-            "atomic.store.{}.{} [{}], {}",
+        crate::instruction::opcode::ATOMIC_STORE => format!(
+            "{}.store.{}.{} [{}], {}",
+            m::ATOMIC,
             atomic_width_name((flags >> 3) & 3),
             atomic_order_name(flags & 7),
             format_gpr(ra),
             format_gpr(rb)
         ),
-        0x35 => format!(
-            "atomic.cas.{}.{} {}, [{}], {}, {}",
+        crate::instruction::opcode::ATOMIC_COMPARE_EXCHANGE => format!(
+            "{}.cas.{}.{} {}, [{}], {}, {}",
+            m::ATOMIC,
             atomic_width_name((flags >> 3) & 3),
             atomic_order_name(flags & 7),
             format_gpr(rd),
@@ -628,17 +721,18 @@ fn disassemble_instruction_base(word: u32, pc: usize, import_names: &[String]) -
             format_gpr(rb),
             format_gpr(type4)
         ),
-        0x36 => {
+        crate::instruction::opcode::ATOMIC_RMW => {
             let rmw = match flags >> 5 {
                 0 => "xchg",
-                1 => "add",
-                2 => "sub",
-                3 => "and",
-                4 => "or",
-                _ => "xor",
+                1 => m::ADD,
+                2 => m::SUBTRACT,
+                3 => m::AND,
+                4 => m::OR,
+                _ => m::XOR,
             };
             format!(
-                "atomic.{rmw}.{}.{} {}, [{}], {}",
+                "{}.{rmw}.{}.{} {}, [{}], {}",
+                m::ATOMIC,
                 atomic_width_name((flags >> 3) & 3),
                 atomic_order_name(flags & 7),
                 format_gpr(rd),
@@ -646,16 +740,19 @@ fn disassemble_instruction_base(word: u32, pc: usize, import_names: &[String]) -
                 format_gpr(rb)
             )
         }
-        0x37 => format!("atomic.fence.{}", atomic_order_name(flags & 7)),
-        0x38..=0x3B | 0x3F..=0x41 => {
+        crate::instruction::opcode::ATOMIC_FENCE => {
+            format!("{}.fence.{}", m::ATOMIC, atomic_order_name(flags & 7))
+        }
+        crate::instruction::opcode::FLOAT_ADD..=crate::instruction::opcode::FLOAT_DIVIDE
+        | crate::instruction::opcode::FLOAT_COPY_SIGN..=crate::instruction::opcode::FLOAT_MAX => {
             let name = match op {
-                0x38 => "fadd",
-                0x39 => "fsub",
-                0x3A => "fmul",
-                0x3B => "fdiv",
-                0x3F => "fcopysign",
-                0x40 => "fmin",
-                0x41 => "fmax",
+                crate::instruction::opcode::FLOAT_ADD => m::FLOAT_ADD,
+                crate::instruction::opcode::FLOAT_SUBTRACT => m::FLOAT_SUBTRACT,
+                crate::instruction::opcode::FLOAT_MULTIPLY => m::FLOAT_MULTIPLY,
+                crate::instruction::opcode::FLOAT_DIVIDE => m::FLOAT_DIVIDE,
+                crate::instruction::opcode::FLOAT_COPY_SIGN => m::FLOAT_COPY_SIGN,
+                crate::instruction::opcode::FLOAT_MIN => m::FLOAT_MIN,
+                crate::instruction::opcode::FLOAT_MAX => m::FLOAT_MAX,
                 _ => unreachable!(),
             };
             if type4 == 12 {
@@ -669,17 +766,22 @@ fn disassemble_instruction_base(word: u32, pc: usize, import_names: &[String]) -
                 format!("{name}.{} vr{rd}, vr{ra}, vr{rb}", type4_name(type4))
             }
         }
-        0x3C | 0x51 => {
-            let prefix = if op == 0x3C { "" } else { "v" };
-            let name = match flags & 3 {
-                0 => "fmadd",
-                1 => "fmsub",
-                2 => "fnmadd",
-                _ => "fnmsub",
+        crate::instruction::opcode::FLOAT_FMA | crate::instruction::opcode::VECTOR_FMA => {
+            let name = match (op, flags & 3) {
+                (crate::instruction::opcode::FLOAT_FMA, 0) => m::FLOAT_MULTIPLY_ADD,
+                (crate::instruction::opcode::FLOAT_FMA, 1) => m::FLOAT_MULTIPLY_SUBTRACT,
+                (crate::instruction::opcode::FLOAT_FMA, 2) => m::FLOAT_NEGATIVE_MULTIPLY_ADD,
+                (crate::instruction::opcode::FLOAT_FMA, _) => m::FLOAT_NEGATIVE_MULTIPLY_SUBTRACT,
+                (crate::instruction::opcode::VECTOR_FMA, 0) => m::VECTOR_FLOAT_MULTIPLY_ADD,
+                (crate::instruction::opcode::VECTOR_FMA, 1) => m::VECTOR_FLOAT_MULTIPLY_SUBTRACT,
+                (crate::instruction::opcode::VECTOR_FMA, 2) => {
+                    m::VECTOR_FLOAT_NEGATIVE_MULTIPLY_ADD
+                }
+                _ => m::VECTOR_FLOAT_NEGATIVE_MULTIPLY_SUBTRACT,
             };
-            if op == 0x3C && flags >> 4 == 12 {
+            if op == crate::instruction::opcode::FLOAT_FMA && flags >> 4 == 12 {
                 format!(
-                    "{prefix}{name}.f32.gpr {}, {}, {}, {}",
+                    "{name}.f32.gpr {}, {}, {}, {}",
                     format_gpr(rd),
                     format_gpr(ra),
                     format_gpr(rb),
@@ -687,29 +789,42 @@ fn disassemble_instruction_base(word: u32, pc: usize, import_names: &[String]) -
                 )
             } else {
                 format!(
-                    "{prefix}{name}.{} vr{rd}, vr{ra}, vr{rb}, vr{type4}",
+                    "{name}.{} vr{rd}, vr{ra}, vr{rb}, vr{type4}",
                     type4_name(flags >> 4)
                 )
             }
         }
-        0x3D => {
+        crate::instruction::opcode::FLOAT_SQRT => {
             if type4 == 12 {
-                format!("fsqrt.f32.gpr {}, {}", format_gpr(rd), format_gpr(ra))
+                format!(
+                    "{}.f32.gpr {}, {}",
+                    m::FLOAT_SQRT,
+                    format_gpr(rd),
+                    format_gpr(ra)
+                )
             } else {
-                format!("fsqrt.{} vr{rd}, vr{ra}", type4_name(type4))
+                format!("{}.{} vr{rd}, vr{ra}", m::FLOAT_SQRT, type4_name(type4))
             }
         }
-        0x3E => {
-            let name = if flags == 0 { "fabs" } else { "fneg" };
+        crate::instruction::opcode::FLOAT_ABS_NEGATE => {
+            let name = if flags == 0 {
+                m::FLOAT_ABS
+            } else {
+                m::FLOAT_NEGATE
+            };
             if type4 == 12 {
                 format!("{name}.f32.gpr {}, {}", format_gpr(rd), format_gpr(ra))
             } else {
                 format!("{name}.{} vr{rd}, vr{ra}", type4_name(type4))
             }
         }
-        0x42 | 0x57 => {
-            let name = if op == 0x42 { "fround" } else { "vfround" };
-            if op == 0x42 && type4 == 12 {
+        crate::instruction::opcode::FLOAT_ROUND | crate::instruction::opcode::VECTOR_ROUND => {
+            let name = if op == crate::instruction::opcode::FLOAT_ROUND {
+                m::FLOAT_ROUND
+            } else {
+                m::VECTOR_FLOAT_ROUND
+            };
+            if op == crate::instruction::opcode::FLOAT_ROUND && type4 == 12 {
                 format!(
                     "{name}.{}.f32.gpr {}, {}",
                     round_mode_name(flags & 3),
@@ -724,10 +839,11 @@ fn disassemble_instruction_base(word: u32, pc: usize, import_names: &[String]) -
                 )
             }
         }
-        0x43 => {
+        crate::instruction::opcode::FLOAT_SET_CONDITION => {
             if type4 == 12 {
                 format!(
-                    "fset.{}.f32.gpr {}, {}, {}",
+                    "{}.{}.f32.gpr {}, {}, {}",
+                    m::FLOAT_SET_CONDITION,
                     fp_cond_name(flags & 0xF),
                     format_gpr(rd),
                     format_gpr(ra),
@@ -735,17 +851,19 @@ fn disassemble_instruction_base(word: u32, pc: usize, import_names: &[String]) -
                 )
             } else {
                 format!(
-                    "fset.{}.{} {}, vr{ra}, vr{rb}",
+                    "{}.{}.{} {}, vr{ra}, vr{rb}",
+                    m::FLOAT_SET_CONDITION,
                     fp_cond_name(flags & 0xF),
                     type4_name(type4),
                     format_gpr(rd)
                 )
             }
         }
-        0x44 => {
+        crate::instruction::opcode::FLOAT_SELECT => {
             if flags >> 4 == 12 {
                 format!(
-                    "fselect.f32.gpr {}, {}, {}, {}",
+                    "{}.f32.gpr {}, {}, {}, {}",
+                    m::FLOAT_SELECT,
                     format_gpr(rd),
                     format_gpr(ra),
                     format_gpr(rb),
@@ -753,14 +871,16 @@ fn disassemble_instruction_base(word: u32, pc: usize, import_names: &[String]) -
                 )
             } else {
                 format!(
-                    "fselect.{} vr{rd}, vr{ra}, vr{rb}, {}",
+                    "{}.{} vr{rd}, vr{ra}, vr{rb}, {}",
+                    m::FLOAT_SELECT,
                     type4_name(flags >> 4),
                     format_gpr(type4)
                 )
             }
         }
-        0x45 => format!(
-            "cvt.i2f.{}.{} {}, {}",
+        crate::instruction::opcode::CONVERT_INT_TO_FLOAT => format!(
+            "{}.{}.{} {}, {}",
+            m::CONVERT_INT_TO_FLOAT,
             scalar_cvt_int_name(flags),
             type4_name(type4),
             if type4 == 12 {
@@ -770,8 +890,9 @@ fn disassemble_instruction_base(word: u32, pc: usize, import_names: &[String]) -
             },
             format_gpr(ra)
         ),
-        0x46 => format!(
-            "cvt.f2i.sat.{}.{} {}, {}",
+        crate::instruction::opcode::CONVERT_FLOAT_TO_INT => format!(
+            "{}.{}.{} {}, {}",
+            m::CONVERT_FLOAT_TO_INT,
             type4_name(type4),
             scalar_cvt_int_name(flags),
             format_gpr(rd),
@@ -781,67 +902,103 @@ fn disassemble_instruction_base(word: u32, pc: usize, import_names: &[String]) -
                 format!("vr{ra}")
             }
         ),
-        0x47 => match (type4, flags) {
-            (12, 0) => format!("cvt.f2f.f32.gpr {}, vr{ra}", format_gpr(rd)),
-            (9, 1) => format!("cvt.f2f.gpr.f64 vr{rd}, {}", format_gpr(ra)),
-            _ => format!("cvt.f2f.{} vr{rd}, vr{ra}", type4_name(type4)),
+        crate::instruction::opcode::CONVERT_FLOAT_TO_FLOAT => match (type4, flags) {
+            (12, 0) => format!(
+                "{}.f32.gpr {}, vr{ra}",
+                m::CONVERT_FLOAT_TO_FLOAT,
+                format_gpr(rd)
+            ),
+            (9, 1) => format!(
+                "{}.gpr.f64 vr{rd}, {}",
+                m::CONVERT_FLOAT_TO_FLOAT,
+                format_gpr(ra)
+            ),
+            _ => format!(
+                "{}.{} vr{rd}, vr{ra}",
+                m::CONVERT_FLOAT_TO_FLOAT,
+                type4_name(type4)
+            ),
         },
-        0x48 => format!("prefetch {}", format_mem_imm(ra, i12_imm)),
-        0x49 => format!(
-            "bswap.{} {}, {}",
+        crate::instruction::opcode::PREFETCH => {
+            format!("{} {}", m::PREFETCH, format_mem_imm(ra, i12_imm))
+        }
+        crate::instruction::opcode::BYTE_SWAP => format!(
+            "{}.{} {}, {}",
+            m::BYTE_SWAP,
             type4_name(type4),
             format_gpr(rd),
             format_gpr(ra)
         ),
-        0x4C => format!("vmov vr{rd}, vr{ra}"),
-        0x4D..=0x50 | 0x55 | 0x56 | 0x5E | 0x65 | 0x6C => {
+        crate::instruction::opcode::VECTOR_MOVE => format!("{} vr{rd}, vr{ra}", m::VECTOR_MOVE),
+        crate::instruction::opcode::VECTOR_ADD..=crate::instruction::opcode::VECTOR_DIVIDE
+        | crate::instruction::opcode::VECTOR_MIN
+        | crate::instruction::opcode::VECTOR_MAX
+        | crate::instruction::opcode::VECTOR_SELECT
+        | crate::instruction::opcode::VECTOR_PERMUTE
+        | crate::instruction::opcode::VECTOR_AVERAGE => {
             let name = match op {
-                0x4D => "vadd",
-                0x4E => "vsub",
-                0x4F => "vmul",
-                0x50 => "vfdiv",
-                0x55 => "vmin",
-                0x56 => "vmax",
-                0x5E => "vselect",
-                0x65 => "vpermute",
-                0x6C => "vavg",
+                crate::instruction::opcode::VECTOR_ADD => m::VECTOR_ADD,
+                crate::instruction::opcode::VECTOR_SUBTRACT => m::VECTOR_SUBTRACT,
+                crate::instruction::opcode::VECTOR_MULTIPLY => m::VECTOR_MULTIPLY,
+                crate::instruction::opcode::VECTOR_DIVIDE => m::VECTOR_FLOAT_DIVIDE,
+                crate::instruction::opcode::VECTOR_MIN => m::VECTOR_MIN,
+                crate::instruction::opcode::VECTOR_MAX => m::VECTOR_MAX,
+                crate::instruction::opcode::VECTOR_SELECT => m::VECTOR_SELECT,
+                crate::instruction::opcode::VECTOR_PERMUTE => m::VECTOR_PERMUTE,
+                crate::instruction::opcode::VECTOR_AVERAGE => m::VECTOR_AVERAGE,
                 _ => unreachable!(),
             };
             format!("{name}.{} vr{rd}, vr{ra}, vr{rb}", type4_name(type4))
         }
-        0x52 => format!("vfsqrt.{} vr{rd}, vr{ra}", type4_name(type4)),
-        0x53 => {
-            let name = if flags == 0 { "vabs" } else { "vneg" };
+        crate::instruction::opcode::VECTOR_SQRT => {
+            format!(
+                "{}.{} vr{rd}, vr{ra}",
+                m::VECTOR_FLOAT_SQRT,
+                type4_name(type4)
+            )
+        }
+        crate::instruction::opcode::VECTOR_ABS_NEGATE => {
+            let name = if flags == 0 {
+                m::VECTOR_ABS
+            } else {
+                m::VECTOR_NEGATE
+            };
             format!("{name}.{} vr{rd}, vr{ra}", type4_name(type4))
         }
-        0x54 => match flags {
-            0 => format!("vand vr{rd}, vr{ra}, vr{rb}"),
-            1 => format!("vor vr{rd}, vr{ra}, vr{rb}"),
-            2 => format!("vxor vr{rd}, vr{ra}, vr{rb}"),
-            _ => format!("vnot vr{rd}, vr{ra}"),
+        crate::instruction::opcode::VECTOR_BITWISE => match flags {
+            0 => format!("{} vr{rd}, vr{ra}, vr{rb}", m::VECTOR_AND),
+            1 => format!("{} vr{rd}, vr{ra}, vr{rb}", m::VECTOR_OR),
+            2 => format!("{} vr{rd}, vr{ra}, vr{rb}", m::VECTOR_XOR),
+            _ => format!("{} vr{rd}, vr{ra}", m::VECTOR_NOT),
         },
-        0x58 | 0x59 => {
-            let kind = if op == 0x58 { "gpr" } else { "vr" };
+        crate::instruction::opcode::VECTOR_SHIFT_GPR
+        | crate::instruction::opcode::VECTOR_SHIFT_VECTOR => {
+            let kind = if op == crate::instruction::opcode::VECTOR_SHIFT_GPR {
+                "gpr"
+            } else {
+                "vr"
+            };
             let dir = match flags {
                 0 => "sll",
                 1 => "srl",
                 _ => "sra",
             };
-            let rhs = if op == 0x58 {
+            let rhs = if op == crate::instruction::opcode::VECTOR_SHIFT_GPR {
                 format_gpr(rb)
             } else {
                 format!("vr{rb}")
             };
             format!(
-                "vshift.{kind}.{dir}.{} vr{rd}, vr{ra}, {rhs}",
+                "{}.{kind}.{dir}.{} vr{rd}, vr{ra}, {rhs}",
+                m::VECTOR_SHIFT,
                 type4_name(type4)
             )
         }
-        0x5A => {
+        crate::instruction::opcode::VECTOR_COMPARE => {
             let combine = match (flags >> 4) & 3 {
-                1 => "and.",
-                2 => "or.",
-                3 => "xor.",
+                1 => m::AND_TYPED,
+                2 => m::OR_TYPED,
+                3 => m::XOR_TYPED,
                 _ => "",
             };
             let cond = if type4 >= 8 {
@@ -850,174 +1007,239 @@ fn disassemble_instruction_base(word: u32, pc: usize, import_names: &[String]) -
                 int_cond_name(flags & 0xF)
             };
             format!(
-                "vcmp.{combine}{cond}.{} vr{rd}, vr{ra}, vr{rb}",
+                "{}.{combine}{cond}.{} vr{rd}, vr{ra}, vr{rb}",
+                m::VECTOR_COMPARE,
                 type4_name(type4)
             )
         }
-        0x5B => format!(
-            "vtail.mask.{} vr{rd}, {}",
+        crate::instruction::opcode::VECTOR_TAIL_MASK => format!(
+            "{}.{} vr{rd}, {}",
+            m::VECTOR_TAIL_MASK,
             type4_name(type4),
             format_gpr(ra)
         ),
-        0x5C => match flags {
+        crate::instruction::opcode::VECTOR_MASK_OPERATION => match flags {
             0 => format!(
-                "vmask.and.{} vr{rd}, vr{ra}, {}",
+                "{}.and.{} vr{rd}, vr{ra}, {}",
+                m::VECTOR_MASK,
                 type4_name(type4),
                 format_gpr(rb)
             ),
             1 => format!(
-                "vmask.or.{} vr{rd}, vr{ra}, {}",
+                "{}.or.{} vr{rd}, vr{ra}, {}",
+                m::VECTOR_MASK,
                 type4_name(type4),
                 format_gpr(rb)
             ),
             2 => format!(
-                "vmask.xor.{} vr{rd}, vr{ra}, {}",
+                "{}.xor.{} vr{rd}, vr{ra}, {}",
+                m::VECTOR_MASK,
                 type4_name(type4),
                 format_gpr(rb)
             ),
-            3 => format!("vmask.not vr{rd}, vr{ra}"),
+            3 => format!("{} vr{rd}, vr{ra}", m::VECTOR_MASK_NOT),
             _ => format!(
-                "vmask.from_gpr.{} vr{rd}, {}",
+                "{}.from_gpr.{} vr{rd}, {}",
+                m::VECTOR_MASK,
                 type4_name(type4),
                 format_gpr(rb)
             ),
         },
-        0x5D => {
+        crate::instruction::opcode::VECTOR_MASK_TEST => {
             let mode = match flags {
                 0 => "any",
                 1 => "all",
                 _ => "to_gpr",
             };
-            format!("vmask.{mode}.{} {}", type4_name(type4), format_gpr(rd))
+            format!(
+                "{}.{mode}.{} {}",
+                m::VECTOR_MASK,
+                type4_name(type4),
+                format_gpr(rd)
+            )
         }
-        0x5F => {
+        crate::instruction::opcode::VECTOR_BROADCAST => {
             if flags & 0x80 != 0 {
                 format!(
-                    "vbroadcast.{} vr{rd}, vr{ra}[{}]",
+                    "{}.{} vr{rd}, vr{ra}[{}]",
+                    m::VECTOR_BROADCAST,
                     type4_name(type4),
                     flags & 0x1F
                 )
             } else {
                 format!(
-                    "vbroadcast.{} vr{rd}, {}",
+                    "{}.{} vr{rd}, {}",
+                    m::VECTOR_BROADCAST,
                     type4_name(type4),
                     format_gpr(ra)
                 )
             }
         }
-        0x60 => {
+        crate::instruction::opcode::VECTOR_EXTRACT => {
             let dst = if flags & 0x80 != 0 {
                 format!("vr{rd}")
             } else {
                 format_gpr(rd)
             };
             format!(
-                "vextract.{} {dst}, vr{ra}[{}]",
+                "{}.{} {dst}, vr{ra}[{}]",
+                m::VECTOR_EXTRACT,
                 type4_name(type4),
                 flags & 0x1F
             )
         }
-        0x61 => {
+        crate::instruction::opcode::VECTOR_INSERT => {
             let src = if flags & 0x80 != 0 {
                 format!("vr{rb}")
             } else {
                 format_gpr(rb)
             };
             format!(
-                "vinsert.{} vr{rd}, vr{ra}, {src}, {}",
+                "{}.{} vr{rd}, vr{ra}, {src}, {}",
+                m::VECTOR_INSERT,
                 type4_name(type4),
                 flags & 0x1F
             )
         }
-        0x62 | 0x63 => {
-            let name = if op == 0x62 { "vzip" } else { "vunzip" };
-            let half = if flags == 0 { "lo" } else { "hi" };
+        crate::instruction::opcode::VECTOR_ZIP | crate::instruction::opcode::VECTOR_UNZIP => {
+            let name = if op == crate::instruction::opcode::VECTOR_ZIP {
+                m::VECTOR_ZIP
+            } else {
+                m::VECTOR_UNZIP
+            };
+            let half = if flags == 0 {
+                m::VECTOR_ZIP_LO
+            } else {
+                m::VECTOR_ZIP_HI
+            };
             format!("{name}.{half}.{} vr{rd}, vr{ra}, vr{rb}", type4_name(type4))
         }
-        0x64 => format!("vreverse.{} vr{rd}, vr{ra}", type4_name(type4)),
-        0x66 => {
+        crate::instruction::opcode::VECTOR_REVERSE => {
+            format!("{}.{} vr{rd}, vr{ra}", m::VECTOR_REVERSE, type4_name(type4))
+        }
+        crate::instruction::opcode::VECTOR_SHUFFLE => {
             if flags == 0 {
-                format!("vshuffle128.b vr{rd}, vr{ra}, vr{rb}")
+                format!("{} vr{rd}, vr{ra}, vr{rb}", m::VECTOR_SHUFFLE)
             } else {
-                format!("vshuffle128.b.relaxed vr{rd}, vr{ra}, vr{rb}")
+                format!("{} vr{rd}, vr{ra}, vr{rb}", m::VECTOR_SHUFFLE_RELAXED)
             }
         }
-        0x67 => {
+        crate::instruction::opcode::VECTOR_REDUCE => {
             let rop = match flags {
-                0 => "add",
+                0 => m::ADD,
                 1 => "min",
                 2 => "max",
-                3 => "and",
-                4 => "or",
-                _ => "xor",
+                3 => m::AND,
+                4 => m::OR,
+                _ => m::XOR,
             };
-            format!("vreduce.{rop}.{} vr{rd}, vr{ra}", type4_name(type4))
+            format!(
+                "{}.{rop}.{} vr{rd}, vr{ra}",
+                m::VECTOR_REDUCE,
+                type4_name(type4)
+            )
         }
-        0x68 | 0x69 => {
-            let name = if op == 0x68 {
-                "vcvt.i2f"
+        crate::instruction::opcode::VECTOR_CONVERT_INT_TO_FLOAT
+        | crate::instruction::opcode::VECTOR_CONVERT_FLOAT_TO_INT => {
+            let name = if op == crate::instruction::opcode::VECTOR_CONVERT_INT_TO_FLOAT {
+                m::VECTOR_CONVERT_INT_TO_FLOAT
             } else {
-                "vcvt.f2i.sat"
+                m::VECTOR_CONVERT_FLOAT_TO_INT
             };
             let sign = if flags == 0 { "s" } else { "u" };
             format!("{name}.{sign}.{} vr{rd}, vr{ra}", type4_name(type4))
         }
-        0x6A => {
-            let half = if flags == 0 { "lo" } else { "hi" };
-            format!("vcvt.widen.{half}.{} vr{rd}, vr{ra}", type4_name(type4))
-        }
-        0x80 => {
-            let half = if flags == 0 { "lo" } else { "hi" };
+        crate::instruction::opcode::VECTOR_WIDEN => {
+            let half = if flags == 0 {
+                m::VECTOR_ZIP_LO
+            } else {
+                m::VECTOR_ZIP_HI
+            };
             format!(
-                "vextmul.{half}.{} vr{rd}, vr{ra}, vr{rb}",
+                "{}.widen.{half}.{} vr{rd}, vr{ra}",
+                m::VECTOR_CONVERT,
                 type4_name(type4)
             )
         }
-        0x82 => format!("vq15mulr.sat.i16 vr{rd}, vr{ra}, vr{rb}"),
-        0x84 => format!("vdot2.i16.s vr{rd}, vr{ra}, vr{rb}"),
-        0x86 => {
+        crate::instruction::opcode::VECTOR_EXTENDED_MULTIPLY => {
+            let half = if flags == 0 {
+                m::VECTOR_ZIP_LO
+            } else {
+                m::VECTOR_ZIP_HI
+            };
+            format!(
+                "{}.{half}.{} vr{rd}, vr{ra}, vr{rb}",
+                m::VECTOR_EXTENDED_MULTIPLY,
+                type4_name(type4)
+            )
+        }
+        crate::instruction::opcode::VECTOR_Q15_MULTIPLY => {
+            format!("{} vr{rd}, vr{ra}, vr{rb}", m::VECTOR_Q15_MULTIPLY)
+        }
+        crate::instruction::opcode::VECTOR_DOT2 => {
+            format!("{} vr{rd}, vr{ra}, vr{rb}", m::VECTOR_DOT2)
+        }
+        crate::instruction::opcode::VECTOR_EXTENDED_ADD_PAIR => {
             let (sign, source_type) = match type4 {
                 0 => ("s", "i8"),
                 1 => ("u", "i8"),
                 2 => ("s", "i16"),
                 _ => ("u", "i16"),
             };
-            format!("vextadd.pair.{sign}.{source_type} vr{rd}, vr{ra}")
+            format!(
+                "{}.{sign}.{source_type} vr{rd}, vr{ra}",
+                m::VECTOR_EXTENDED_ADD_PAIR
+            )
         }
-        0x6B => match type4 {
-            9 => format!("vcvt.narrow.f64 vr{rd}, vr{ra}, vr{rb}"),
-            8 if flags == 0 => format!("vcvt.narrow.f16 vr{rd}, vr{ra}, vr{rb}"),
-            8 => format!("vcvt.narrow.bf16 vr{rd}, vr{ra}, vr{rb}"),
+        crate::instruction::opcode::VECTOR_NARROW => match type4 {
+            9 => format!("{}.f64 vr{rd}, vr{ra}, vr{rb}", m::VECTOR_NARROW),
+            8 if flags == 0 => format!("{}.f16 vr{rd}, vr{ra}, vr{rb}", m::VECTOR_NARROW),
+            8 => format!("{}.bf16 vr{rd}, vr{ra}, vr{rb}", m::VECTOR_NARROW),
             _ => {
                 let mode = if flags == 0 { "wrap" } else { "sat" };
                 format!(
-                    "vcvt.narrow.{mode}.{} vr{rd}, vr{ra}, vr{rb}",
+                    "{}.{mode}.{} vr{rd}, vr{ra}, vr{rb}",
+                    m::VECTOR_NARROW,
                     type4_name(type4)
                 )
             }
         },
-        0x6D => {
+        crate::instruction::opcode::VECTOR_GATHER => {
             let scale = 1u32 << (flags & 3);
             let masked = if flags & 4 != 0 { ".masked" } else { "" };
             let sign = if flags & 8 != 0 { "u" } else { "s" };
             format!(
-                "vgather.{}.{sign}{masked} vr{rd}, [{} + vr{rb} * {scale}]",
+                "{}.{}.{sign}{masked} vr{rd}, [{} + vr{rb} * {scale}]",
+                m::VECTOR_GATHER,
                 type4_name(type4),
                 format_gpr(ra)
             )
         }
-        0x6E => {
+        crate::instruction::opcode::VECTOR_DOT4 => {
             let mode = match flags & 3 {
                 0 => "s8s8",
                 1 => "u8u8",
                 _ => "u8s8",
             };
             let ovf = if flags & 4 != 0 { "sat" } else { "wrap" };
-            format!("vdot4.{mode}.{ovf} vr{rd}, vr{ra}, vr{rb}, vr{type4}")
+            format!(
+                "{}.{mode}.{ovf} vr{rd}, vr{ra}, vr{rb}, vr{type4}",
+                m::VECTOR_DOT4
+            )
         }
-        0x6F => format!("vpopcnt.{} vr{rd}, vr{ra}", type4_name(type4)),
-        0x70 | 0x71 => {
-            let name = if op == 0x70 { "ld.idx" } else { "st.idx" };
+        crate::instruction::opcode::VECTOR_POPCOUNT => {
+            format!(
+                "{}.{} vr{rd}, vr{ra}",
+                m::VECTOR_POPCOUNT,
+                type4_name(type4)
+            )
+        }
+        crate::instruction::opcode::LOAD_INDEXED | crate::instruction::opcode::STORE_INDEXED => {
+            let name = if op == crate::instruction::opcode::LOAD_INDEXED {
+                m::LOAD_INDEXED
+            } else {
+                m::STORE_INDEXED
+            };
             let scale = 1u32 << (flags & 3);
             format!(
                 "{name}.{} {}, [{} + {} * {scale}]",
@@ -1027,14 +1249,35 @@ fn disassemble_instruction_base(word: u32, pc: usize, import_names: &[String]) -
                 format_gpr(rb)
             )
         }
-        0x72 => format!("lea.global {}, {}", format_gpr(rd), word & 0x000F_FFFF),
-        0x73 => format!("lea.func {}, f{}", format_gpr(rd), word & 0x000F_FFFF),
-        0x74 => format!("tls.addr {}, {}", format_gpr(rd), word & 0x000F_FFFF),
-        0x75 => {
+        crate::instruction::opcode::LEA_GLOBAL => {
+            format!(
+                "{} {}, {}",
+                m::LEA_GLOBAL,
+                format_gpr(rd),
+                word & 0x000F_FFFF
+            )
+        }
+        crate::instruction::opcode::LEA_FUNCTION => {
+            format!(
+                "{} {}, f{}",
+                m::LEA_FUNCTION,
+                format_gpr(rd),
+                word & 0x000F_FFFF
+            )
+        }
+        crate::instruction::opcode::TLS_ADDRESS => {
+            format!(
+                "{} {}, {}",
+                m::TLS_ADDRESS,
+                format_gpr(rd),
+                word & 0x000F_FFFF
+            )
+        }
+        crate::instruction::opcode::ALU_OVERFLOW => {
             let aop = match flags & 3 {
-                0 => "add",
-                1 => "sub",
-                _ => "mul",
+                0 => m::ADD,
+                1 => m::SUBTRACT,
+                _ => m::MULTIPLY,
             };
             let mode = match (flags >> 2) & 3 {
                 0 => "u64",
@@ -1043,24 +1286,32 @@ fn disassemble_instruction_base(word: u32, pc: usize, import_names: &[String]) -
                 _ => "s32",
             };
             format!(
-                "alu.ovf.{aop}.{mode} {}, {}, {}, {}",
+                "{}.{aop}.{mode} {}, {}, {}, {}",
+                m::ALU_OVERFLOW,
                 format_gpr(rd),
                 format_gpr(ra),
                 format_gpr(rb),
                 format_gpr(type4)
             )
         }
-        0x76 => format!(
-            "trap.{} {}, {}, {}",
+        crate::instruction::opcode::TRAP_CONDITIONAL => format!(
+            "{}.{} {}, {}, {}",
+            m::TRAP,
             int_cond_name(i12_type),
             format_gpr(rd),
             format_gpr(ra),
             (word >> 4) & 0xFFF
         ),
-        0x77 => format!("eh.throw t{}", word & 0x000F_FFFF),
-        0x78 => format!("eh.throw.ref {}", format_gpr(ra)),
-        0x79 => format!("eh.drop {}", format_gpr(ra)),
-        0x7A => "pause".to_string(),
+        crate::instruction::opcode::EXCEPTION_THROW => {
+            format!("{} t{}", m::EXCEPTION_THROW, word & 0x000F_FFFF)
+        }
+        crate::instruction::opcode::EXCEPTION_THROW_REFERENCE => {
+            format!("{} {}", m::EXCEPTION_THROW_REFERENCE, format_gpr(ra))
+        }
+        crate::instruction::opcode::EXCEPTION_DROP => {
+            format!("{} {}", m::EXCEPTION_DROP, format_gpr(ra))
+        }
+        crate::instruction::opcode::PAUSE => m::PAUSE.to_string(),
         _ => format!("; unknown 0x{word:08X}"),
     }
 }
@@ -1095,7 +1346,7 @@ fn sig_type_name(t: u8) -> &'static str {
         0x11 => "v256",
         0x12 => "struct",
         0x13 => "exnref",
-        0x14 => "f32.gpr",
+        0x14 => m::FLOAT_GPR,
         0x15 => "v128",
         _ => "?",
     }
@@ -1115,7 +1366,7 @@ fn type4_name(t: u32) -> &'static str {
         9 => "f64",
         0xA => "f16",
         0xB => "bf16",
-        12 => "f32.gpr",
+        12 => m::FLOAT_GPR,
         _ => "?",
     }
 }

@@ -27,7 +27,7 @@ pub(crate) fn emit_masked_memory_fallback(
         vector_bytes / width
     )
     .unwrap();
-    if opcode == 0x31 {
+    if opcode == crate::instruction::opcode::VECTOR_LOAD_MASKED {
         writeln!(
             output,
             "        if (vr[14][kbc_offset_{pc}] == 0) {{\n\

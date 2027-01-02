@@ -78,7 +78,11 @@ pub(crate) fn emit_masked_i32(
     rd: usize,
     vector_bytes: usize,
 ) {
-    let access = if opcode == 0x31 { "read" } else { "write" };
+    let access = if opcode == crate::instruction::opcode::VECTOR_LOAD_MASKED {
+        "read"
+    } else {
+        "write"
+    };
     for half in 0..vector_bytes / 16 {
         writeln!(
             output,
@@ -96,7 +100,7 @@ pub(crate) fn emit_masked_i32(
         "    if ({active} && kbc_can_{access}(kbc_addr_{pc}, {vector_bytes}u)) {{"
     )
     .unwrap();
-    if opcode == 0x31 {
+    if opcode == crate::instruction::opcode::VECTOR_LOAD_MASKED {
         writeln!(
             output,
             "        const uint8_t *kbc_src_{pc} = (const uint8_t *)(uintptr_t)kbc_addr_{pc};"
@@ -111,7 +115,7 @@ pub(crate) fn emit_masked_i32(
     }
     for half in 0..vector_bytes / 16 {
         let offset = half * 16;
-        let source = if opcode == 0x31 {
+        let source = if opcode == crate::instruction::opcode::VECTOR_LOAD_MASKED {
             format!("kbc_src_{pc} + {offset}u")
         } else {
             format!("vr[{rd}] + {offset}u")
@@ -124,7 +128,7 @@ pub(crate) fn emit_masked_i32(
     }
     for half in 0..vector_bytes / 16 {
         let offset = half * 16;
-        let destination = if opcode == 0x31 {
+        let destination = if opcode == crate::instruction::opcode::VECTOR_LOAD_MASKED {
             format!("vr[{rd}] + {offset}u")
         } else {
             format!("kbc_dst_{pc} + {offset}u")

@@ -31,25 +31,25 @@ pub(super) fn verify_code(
             let flags = instruction.flags();
 
             match opcode {
-                0x00 | 0x0A => {
+                crate::instruction::opcode::NOP | crate::instruction::opcode::RETURN => {
                     if word & 0x00FF_FFFF != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: unused bits must be zero"
                         )));
                     }
                 }
-                0x01 => {
+                crate::instruction::opcode::TRAP => {
                     if rd != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: trap rd must be zero"
                         )));
                     }
                 }
-                0x02 => {
+                crate::instruction::opcode::JMP => {
                     let offset = sign_extend(word & 0x00FF_FFFF, 24);
                     check_target(function, pc, offset, function_index)?;
                 }
-                0x03 => {
+                crate::instruction::opcode::BRANCH => {
                     if word & 0xF > 9 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid condition"
@@ -64,7 +64,7 @@ pub(super) fn verify_code(
                         function_index,
                     )?;
                 }
-                0x06 => {
+                crate::instruction::opcode::BRANCH_FLOAT => {
                     let condition = (word & 0xF) as u8;
                     if condition & 0x7 > 5 {
                         return Err(error(format!(
@@ -80,7 +80,7 @@ pub(super) fn verify_code(
                         function_index,
                     )?;
                 }
-                0x76 => {
+                crate::instruction::opcode::TRAP_CONDITIONAL => {
                     if word & 0xF > 9 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid trap.cond condition"
@@ -89,7 +89,8 @@ pub(super) fn verify_code(
                     check_gpr_register(rd, pc)?;
                     check_gpr_register(ra, pc)?;
                 }
-                0x04 | 0x05 => {
+                crate::instruction::opcode::BRANCH_ZERO
+                | crate::instruction::opcode::BRANCH_NONZERO => {
                     check_gpr_register(rd, pc)?;
                     check_target(
                         function,
@@ -98,7 +99,7 @@ pub(super) fn verify_code(
                         function_index,
                     )?;
                 }
-                0x07 | 0x0E => {
+                crate::instruction::opcode::CALL | crate::instruction::opcode::CALL_TAIL => {
                     let target = (word & 0x00FF_FFFF) as usize;
                     let callee = functions.get(target).ok_or_else(|| {
                         error(format!(
@@ -108,11 +109,11 @@ pub(super) fn verify_code(
                     let callee_signature = &signatures[callee.signature_index];
                     validate_callable_signature(
                         callee_signature,
-                        opcode == 0x0E,
+                        opcode == crate::instruction::opcode::CALL_TAIL,
                         function_index,
                         pc,
                     )?;
-                    if opcode == 0x0E {
+                    if opcode == crate::instruction::opcode::CALL_TAIL {
                         let caller_signature = &signatures[function.signature_index];
                         validate_register_only_signature(caller_signature, function_index, pc)?;
                         if caller_signature.return_types != callee_signature.return_types {
@@ -122,14 +123,14 @@ pub(super) fn verify_code(
                         }
                     }
                 }
-                0x09 => {
+                crate::instruction::opcode::CALL_FFI => {
                     if (word & 0x00FF_FFFF) as usize >= imports_count {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: foreign import index is out of bounds"
                         )));
                     }
                 }
-                0x08 => {
+                crate::instruction::opcode::CALL_INDIRECT => {
                     check_gpr_register(ra, pc)?;
                     match rd {
                         0 => {
@@ -155,7 +156,7 @@ pub(super) fn verify_code(
                         }
                     }
                 }
-                0x0F => {
+                crate::instruction::opcode::CALL_INDIRECT_TAIL => {
                     if ra == 15 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid indirect tail-call encoding"
@@ -193,7 +194,7 @@ pub(super) fn verify_code(
                         }
                     }
                 }
-                0x0B => {
+                crate::instruction::opcode::SET_CONDITION => {
                     if !matches!(type4, 0 | I32_SELECTOR) || flags & 0xF0 != 0 || flags & 0x0F > 9 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid set.cond encoding"
@@ -203,7 +204,7 @@ pub(super) fn verify_code(
                     check_gpr_register(ra, pc)?;
                     check_gpr_register(rb, pc)?;
                 }
-                0x0C => {
+                crate::instruction::opcode::SELECT => {
                     if flags != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid select encoding"
@@ -214,7 +215,7 @@ pub(super) fn verify_code(
                     check_gpr_register(rb, pc)?;
                     check_gpr_register(type4 as usize, pc)?;
                 }
-                0x0D => {
+                crate::instruction::opcode::BRANCH_TABLE => {
                     check_gpr_register(rd, pc)?;
                     let offset = (word & 0x000F_FFFF) as usize;
                     if !offset.is_multiple_of(4)
@@ -247,14 +248,15 @@ pub(super) fn verify_code(
                         }
                     }
                 }
-                0x10 => {
+                crate::instruction::opcode::MOVE => {
                     if rb != 0 || type4 != 0 || flags != 0 {
                         return Err(error(format!("instruction {pc}: invalid mov encoding")));
                     }
                     check_gpr_destination(rd, pc)?;
                     check_gpr_register(ra, pc)?;
                 }
-                0x2C..=0x2F => {
+                crate::instruction::opcode::VECTOR_LOAD
+                    ..=crate::instruction::opcode::VECTOR_STORE_ALIGNED => {
                     if word & 0xF != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid vector memory encoding"
@@ -263,7 +265,8 @@ pub(super) fn verify_code(
                     check_vr_register(rd, pc)?;
                     check_memory_base_register(ra, pc)?;
                 }
-                0x31 | 0x32 => {
+                crate::instruction::opcode::VECTOR_LOAD_MASKED
+                | crate::instruction::opcode::VECTOR_STORE_MASKED => {
                     if word & 0xF > 9 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid masked vector memory type"
@@ -272,7 +275,7 @@ pub(super) fn verify_code(
                     check_vr_register(rd, pc)?;
                     check_memory_base_register(ra, pc)?;
                 }
-                0x33 => {
+                crate::instruction::opcode::ATOMIC_LOAD => {
                     let order = flags & 0x7;
                     if rb != 0 || !matches!(order, 0 | 1 | 4) || type4 != 0 || flags >> 5 != 0 {
                         return Err(error(format!(
@@ -282,7 +285,7 @@ pub(super) fn verify_code(
                     check_gpr_destination(rd, pc)?;
                     check_memory_base_register(ra, pc)?;
                 }
-                0x34 => {
+                crate::instruction::opcode::ATOMIC_STORE => {
                     let order = flags & 0x7;
                     if rd != 0 || type4 != 0 || !matches!(order, 0 | 2 | 4) || flags >> 5 != 0 {
                         return Err(error(format!(
@@ -292,7 +295,7 @@ pub(super) fn verify_code(
                     check_memory_base_register(ra, pc)?;
                     check_gpr_register(rb, pc)?;
                 }
-                0x35 => {
+                crate::instruction::opcode::ATOMIC_COMPARE_EXCHANGE => {
                     if !matches!(flags & 0x7, 0..=4) || flags >> 5 != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid atomic.cas encoding"
@@ -303,7 +306,7 @@ pub(super) fn verify_code(
                     check_gpr_register(rb, pc)?;
                     check_gpr_register(type4 as usize, pc)?;
                 }
-                0x36 => {
+                crate::instruction::opcode::ATOMIC_RMW => {
                     if type4 != 0 || !matches!(flags & 0x7, 0..=4) || flags >> 5 > 5 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid atomic.rmw encoding"
@@ -313,14 +316,14 @@ pub(super) fn verify_code(
                     check_memory_base_register(ra, pc)?;
                     check_gpr_register(rb, pc)?;
                 }
-                0x37 => {
+                crate::instruction::opcode::ATOMIC_FENCE => {
                     if rd != 0 || ra != 0 || rb != 0 || type4 != 0 || !matches!(flags, 1..=4) {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid atomic.fence encoding"
                         )));
                     }
                 }
-                0x30 => {
+                crate::instruction::opcode::VECTOR_LOAD_CONSTANT => {
                     let offset = (word & 0x000F_FFFF) as usize;
                     if !offset.is_multiple_of(vector_bytes)
                         || offset
@@ -333,7 +336,7 @@ pub(super) fn verify_code(
                     }
                     check_vr_register(rd, pc)?;
                 }
-                0x11 => {
+                crate::instruction::opcode::ADD_IMMEDIATE => {
                     if !matches!(word & 0xF, 0 | 4) {
                         return Err(error(format!("instruction {pc}: invalid addi encoding")));
                     }
@@ -352,7 +355,11 @@ pub(super) fn verify_code(
                         check_gpr_register(ra, pc)?;
                     }
                 }
-                0x12..=0x16 | 0x17..=0x1D | 0x1F..=0x21 => {
+                crate::instruction::opcode::ADD
+                    ..=crate::instruction::opcode::MULTIPLY_HIGH_UNSIGNED
+                | crate::instruction::opcode::DIVIDE_SIGNED..=crate::instruction::opcode::XOR
+                | crate::instruction::opcode::SHIFT_LEFT
+                    ..=crate::instruction::opcode::SHIFT_RIGHT_SIGNED => {
                     if !matches!(type4, 0 | I32_SELECTOR) || flags != 0 {
                         return Err(error(format!(
                             "instruction {pc}: invalid scalar integer encoding"
@@ -362,28 +369,28 @@ pub(super) fn verify_code(
                     check_gpr_register(ra, pc)?;
                     check_gpr_register(rb, pc)?;
                 }
-                0x1E => {
+                crate::instruction::opcode::NOT => {
                     if rb != 0 || !matches!(type4, 0 | I32_SELECTOR) || flags != 0 {
                         return Err(error(format!("instruction {pc}: invalid not encoding")));
                     }
                     check_gpr_destination(rd, pc)?;
                     check_gpr_register(ra, pc)?;
                 }
-                0x22 => {
+                crate::instruction::opcode::SHIFT_LEFT_IMMEDIATE => {
                     if !matches!(word & 0xF, 0 | 4) {
                         return Err(error(format!("instruction {pc}: invalid shli encoding")));
                     }
                     check_gpr_destination(rd, pc)?;
                     check_gpr_register(ra, pc)?;
                 }
-                0x23 => {
+                crate::instruction::opcode::SHIFT_RIGHT_IMMEDIATE => {
                     if !matches!(word & 0xF, 0 | 1 | 4 | 5) {
                         return Err(error(format!("instruction {pc}: invalid shri encoding")));
                     }
                     check_gpr_destination(rd, pc)?;
                     check_gpr_register(ra, pc)?;
                 }
-                0x24 => {
+                crate::instruction::opcode::ALU_IMMEDIATE => {
                     if !matches!(word & 0xF, 0 | 1 | 2 | 4 | 5 | 6) {
                         return Err(error(format!(
                             "instruction {pc}: invalid immediate ALU encoding"
@@ -392,7 +399,7 @@ pub(super) fn verify_code(
                     check_gpr_destination(rd, pc)?;
                     check_gpr_register(ra, pc)?;
                 }
-                0x25 => {
+                crate::instruction::opcode::BIT_COUNT => {
                     if rb != 0 || !matches!(type4, 0 | I32_SELECTOR) || flags > 2 {
                         return Err(error(format!(
                             "instruction {pc}: invalid bit-count encoding"
@@ -401,7 +408,7 @@ pub(super) fn verify_code(
                     check_gpr_destination(rd, pc)?;
                     check_gpr_register(ra, pc)?;
                 }
-                0x26 => {
+                crate::instruction::opcode::EXTEND => {
                     if rb != 0 || type4 > 5 || flags > 1 {
                         return Err(error(format!(
                             "instruction {pc}: invalid extension encoding"
@@ -410,7 +417,7 @@ pub(super) fn verify_code(
                     check_gpr_destination(rd, pc)?;
                     check_gpr_register(ra, pc)?;
                 }
-                0x27 => {
+                crate::instruction::opcode::BITCAST => {
                     let width_type_valid = matches!(type4, 4 | 6 | 8 | 9);
                     if rb != 0 || flags > 1 || !width_type_valid {
                         return Err(error(format!(
@@ -425,7 +432,7 @@ pub(super) fn verify_code(
                         check_vr_register(ra, pc)?;
                     }
                 }
-                0x28 | 0x29 => {
+                crate::instruction::opcode::LOAD | crate::instruction::opcode::STORE => {
                     if (word & 0xF) > 7 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid scalar memory type"
@@ -434,7 +441,7 @@ pub(super) fn verify_code(
                     check_gpr_destination(rd, pc)?;
                     check_memory_base_register(ra, pc)?;
                 }
-                0x2A => {
+                crate::instruction::opcode::LOAD_CONSTANT => {
                     let offset = (word & 0x000F_FFFF) as usize;
                     if !offset.is_multiple_of(8)
                         || offset.checked_add(8).is_none_or(|end| end > rodata.len())
@@ -445,7 +452,7 @@ pub(super) fn verify_code(
                     }
                     check_gpr_destination(rd, pc)?;
                 }
-                0x2B => {
+                crate::instruction::opcode::LEA => {
                     if (word & 0xF) != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid lea encoding"
@@ -454,7 +461,8 @@ pub(super) fn verify_code(
                     check_gpr_destination(rd, pc)?;
                     check_memory_base_register(ra, pc)?;
                 }
-                0x38..=0x3B => {
+                crate::instruction::opcode::FLOAT_ADD
+                    ..=crate::instruction::opcode::FLOAT_DIVIDE => {
                     if !matches!(type4, 8 | 9 | GPR_F32_SELECTOR) || flags != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid scalar FP binary encoding"
@@ -470,7 +478,7 @@ pub(super) fn verify_code(
                         check_vr_register(rb, pc)?;
                     }
                 }
-                0x3C => {
+                crate::instruction::opcode::FLOAT_FMA => {
                     if flags & 0x0C != 0 || !matches!(flags >> 4, 8 | 9 | GPR_F32_SELECTOR) {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid fma encoding"
@@ -488,11 +496,13 @@ pub(super) fn verify_code(
                         check_vr_register(type4 as usize, pc)?;
                     }
                 }
-                0x3D | 0x3E | 0x42 => {
+                crate::instruction::opcode::FLOAT_SQRT
+                | crate::instruction::opcode::FLOAT_ABS_NEGATE
+                | crate::instruction::opcode::FLOAT_ROUND => {
                     let valid_flags = match opcode {
-                        0x3D => flags == 0,
-                        0x3E => flags <= 1,
-                        0x42 => flags <= 3,
+                        crate::instruction::opcode::FLOAT_SQRT => flags == 0,
+                        crate::instruction::opcode::FLOAT_ABS_NEGATE => flags <= 1,
+                        crate::instruction::opcode::FLOAT_ROUND => flags <= 3,
                         _ => unreachable!(),
                     };
                     if rb != 0 || !valid_flags || !matches!(type4, 8 | 9 | GPR_F32_SELECTOR) {
@@ -508,7 +518,8 @@ pub(super) fn verify_code(
                         check_vr_register(ra, pc)?;
                     }
                 }
-                0x3F..=0x41 => {
+                crate::instruction::opcode::FLOAT_COPY_SIGN
+                    ..=crate::instruction::opcode::FLOAT_MAX => {
                     if !matches!(type4, 8 | 9 | GPR_F32_SELECTOR) || flags != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid scalar FP binary encoding"
@@ -524,7 +535,7 @@ pub(super) fn verify_code(
                         check_vr_register(rb, pc)?;
                     }
                 }
-                0x43 => {
+                crate::instruction::opcode::FLOAT_SET_CONDITION => {
                     if !matches!(type4, 8 | 9 | GPR_F32_SELECTOR) || flags & 0xF0 != 0 || flags > 5
                     {
                         return Err(error(format!(
@@ -540,7 +551,7 @@ pub(super) fn verify_code(
                         check_vr_register(rb, pc)?;
                     }
                 }
-                0x44 => {
+                crate::instruction::opcode::FLOAT_SELECT => {
                     if flags & 0x0F != 0 || !matches!(flags >> 4, 8 | 9 | GPR_F32_SELECTOR) {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid fselect encoding"
@@ -557,13 +568,14 @@ pub(super) fn verify_code(
                     }
                     check_gpr_register(type4 as usize, pc)?;
                 }
-                0x45 | 0x46 => {
+                crate::instruction::opcode::CONVERT_INT_TO_FLOAT
+                | crate::instruction::opcode::CONVERT_FLOAT_TO_INT => {
                     if !matches!(type4, 8 | 9 | GPR_F32_SELECTOR) || flags > 7 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid scalar FP conversion encoding"
                         )));
                     }
-                    if opcode == 0x45 {
+                    if opcode == crate::instruction::opcode::CONVERT_INT_TO_FLOAT {
                         if type4 == GPR_F32_SELECTOR {
                             check_gpr_register(rd, pc)?;
                         } else {
@@ -579,7 +591,7 @@ pub(super) fn verify_code(
                         }
                     }
                 }
-                0x47 => {
+                crate::instruction::opcode::CONVERT_FLOAT_TO_FLOAT => {
                     if rb != 0
                         || !matches!(type4, 8 | 9 | GPR_F32_SELECTOR)
                         || (type4 == 9 && flags > 1)
@@ -604,7 +616,7 @@ pub(super) fn verify_code(
                         }
                     }
                 }
-                0x48 => {
+                crate::instruction::opcode::PREFETCH => {
                     if rd != 0 || (word & 0xF) != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid prefetch encoding"
@@ -612,14 +624,14 @@ pub(super) fn verify_code(
                     }
                     check_memory_base_register(ra, pc)?;
                 }
-                0x49 => {
+                crate::instruction::opcode::BYTE_SWAP => {
                     if !matches!(type4, 4..=7) || rb != 0 || flags != 0 {
                         return Err(error(format!("instruction {pc}: invalid bswap encoding")));
                     }
                     check_gpr_destination(rd, pc)?;
                     check_gpr_register(ra, pc)?;
                 }
-                0x4C => {
+                crate::instruction::opcode::VECTOR_MOVE => {
                     if rb != 0 || type4 != 0 || flags != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid vmov encoding"
@@ -628,7 +640,11 @@ pub(super) fn verify_code(
                     check_vr_register(rd, pc)?;
                     check_vr_register(ra, pc)?;
                 }
-                0x4D | 0x4E | 0x4F | 0x55 | 0x56 => {
+                crate::instruction::opcode::VECTOR_ADD
+                | crate::instruction::opcode::VECTOR_SUBTRACT
+                | crate::instruction::opcode::VECTOR_MULTIPLY
+                | crate::instruction::opcode::VECTOR_MIN
+                | crate::instruction::opcode::VECTOR_MAX => {
                     if type4 > 9 || flags != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid vector arithmetic encoding"
@@ -638,7 +654,7 @@ pub(super) fn verify_code(
                     check_vr_register(ra, pc)?;
                     check_vr_register(rb, pc)?;
                 }
-                0x50 => {
+                crate::instruction::opcode::VECTOR_DIVIDE => {
                     if !matches!(type4, 8 | 9) || flags != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid vector divide encoding"
@@ -648,7 +664,7 @@ pub(super) fn verify_code(
                     check_vr_register(ra, pc)?;
                     check_vr_register(rb, pc)?;
                 }
-                0x51 => {
+                crate::instruction::opcode::VECTOR_FMA => {
                     if !matches!(flags >> 4, 8 | 9) || flags & 0xC != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid vector FMA encoding"
@@ -659,7 +675,7 @@ pub(super) fn verify_code(
                     check_vr_register(rb, pc)?;
                     check_vr_register(type4 as usize, pc)?;
                 }
-                0x52 => {
+                crate::instruction::opcode::VECTOR_SQRT => {
                     if !matches!(type4, 8 | 9) || rb != 0 || flags != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid vector square-root encoding"
@@ -668,7 +684,7 @@ pub(super) fn verify_code(
                     check_vr_register(rd, pc)?;
                     check_vr_register(ra, pc)?;
                 }
-                0x53 => {
+                crate::instruction::opcode::VECTOR_ABS_NEGATE => {
                     if type4 > 9 || flags > 1 || rb != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid vector sign-operation encoding"
@@ -677,7 +693,7 @@ pub(super) fn verify_code(
                     check_vr_register(rd, pc)?;
                     check_vr_register(ra, pc)?;
                 }
-                0x54 => {
+                crate::instruction::opcode::VECTOR_BITWISE => {
                     if type4 != 0 || flags > 3 || (flags == 3 && rb != 0) {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid vector bitwise encoding"
@@ -689,7 +705,7 @@ pub(super) fn verify_code(
                         check_vr_register(rb, pc)?;
                     }
                 }
-                0x57 => {
+                crate::instruction::opcode::VECTOR_ROUND => {
                     if !matches!(type4, 8 | 9) || rb != 0 || flags & !0x3 != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid vector rounding encoding"
@@ -698,8 +714,9 @@ pub(super) fn verify_code(
                     check_vr_register(rd, pc)?;
                     check_vr_register(ra, pc)?;
                 }
-                0x58 | 0x59 => {
-                    let valid_type = if opcode == 0x58 {
+                crate::instruction::opcode::VECTOR_SHIFT_GPR
+                | crate::instruction::opcode::VECTOR_SHIFT_VECTOR => {
+                    let valid_type = if opcode == crate::instruction::opcode::VECTOR_SHIFT_GPR {
                         type4 <= 7
                     } else {
                         (4..=7).contains(&type4)
@@ -711,13 +728,13 @@ pub(super) fn verify_code(
                     }
                     check_vr_register(rd, pc)?;
                     check_vr_register(ra, pc)?;
-                    if opcode == 0x58 {
+                    if opcode == crate::instruction::opcode::VECTOR_SHIFT_GPR {
                         check_gpr_register(rb, pc)?;
                     } else {
                         check_vr_register(rb, pc)?;
                     }
                 }
-                0x5A => {
+                crate::instruction::opcode::VECTOR_COMPARE => {
                     let condition = flags & 0xF;
                     if rd != 14
                         || type4 > 9
@@ -732,7 +749,7 @@ pub(super) fn verify_code(
                     check_vr_register(ra, pc)?;
                     check_vr_register(rb, pc)?;
                 }
-                0x5B => {
+                crate::instruction::opcode::VECTOR_TAIL_MASK => {
                     if rd != 14 || rb != 0 || type4 > 9 || flags != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid vector tail-mask encoding"
@@ -740,7 +757,7 @@ pub(super) fn verify_code(
                     }
                     check_gpr_register(ra, pc)?;
                 }
-                0x5C => {
+                crate::instruction::opcode::VECTOR_MASK_OPERATION => {
                     let valid = match flags {
                         0..=2 => rd == 14 && ra == 14 && type4 <= 9,
                         3 => rd == 14 && ra == 14 && rb == 0 && type4 == 0,
@@ -756,7 +773,7 @@ pub(super) fn verify_code(
                         check_gpr_register(rb, pc)?;
                     }
                 }
-                0x5D => {
+                crate::instruction::opcode::VECTOR_MASK_TEST => {
                     if ra != 0 || rb != 0 || type4 > 9 || flags > 2 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid vector mask test encoding"
@@ -764,7 +781,7 @@ pub(super) fn verify_code(
                     }
                     check_gpr_destination(rd, pc)?;
                 }
-                0x5E => {
+                crate::instruction::opcode::VECTOR_SELECT => {
                     if type4 > 9 || flags != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid vselect encoding"
@@ -774,7 +791,7 @@ pub(super) fn verify_code(
                     check_vr_register(ra, pc)?;
                     check_vr_register(rb, pc)?;
                 }
-                0x5F => {
+                crate::instruction::opcode::VECTOR_BROADCAST => {
                     let lane = (flags & 0x1F) as usize;
                     if rb != 0
                         || type4 > 9
@@ -798,7 +815,7 @@ pub(super) fn verify_code(
                         check_vr_register(ra, pc)?;
                     }
                 }
-                0x60 => {
+                crate::instruction::opcode::VECTOR_EXTRACT => {
                     let lane = (flags & 0x1F) as usize;
                     if type4 > 9 || flags & 0x60 != 0 || rb != 0 {
                         return Err(error(format!(
@@ -817,7 +834,7 @@ pub(super) fn verify_code(
                     }
                     check_vr_register(ra, pc)?;
                 }
-                0x61 => {
+                crate::instruction::opcode::VECTOR_INSERT => {
                     let lane = (flags & 0x1F) as usize;
                     if type4 > 9 || flags & 0x60 != 0 || lane >= vector_bytes / lane_width(type4)? {
                         return Err(error(format!(
@@ -832,7 +849,7 @@ pub(super) fn verify_code(
                         check_vr_register(rb, pc)?;
                     }
                 }
-                0x64 => {
+                crate::instruction::opcode::VECTOR_REVERSE => {
                     if type4 > 9 || rb != 0 || flags != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid vector reverse encoding"
@@ -841,7 +858,8 @@ pub(super) fn verify_code(
                     check_vr_register(rd, pc)?;
                     check_vr_register(ra, pc)?;
                 }
-                0x62 | 0x63 => {
+                crate::instruction::opcode::VECTOR_ZIP
+                | crate::instruction::opcode::VECTOR_UNZIP => {
                     if type4 > 9 || flags > 1 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid vector zip encoding"
@@ -851,7 +869,7 @@ pub(super) fn verify_code(
                     check_vr_register(ra, pc)?;
                     check_vr_register(rb, pc)?;
                 }
-                0x65 => {
+                crate::instruction::opcode::VECTOR_PERMUTE => {
                     if !matches!(type4, 4..=9) || flags != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid vector permute encoding"
@@ -861,7 +879,7 @@ pub(super) fn verify_code(
                     check_vr_register(ra, pc)?;
                     check_vr_register(rb, pc)?;
                 }
-                0x66 => {
+                crate::instruction::opcode::VECTOR_SHUFFLE => {
                     if type4 != 0 || flags > 1 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid vector byte-shuffle encoding"
@@ -871,7 +889,7 @@ pub(super) fn verify_code(
                     check_vr_register(ra, pc)?;
                     check_vr_register(rb, pc)?;
                 }
-                0x67 => {
+                crate::instruction::opcode::VECTOR_REDUCE => {
                     if type4 > 9 || flags > 5 || rb != 0 || (flags >= 3 && type4 >= 8) {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid vector reduction encoding"
@@ -880,7 +898,8 @@ pub(super) fn verify_code(
                     check_vr_register(rd, pc)?;
                     check_vr_register(ra, pc)?;
                 }
-                0x68 | 0x69 => {
+                crate::instruction::opcode::VECTOR_CONVERT_INT_TO_FLOAT
+                | crate::instruction::opcode::VECTOR_CONVERT_FLOAT_TO_INT => {
                     if !matches!(type4, 8 | 9) || flags > 1 || rb != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid vector conversion encoding"
@@ -889,7 +908,7 @@ pub(super) fn verify_code(
                     check_vr_register(rd, pc)?;
                     check_vr_register(ra, pc)?;
                 }
-                0x6A => {
+                crate::instruction::opcode::VECTOR_WIDEN => {
                     if !matches!(type4, 0..=5 | 8 | 0xA | 0xB) || flags > 1 || rb != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid vector widening encoding"
@@ -898,7 +917,7 @@ pub(super) fn verify_code(
                     check_vr_register(rd, pc)?;
                     check_vr_register(ra, pc)?;
                 }
-                0x6B => {
+                crate::instruction::opcode::VECTOR_NARROW => {
                     if !matches!(type4, 2..=9) || flags > 1 || (type4 == 9 && flags != 0) {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid vector narrowing encoding"
@@ -908,7 +927,7 @@ pub(super) fn verify_code(
                     check_vr_register(ra, pc)?;
                     check_vr_register(rb, pc)?;
                 }
-                0x6C => {
+                crate::instruction::opcode::VECTOR_AVERAGE => {
                     if type4 > 7 || flags != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid vector average encoding"
@@ -918,7 +937,7 @@ pub(super) fn verify_code(
                     check_vr_register(ra, pc)?;
                     check_vr_register(rb, pc)?;
                 }
-                0x6D => {
+                crate::instruction::opcode::VECTOR_GATHER => {
                     if !(4..=9).contains(&type4) || flags & !0xF != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid vgather encoding"
@@ -928,7 +947,7 @@ pub(super) fn verify_code(
                     check_memory_base_register(ra, pc)?;
                     check_vr_register(rb, pc)?;
                 }
-                0x6E => {
+                crate::instruction::opcode::VECTOR_DOT4 => {
                     if (flags & 0x3) > 2 || flags & !0x7 != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid vdot4 encoding"
@@ -939,7 +958,7 @@ pub(super) fn verify_code(
                     check_vr_register(rb, pc)?;
                     check_vr_register(type4 as usize, pc)?;
                 }
-                0x6F => {
+                crate::instruction::opcode::VECTOR_POPCOUNT => {
                     if type4 > 7 || rb != 0 || flags != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid vector population-count encoding"
@@ -948,7 +967,7 @@ pub(super) fn verify_code(
                     check_vr_register(rd, pc)?;
                     check_vr_register(ra, pc)?;
                 }
-                0x80 => {
+                crate::instruction::opcode::VECTOR_EXTENDED_MULTIPLY => {
                     if type4 > 5 || flags > 1 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid vextmul encoding"
@@ -958,7 +977,7 @@ pub(super) fn verify_code(
                     check_vr_register(ra, pc)?;
                     check_vr_register(rb, pc)?;
                 }
-                0x82 => {
+                crate::instruction::opcode::VECTOR_Q15_MULTIPLY => {
                     if type4 != 0 || flags != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid vq15mulr encoding"
@@ -968,7 +987,7 @@ pub(super) fn verify_code(
                     check_vr_register(ra, pc)?;
                     check_vr_register(rb, pc)?;
                 }
-                0x84 => {
+                crate::instruction::opcode::VECTOR_DOT2 => {
                     if type4 != 0 || flags != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid vdot2 encoding"
@@ -978,7 +997,7 @@ pub(super) fn verify_code(
                     check_vr_register(ra, pc)?;
                     check_vr_register(rb, pc)?;
                 }
-                0x86 => {
+                crate::instruction::opcode::VECTOR_EXTENDED_ADD_PAIR => {
                     if type4 > 3 || rb != 0 || flags != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid pairwise extended-add encoding"
@@ -987,18 +1006,22 @@ pub(super) fn verify_code(
                     check_vr_register(rd, pc)?;
                     check_vr_register(ra, pc)?;
                 }
-                0x7B | 0x7C => {
+                crate::instruction::opcode::PEXT | crate::instruction::opcode::PDEP => {
                     if type4 != 0 || flags != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid {} encoding",
-                            if opcode == 0x7B { "pext" } else { "pdep" }
+                            if opcode == crate::instruction::opcode::PEXT {
+                                "pext"
+                            } else {
+                                "pdep"
+                            }
                         )));
                     }
                     check_gpr_destination(rd, pc)?;
                     check_gpr_register(ra, pc)?;
                     check_gpr_register(rb, pc)?;
                 }
-                0x7D => {
+                crate::instruction::opcode::CRC32C => {
                     if type4 > 7 || flags != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid crc32c encoding"
@@ -1008,7 +1031,8 @@ pub(super) fn verify_code(
                     check_gpr_register(ra, pc)?;
                     check_gpr_register(rb, pc)?;
                 }
-                0x4A | 0x4B => {
+                crate::instruction::opcode::ROTATE_LEFT
+                | crate::instruction::opcode::ROTATE_RIGHT => {
                     if !matches!(type4, 0 | I32_SELECTOR) || flags != 0 {
                         return Err(error(format!("instruction {pc}: invalid rotate encoding")));
                     }
@@ -1016,7 +1040,8 @@ pub(super) fn verify_code(
                     check_gpr_register(ra, pc)?;
                     check_gpr_register(rb, pc)?;
                 }
-                0x70 | 0x71 => {
+                crate::instruction::opcode::LOAD_INDEXED
+                | crate::instruction::opcode::STORE_INDEXED => {
                     if type4 > 7 || flags & !0x3 != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid indexed memory encoding"
@@ -1026,7 +1051,7 @@ pub(super) fn verify_code(
                     check_memory_base_register(ra, pc)?;
                     check_gpr_register(rb, pc)?;
                 }
-                0x72 => {
+                crate::instruction::opcode::LEA_GLOBAL => {
                     let offset = (word & 0x000F_FFFF) as usize;
                     if offset >= global_size {
                         return Err(error(format!(
@@ -1035,7 +1060,7 @@ pub(super) fn verify_code(
                     }
                     check_gpr_destination(rd, pc)?;
                 }
-                0x73 => {
+                crate::instruction::opcode::LEA_FUNCTION => {
                     let target = (word & 0x000F_FFFF) as usize;
                     if target >= functions.len() {
                         return Err(error(format!(
@@ -1044,7 +1069,7 @@ pub(super) fn verify_code(
                     }
                     check_gpr_destination(rd, pc)?;
                 }
-                0x74 => {
+                crate::instruction::opcode::TLS_ADDRESS => {
                     let offset = (word & 0x000F_FFFF) as usize;
                     if offset >= tls_size {
                         return Err(error(format!(
@@ -1053,7 +1078,7 @@ pub(super) fn verify_code(
                     }
                     check_gpr_destination(rd, pc)?;
                 }
-                0x75 => {
+                crate::instruction::opcode::ALU_OVERFLOW => {
                     let rc = type4 as usize;
                     if flags & 0xF0 != 0 || flags & 0x3 > 2 || rd == rc {
                         return Err(error(format!(
@@ -1065,7 +1090,7 @@ pub(super) fn verify_code(
                     check_gpr_register(rb, pc)?;
                     check_gpr_register(rc, pc)?;
                 }
-                0x77 => {
+                crate::instruction::opcode::EXCEPTION_THROW => {
                     let tag_index = (word & 0x000F_FFFF) as usize;
                     if rd != 0 || tag_index >= tags_count {
                         return Err(error(format!(
@@ -1073,7 +1098,8 @@ pub(super) fn verify_code(
                         )));
                     }
                 }
-                0x78 | 0x79 => {
+                crate::instruction::opcode::EXCEPTION_THROW_REFERENCE
+                | crate::instruction::opcode::EXCEPTION_DROP => {
                     if rd != 0 || rb != 0 || type4 != 0 || flags != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid eh.throw.ref/eh.drop encoding"
@@ -1081,7 +1107,7 @@ pub(super) fn verify_code(
                     }
                     check_gpr_register(ra, pc)?;
                 }
-                0x7A => {
+                crate::instruction::opcode::PAUSE => {
                     if word & 0x00FF_FFFF != 0 {
                         return Err(error(format!(
                             "function {function_index}, instruction {pc}: invalid pause encoding"
