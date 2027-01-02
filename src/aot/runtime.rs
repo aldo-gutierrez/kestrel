@@ -1,4 +1,4 @@
-pub(super) fn emit(output: &mut String) {
+pub(super) fn emit(output: &mut String, exceptions_enabled: bool) {
     output.push_str(
         "\
 _Alignas(32) static _Thread_local uint8_t kbc_stack[KBC_STACK_LEN];
@@ -514,8 +514,9 @@ static inline uint64_t kbc_f2i_sat(double value, unsigned width, bool is_signed)
 
 ",
     );
-    output.push_str(
-        "\
+    if exceptions_enabled {
+        output.push_str(
+            "\
 typedef struct kbc_exception {
     uint32_t tag;
     uint64_t gpr_payload[8];
@@ -559,5 +560,6 @@ static inline void kbc_exception_release(kbc_exception *exception) {
 }
 
 ",
-    );
+        );
+    }
 }

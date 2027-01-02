@@ -73,11 +73,17 @@ pub(super) fn emit(
             let _ = bytes;
             writeln!(
                 output,
-                "    memcpy(vr[{rd}], kbc_rodata + {offset}u, {vector_bytes}u);\n\
-                 \x20   memset(vr[{rd}] + {vector_bytes}u, 0, {}u);",
-                32 - vector_bytes
+                "    memcpy(vr[{rd}], kbc_rodata + {offset}u, {vector_bytes}u);"
             )
             .unwrap();
+            if vector_bytes < 32 {
+                writeln!(
+                    output,
+                    "    memset(vr[{rd}] + {vector_bytes}u, 0, {}u);",
+                    32 - vector_bytes
+                )
+                .unwrap();
+            }
         }
         0x31 | 0x32 => {
             let displacement = sign_extend((word >> 4) & 0xFFF, 12);

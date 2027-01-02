@@ -219,7 +219,7 @@ fn cli_generates_avx_targeted_aot_c() {
     let _ = fs::remove_file(c_path);
     assert!(generated.contains("compile generated C with AVX enabled"));
     assert!(generated.contains("the AVX AOT target must not assume AVX2"));
-    assert!(generated.contains("#define _mm256_add_epi8"));
+    assert!(!generated.contains("#define _mm256_add_epi8"));
 }
 
 #[test]
@@ -253,7 +253,7 @@ fn cli_generates_sse41_targeted_aot_c() {
     let _ = fs::remove_file(c_path);
     assert!(generated.contains("compile generated C with SSE4.1 enabled"));
     assert!(generated.contains("the SSE4.1 AOT target must not assume SSE4.2"));
-    assert!(generated.contains("#define __m256 kbc_sse41_f32x8"));
+    assert!(!generated.contains("#define __m256 kbc_sse41_f32x8"));
 }
 
 #[test]
@@ -287,7 +287,7 @@ fn cli_generates_sse2_targeted_aot_c() {
     let _ = fs::remove_file(c_path);
     assert!(generated.contains("compile generated C with SSE2 enabled"));
     assert!(generated.contains("the SSE2 AOT target must not assume extensions beyond SSE2"));
-    assert!(generated.contains("#define _mm_mullo_epi32"));
+    assert!(!generated.contains("#define _mm_mullo_epi32"));
 }
 
 #[test]

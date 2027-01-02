@@ -8,11 +8,13 @@ use crate::{Function, Instruction, KbcError, Module, aot_vector::emit_clear_uppe
 
 pub(crate) use memory::emit_masked_i32;
 
-pub(crate) fn emit_header(output: &mut String) {
+pub(crate) fn emit_header(output: &mut String, needs_sse2_compat: bool) {
     output.push_str(include_str!("aot_arm64.h"));
     output.push_str(include_str!("aot_x86_avx_compat.h"));
     output.push_str(include_str!("aot_x86_sse41_compat.h"));
-    output.push_str(include_str!("aot_x86_sse2_compat.h"));
+    if needs_sse2_compat {
+        output.push_str(include_str!("aot_x86_sse2_compat.h"));
+    }
 }
 
 /// Returns false when the instruction needs the shared compatibility lowering.

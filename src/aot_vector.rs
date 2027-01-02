@@ -2,7 +2,9 @@ mod compat;
 
 use std::fmt::Write as _;
 
-pub(crate) use compat::{emit_pause, emit_runtime_helpers, emit_vector_instruction};
+pub(crate) use compat::{
+    RuntimeRequirements, emit_pause, emit_runtime_helpers, emit_vector_instruction,
+};
 
 pub(crate) fn emit_clear_upper(output: &mut String, rd: usize, vector_bytes: usize) {
     if vector_bytes == 16 {

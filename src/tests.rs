@@ -3647,6 +3647,54 @@ fn executes_new_bit_operations_and_generates_avx2_lowerings() {
 }
 
 #[test]
+fn aot_omits_unused_runtime_helpers_and_fallthrough_jumps() {
+    let bytes = module_with_code(&[(0x10 << 24), 0x0A00_0000]);
+    let mut module = Module::parse(&bytes).unwrap();
+    let generated = aot::generate_c(&module).unwrap();
+
+    assert!(!generated.contains("kbc_runtime_init"));
+    assert!(!generated.contains("kbc_pext4"));
+    assert!(!generated.contains("kbc_crc32c"));
+    assert!(!generated.contains("kbc_mask_bits"));
+    assert!(!generated.contains("goto kbc_L1;"));
+    assert!(!generated.contains("kbc_L1: ;"));
+    assert!(generated.contains("#define KBC_STACK_LEN 32"));
+    assert_eq!(module.run().unwrap().r0, 0);
+}
+
+#[test]
+fn aot_keeps_full_guest_stack_for_functions_with_frames() {
+    let bytes = assemble(include_str!("../examples/conformance/aot_call_state.kasm")).unwrap();
+    let module = Module::parse(&bytes).unwrap();
+    let generated = aot::generate_c(&module).unwrap();
+
+    assert!(generated.contains("#define KBC_STACK_LEN 1048576"));
+}
+
+#[test]
+fn aot_does_not_emit_zero_length_v256_constant_clears() {
+    let bytes = assemble(include_str!(
+        "../examples/programs/ray_scene/ray_scene.kasm"
+    ))
+    .unwrap();
+    let module = Module::parse(&bytes).unwrap();
+    let generated = aot::generate_c_for(&module, aot::AotCpu::Arm64).unwrap();
+    let function_body = &generated[generated.find("static inline void kbc_fn0(").unwrap()..];
+
+    assert!(!generated.contains("kbc_sse2_extend128"));
+    assert!(!generated.contains("static inline uint8x16_t kbc_arm_dot4"));
+    assert!(!generated.contains("static inline float kbc_bf16_to_f32"));
+    assert!(!generated.contains("static inline uint64_t kbc_clz64"));
+    assert!(generated.contains("static inline uint32_t kbc_mask_bits"));
+    assert!(!generated.contains("memset(vr["));
+    assert!(!generated.contains(", 0, 0u);"));
+    assert!(!function_body.contains("_mm256_add_ps"));
+    assert!(!function_body.contains("_mm256_sub_ps"));
+    assert!(!function_body.contains("_mm256_mul_ps"));
+    assert!(!function_body.contains("_mm256_sqrt_ps"));
+}
+
+#[test]
 fn pext_and_pdep_match_bitwise_reference_for_sparse_and_dense_masks() {
     let cases = [
         (0, 0),
@@ -3927,7 +3975,7 @@ fn aot_generates_tls_and_exception_lowerings() {
     assert!(generated.contains("kbc_tls + 0u"));
     assert!(generated.contains("kbc_contains((uintptr_t)kbc_tls, KBC_TLS_LEN"));
     assert!(generated.contains("kbc_exception_create(0u, r, vr)"));
-    assert!(generated.contains("if (!kbc_fn0(kbc_call_"));
+    assert!(generated.contains("if (!kbc_fn0(kbc_call, kbc_call_vr, pending))"));
     assert!(generated.contains("kbc_exception_take(r[8])"));
     assert!(generated.contains("kbc_exception_release(kbc_exception_take(r[8]))"));
     assert!(generated.contains("kbc_exception_register(*pending)"));

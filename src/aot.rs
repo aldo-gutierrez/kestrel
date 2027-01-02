@@ -1,5 +1,6 @@
 mod exceptions;
 mod instructions;
+mod prune;
 mod runtime;
 
 use std::fmt::Write as _;
@@ -107,6 +108,40 @@ pub fn generate_c_for(module: &Module, cpu: AotCpu) -> Result<String, KbcError> 
             "AOT currently does not support imported exception tags".into(),
         ));
     }
+    let exceptions_enabled = module.program.eh_regions.len() != 0
+        || module.program.functions.iter().any(|function| {
+            let start = function.code_word_offset;
+            let end = start + function.instruction_count;
+            module.program.code[start..end]
+                .iter()
+                .any(|word| matches!(Instruction::decode(*word).opcode, 0x77..=0x79))
+        });
+
+    let mut runtime_requirements = crate::aot_vector::RuntimeRequirements::default();
+    for function in &module.program.functions {
+        let start = function.code_word_offset;
+        let end = start + function.instruction_count;
+        for word in &module.program.code[start..end] {
+            match Instruction::decode(*word).opcode {
+                0x5D => runtime_requirements.mask_bits = true,
+                0x7B..=0x7D => runtime_requirements.bit_helpers = true,
+                _ => {}
+            }
+        }
+    }
+
+    let mut functions = String::new();
+    for (function_index, function) in module.program.functions.iter().enumerate() {
+        emit_function(
+            &mut functions,
+            module,
+            function_index,
+            function,
+            cpu,
+            exceptions_enabled,
+        )?;
+    }
+    let needs_sse2_compat = functions.contains("_mm_") || functions.contains("kbc_sse2_");
 
     let mut output = String::new();
     output.push_str(
@@ -122,7 +157,7 @@ pub fn generate_c_for(module: &Module, cpu: AotCpu) -> Result<String, KbcError> 
          #include <string.h>\n\n",
     );
     if cpu == AotCpu::Arm64 {
-        crate::aot_arm64::emit_header(&mut output);
+        crate::aot_arm64::emit_header(&mut output, needs_sse2_compat);
     } else {
         crate::aot_x86::emit_header(&mut output, cpu);
     }
@@ -130,29 +165,36 @@ pub fn generate_c_for(module: &Module, cpu: AotCpu) -> Result<String, KbcError> 
     writeln!(output, "#define KBC_RODATA_LEN {}", module.rodata.len()).unwrap();
     writeln!(output, "#define KBC_GLOBALS_LEN {}", module.globals.len()).unwrap();
     writeln!(output, "#define KBC_TLS_LEN {}", module.tls_len()).unwrap();
-    writeln!(output, "#define KBC_STACK_LEN {STACK_SIZE}\n").unwrap();
+    let stack_size = emitted_stack_size(module);
+    writeln!(output, "#define KBC_STACK_LEN {stack_size}\n").unwrap();
     emit_rodata(&mut output, &module.rodata);
     emit_globals(&mut output, &module.globals);
     emit_tls(&mut output, &module.tls_template);
-    crate::aot_vector::emit_runtime_helpers(&mut output);
-    runtime::emit(&mut output);
+    crate::aot_vector::emit_runtime_helpers(&mut output, runtime_requirements);
+    runtime::emit(&mut output, exceptions_enabled);
     for import in &module.program.imports {
         let signature = &module.program.signatures[import.signature_index];
         let parameters = c_u64_parameters(signature.argument_types.len(), false);
         writeln!(output, "extern uint64_t {}({parameters});", import.name).unwrap();
     }
     for index in 0..module.program.functions.len() {
-        writeln!(
-            output,
-            "static inline bool kbc_fn{index}(uint64_t r[16], uint8_t vr[16][32], kbc_exception **pending);"
-        )
-        .unwrap();
+        if exceptions_enabled {
+            writeln!(
+                output,
+                "static inline bool kbc_fn{index}(uint64_t r[16], uint8_t vr[16][32], kbc_exception **pending);"
+            )
+            .unwrap();
+        } else {
+            writeln!(
+                output,
+                "static inline void kbc_fn{index}(uint64_t r[16], uint8_t vr[16][32]);"
+            )
+            .unwrap();
+        }
     }
     output.push('\n');
 
-    for (function_index, function) in module.program.functions.iter().enumerate() {
-        emit_function(&mut output, module, function_index, function, cpu)?;
-    }
+    output.push_str(&functions);
 
     for export in &module.program.exports {
         let function = &module.program.functions[export.function_index];
@@ -165,52 +207,79 @@ pub fn generate_c_for(module: &Module, cpu: AotCpu) -> Result<String, KbcError> 
              \x20   kbc_enter_callback();\n\
              \x20   kbc_running = true;\n\
              \x20   uint64_t r[16] = {{0}};\n\
-             \x20   uint8_t vr[16][32] = {{0}};\n\
-             \x20   kbc_exception *pending = NULL;\n\
-             \x20   r[15] = (uint64_t)(uintptr_t)(kbc_stack + KBC_STACK_LEN);",
+             \x20   uint8_t vr[16][32] = {{0}};",
             export.name
+        )
+        .unwrap();
+        if exceptions_enabled {
+            output.push_str("    kbc_exception *pending = NULL;\n");
+        }
+        writeln!(
+            output,
+            "    r[15] = (uint64_t)(uintptr_t)(kbc_stack + KBC_STACK_LEN);"
         )
         .unwrap();
         for index in 0..signature.argument_types.len() {
             writeln!(output, "    r[{index}] = arg{index};").unwrap();
         }
-        writeln!(
-            output,
-            "    if (!kbc_fn{}(r, vr, &pending)) {{\n\
-             \x20       if (pending != NULL) kbc_exception_release(pending);\n\
-             \x20       kbc_fail(\"uncaught KBC exception in callback\");\n\
-             \x20   }}\n\
-             \x20   kbc_running = false;\n\
+        if exceptions_enabled {
+            writeln!(
+                output,
+                "    if (!kbc_fn{}(r, vr, &pending)) {{\n\
+                 \x20       if (pending != NULL) kbc_exception_release(pending);\n\
+                 \x20       kbc_fail(\"uncaught KBC exception in callback\");\n\
+                 \x20   }}",
+                export.function_index
+            )
+            .unwrap();
+        } else {
+            writeln!(output, "    kbc_fn{}(r, vr);", export.function_index).unwrap();
+        }
+        output.push_str(
+            "    kbc_running = false;\n\
              \x20   atomic_fetch_sub(&kbc_heap_users, 1);\n\
              \x20   return r[0];\n\
-             }}",
-            export.function_index
-        )
-        .unwrap();
+             }\n",
+        );
     }
 
+    let runtime_init = if runtime_requirements.bit_helpers {
+        "    kbc_runtime_init();\n"
+    } else {
+        ""
+    };
     writeln!(
         output,
         "int main(void) {{\n\
-             \x20   kbc_runtime_init();\n\
+             {runtime_init}\
              \x20   kbc_running = true;\n\
              \x20   uint64_t r[16] = {{0}};\n\
              \x20   uint8_t vr[16][32] = {{0}};\n\
-             \x20   kbc_exception *pending = NULL;\n\
-             \x20   r[15] = (uint64_t)(uintptr_t)(kbc_stack + KBC_STACK_LEN);\n\
+             \x20   r[15] = (uint64_t)(uintptr_t)(kbc_stack + KBC_STACK_LEN);"
+    )
+    .unwrap();
+    if exceptions_enabled {
+        writeln!(
+            output,
+            "    kbc_exception *pending = NULL;\n\
              \x20   if (!kbc_fn{entry_func}(r, vr, &pending)) {{\n\
              \x20       if (pending != NULL) {{\n\
              \x20           fprintf(stderr, \"uncaught KBC exception tag %\" PRIu32 \"\\n\", pending->tag);\n\
              \x20           kbc_exception_release(pending);\n\
              \x20       }}\n\
              \x20       kbc_fail(\"uncaught KBC exception\");\n\
-             \x20   }}\n\
-             \x20   printf(\"result=%016\" PRIx64 \"\\n\", r[0]);\n\
-             \x20   return 0;\n\
-         }}"
-    )
-    .unwrap();
-    Ok(output)
+             \x20   }}"
+        )
+        .unwrap();
+    } else {
+        writeln!(output, "    kbc_fn{entry_func}(r, vr);").unwrap();
+    }
+    output.push_str(
+        "    printf(\"result=%016\" PRIx64 \"\\n\", r[0]);\n\
+         \x20   return 0;\n\
+         }\n",
+    );
+    Ok(prune::unused_inline_helpers(&output))
 }
 
 fn validate_native_symbols(module: &Module) -> Result<(), KbcError> {
@@ -340,6 +409,7 @@ fn emit_function(
     function_index: usize,
     function: &Function,
     cpu: AotCpu,
+    exceptions_enabled: bool,
 ) -> Result<(), KbcError> {
     let start = function.code_word_offset;
     let end = start + function.instruction_count;
@@ -347,32 +417,91 @@ fn emit_function(
 
     writeln!(
         output,
-        "static inline bool kbc_fn{function_index}(uint64_t r[16], uint8_t vr[16][32], kbc_exception **pending) {{\n\
-             \x20   const uint64_t entry_sp = r[15];"
+        "static inline {} kbc_fn{function_index}(uint64_t r[16], uint8_t vr[16][32]{} ) {{\n\
+             \x20   const uint64_t entry_sp = r[15];",
+        if exceptions_enabled { "bool" } else { "void" },
+        if exceptions_enabled {
+            ", kbc_exception **pending"
+        } else {
+            ""
+        }
     )
     .unwrap();
     let signature = &module.program.signatures[function.signature_index];
     for register in v128_vector_registers(&signature.argument_types, 8) {
         writeln!(output, "    memset(vr[{register}] + 16u, 0, 16u);").unwrap();
     }
-    for (pc, word) in words.iter().enumerate() {
-        if (*word >> 24) as u8 == 0x07 {
-            writeln!(
-                output,
-                "    uint64_t kbc_call_{pc}[16];\n\
-                     \x20   uint8_t kbc_call_vr_{pc}[16][32];"
-            )
-            .unwrap();
+    if words.iter().any(|word| (*word >> 24) as u8 == 0x07) {
+        output.push_str("    uint64_t kbc_call[16];\n    uint8_t kbc_call_vr[16][32];\n");
+    }
+    let mut emitted_instructions = Vec::with_capacity(words.len());
+    for (pc, word) in words.iter().copied().enumerate() {
+        let mut instruction_output = String::new();
+        instructions::emit_instruction(
+            &mut instruction_output,
+            module,
+            function,
+            function_index,
+            pc,
+            word,
+            cpu,
+            exceptions_enabled,
+        )?;
+        emitted_instructions.push(instruction_output);
+    }
+
+    let mut labels = vec![false; emitted_instructions.len()];
+    if let Some(entry_label) = labels.first_mut() {
+        *entry_label = true;
+    }
+    for instruction_output in &emitted_instructions {
+        for target in instruction_output.split("goto kbc_L").skip(1) {
+            let digits = target
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect::<String>();
+            if let Ok(target) = digits.parse::<usize>() {
+                if let Some(label) = labels.get_mut(target) {
+                    *label = true;
+                }
+            }
         }
     }
-    output.push_str("    (void)vr;\n    (void)entry_sp;\n    (void)pending;\n    goto kbc_L0;\n");
 
-    for (pc, word) in words.iter().copied().enumerate() {
-        writeln!(output, "kbc_L{pc}: ;").unwrap();
-        instructions::emit_instruction(output, module, function, function_index, pc, word, cpu)?;
+    output.push_str("    (void)vr;\n    (void)entry_sp;\n");
+    if exceptions_enabled {
+        output.push_str("    (void)pending;\n");
+    }
+    output.push_str("    goto kbc_L0;\n");
+    for (pc, instruction_output) in emitted_instructions.iter().enumerate() {
+        if labels[pc] {
+            writeln!(output, "kbc_L{pc}: ;").unwrap();
+        }
+        output.push_str(instruction_output);
     }
     output.push_str("}\n\n");
     Ok(())
+}
+
+fn emitted_stack_size(module: &Module) -> usize {
+    if module
+        .program
+        .functions
+        .iter()
+        .any(|function| function.frame_bytes != 0)
+        || module.program.functions.iter().any(|function| {
+            let start = function.code_word_offset;
+            let end = start + function.instruction_count;
+            module.program.code[start..end].iter().any(|word| {
+                let instruction = Instruction::decode(*word);
+                instruction.opcode == 0x11 && instruction.rd() == 15
+            })
+        })
+    {
+        STACK_SIZE
+    } else {
+        32
+    }
 }
 
 fn v128_vector_registers(value_types: &[u8], limit: usize) -> Vec<usize> {

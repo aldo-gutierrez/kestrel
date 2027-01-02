@@ -9,6 +9,7 @@ pub(super) fn emit(
     function_index: usize,
     pc: usize,
     _cpu: AotCpu,
+    exceptions_enabled: bool,
     instruction: Instruction,
 ) -> Result<bool, KbcError> {
     let word = instruction.canonical_word();
@@ -95,45 +96,45 @@ pub(super) fn emit(
             writeln!(
                 output,
                 "    if ((r[15] & 31u) != 0) kbc_fail(\"stack pointer is not 32-byte aligned at call\");\n\
-                     \x20   memset(kbc_call_{pc}, 0, sizeof(kbc_call_{pc}));\n\
-                     \x20   memcpy(kbc_call_{pc}, r, 8u * sizeof(uint64_t));\n\
-                     \x20   memcpy(kbc_call_{pc} + 10, r + 10, 4u * sizeof(uint64_t));\n\
-                     \x20   kbc_call_{pc}[15] = r[15];\n\
-                     \x20   memcpy(kbc_call_vr_{pc}, vr, sizeof(kbc_call_vr_{pc}));"
+                     \x20   memset(kbc_call, 0, sizeof(kbc_call));\n\
+                     \x20   memcpy(kbc_call, r, 8u * sizeof(uint64_t));\n\
+                     \x20   memcpy(kbc_call + 10, r + 10, 4u * sizeof(uint64_t));\n\
+                     \x20   kbc_call[15] = r[15];\n\
+                     \x20   memcpy(kbc_call_vr, vr, sizeof(kbc_call_vr));"
             )
             .unwrap();
             for register in v128_vector_registers(&target_signature.argument_types, 8) {
+                writeln!(output, "    memset(kbc_call_vr[{register}] + 16u, 0, 16u);").unwrap();
+            }
+            if exceptions_enabled {
                 writeln!(
                     output,
-                    "    memset(kbc_call_vr_{pc}[{register}] + 16u, 0, 16u);"
+                    "    if (!kbc_fn{target}(kbc_call, kbc_call_vr, pending)) {{"
                 )
                 .unwrap();
+                emit_exception_dispatch(output, module, function_index, pc, "        ")?;
+                output.push_str("    }\n");
+            } else {
+                writeln!(output, "    kbc_fn{target}(kbc_call, kbc_call_vr);").unwrap();
             }
-            writeln!(
-                output,
-                "    if (!kbc_fn{target}(kbc_call_{pc}, kbc_call_vr_{pc}, pending)) {{"
-            )
-            .unwrap();
-            emit_exception_dispatch(output, module, function_index, pc, "        ")?;
-            output.push_str("    }\n");
             // The caller's registers remain unchanged until the callee returns.
             for register in 10..=13 {
                 if callee_saved_mask & (1 << register) != 0 {
-                    writeln!(output, "    kbc_call_{pc}[{register}] = r[{register}];").unwrap();
+                    writeln!(output, "    kbc_call[{register}] = r[{register}];").unwrap();
                 }
                 if callee_saved_mask & (1 << (register + 16)) != 0 {
                     writeln!(
                         output,
-                        "    memcpy(kbc_call_vr_{pc}[{register}], vr[{register}], 32);"
+                        "    memcpy(kbc_call_vr[{register}], vr[{register}], 32);"
                     )
                     .unwrap();
                 }
             }
             writeln!(
                 output,
-                "    kbc_call_{pc}[15] = r[15];\n\
-                     \x20   memcpy(r, kbc_call_{pc}, sizeof(kbc_call_{pc}));\n\
-                     \x20   memcpy(vr, kbc_call_vr_{pc}, sizeof(kbc_call_vr_{pc}));\n\
+                "    kbc_call[15] = r[15];\n\
+                     \x20   memcpy(r, kbc_call, sizeof(kbc_call));\n\
+                     \x20   memcpy(vr, kbc_call_vr, sizeof(kbc_call_vr));\n\
                      \x20   goto kbc_L{next};"
             )
             .unwrap();
@@ -164,10 +165,14 @@ pub(super) fn emit(
             }
             writeln!(
                 output,
-                "    if (r[15] != entry_sp) kbc_fail(\"function returned with an unbalanced stack pointer\");\n\
-                     \x20   return true;"
+                "    if (r[15] != entry_sp) kbc_fail(\"function returned with an unbalanced stack pointer\");"
             )
             .unwrap();
+            output.push_str(if exceptions_enabled {
+                "    return true;\n"
+            } else {
+                "    return;\n"
+            });
         }
         0x0B => {
             let condition = word as u8 & 0xF;

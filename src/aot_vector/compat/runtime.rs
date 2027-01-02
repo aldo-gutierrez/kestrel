@@ -1,8 +1,15 @@
 use std::fmt::Write as _;
 
-pub(crate) fn emit_runtime_helpers(output: &mut String) {
-    output.push_str(
-        r#"static inline uint32_t kbc_mask_bits(const uint8_t *vector, unsigned width) {
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct RuntimeRequirements {
+    pub(crate) mask_bits: bool,
+    pub(crate) bit_helpers: bool,
+}
+
+pub(crate) fn emit_runtime_helpers(output: &mut String, requirements: RuntimeRequirements) {
+    if requirements.mask_bits {
+        output.push_str(
+            r#"static inline uint32_t kbc_mask_bits(const uint8_t *vector, unsigned width) {
     const uint32_t bytes = (uint32_t)_mm256_movemask_epi8(
         _mm256_loadu_si256((const __m256i *)(const void *)vector));
     uint32_t lanes = 0;
@@ -13,9 +20,11 @@ pub(crate) fn emit_runtime_helpers(output: &mut String) {
 }
 
 "#,
-    );
-    output.push_str(
-        r#"static uint8_t kbc_pext4[256];
+        );
+    }
+    if requirements.bit_helpers {
+        output.push_str(
+            r#"static uint8_t kbc_pext4[256];
 static uint8_t kbc_pdep4[256];
         #if KBC_HAVE_TARGET_INTRINSICS
 static bool kbc_use_bmi2;
@@ -142,7 +151,8 @@ static inline uint32_t kbc_crc32c(uint32_t crc, uint64_t data, unsigned width) {
 }
 
 "#,
-    );
+        );
+    }
 }
 
 pub(crate) fn emit_pause(output: &mut String) {

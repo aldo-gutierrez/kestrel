@@ -39,6 +39,21 @@ fn arm64_vector_fastpaths_cover_modes_widths_and_aliases() {
 }
 
 #[test]
+fn arm64_ray_scene_uses_neon_f32_compare_and_broadcast() {
+    let bytes = kestrel::assemble(include_str!(
+        "../examples/programs/ray_scene/ray_scene.kasm"
+    ))
+    .unwrap();
+    let module = Module::parse(&bytes).unwrap();
+    let generated = kestrel::aot::generate_c_for(&module, kestrel::aot::AotCpu::Arm64).unwrap();
+
+    assert!(generated.contains("vcltq_f32("));
+    assert!(generated.contains("vcgtq_f32("));
+    assert!(generated.contains("vdupq_n_u32((uint32_t)r["));
+    assert!(!generated.contains("_mm256_cmp_ps("));
+}
+
+#[test]
 fn arm64_optimized_integer_and_minmax_fixtures() {
     for (source, expected, intrinsics) in [
         (
@@ -147,7 +162,7 @@ fn arm64_isolated_i32_add_keeps_existing_lowering() {
     let module = Module::parse(&bytes).unwrap();
     let generated = kestrel::aot::generate_c_for(&module, kestrel::aot::AotCpu::Arm64).unwrap();
     let body = generated
-        .rsplit_once("static inline bool kbc_fn0(")
+        .rsplit_once("static inline void kbc_fn0(")
         .unwrap()
         .1;
     assert!(body.contains("_mm256_add_epi32("));
@@ -679,7 +694,7 @@ fn quantized_mlp_generates_aot_c() {
     let module = kestrel::Module::parse(&bytes).unwrap();
 
     let generated = kestrel::aot::generate_c(&module).unwrap();
-    assert!(generated.contains("static inline bool kbc_fn1"));
+    assert!(generated.contains("static inline void kbc_fn1"));
     assert!(generated.contains("r[12] << (r[7] & 63u)"));
 }
 
@@ -711,7 +726,7 @@ fn rle_kasm_generates_direct_aot_c() {
     let module = kestrel::Module::parse(&bytes).unwrap();
 
     let generated = kestrel::aot::generate_c(&module).unwrap();
-    assert!(generated.contains("static inline bool kbc_fn0"));
+    assert!(generated.contains("static inline void kbc_fn0"));
     assert!(generated.contains("goto kbc_L"));
     assert!(generated.contains("printf(\"result=%016\" PRIx64"));
 }
@@ -759,8 +774,8 @@ fn v128_width_fixture_matches_interpreter_and_generates_width_limited_aot() {
     assert!(generated.contains("memset(vr[7] + 16u, 0, 16u)"));
     assert!(generated.contains("_mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7)"));
     assert!(generated.contains("kbc_lane_16 < 4u"));
-    assert!(generated.contains("kbc_call_vr_15[0] + 16u"));
-    assert!(generated.contains("kbc_call_vr_15[1] + 16u"));
+    assert!(generated.contains("kbc_call_vr[0] + 16u"));
+    assert!(generated.contains("kbc_call_vr[1] + 16u"));
     assert!(generated.contains("_mm256_set1_epi32((int)~3u)"));
     assert!(generated.contains("kbc_gather_indices_22"));
     assert!(generated.contains("kbc_dot_a_25"));
@@ -925,7 +940,7 @@ fn cpu_instruction_conformance_runs_in_interpreter_and_generates_aot() {
 
     assert_eq!(module.run().unwrap().r0, 594);
     let module = kestrel::Module::parse(&bytes).unwrap();
-    let generated = kestrel::aot::generate_c(&module).unwrap();
+    let generated = kestrel::aot::generate_c_for(&module, kestrel::aot::AotCpu::Avx2).unwrap();
     assert!(generated.contains("_mm256_loadu_si256"));
     assert!(generated.contains("_mm256_madd_epi16"));
     assert!(generated.contains("Scalar fallback retained for reference"));
@@ -1270,7 +1285,7 @@ floats64:
 
     assert_eq!(module.run().unwrap().r0, 6_442_450_942);
     let module = kestrel::Module::parse(&bytes).unwrap();
-    let generated = kestrel::aot::generate_c(&module).unwrap();
+    let generated = kestrel::aot::generate_c_for(&module, kestrel::aot::AotCpu::Avx2).unwrap();
     assert!(generated.contains("_mm256_mul_ps"));
     assert!(generated.contains("_mm256_cvtepu32_epi64"));
     assert!(generated.contains("_mm256_cvttps_epi32"));

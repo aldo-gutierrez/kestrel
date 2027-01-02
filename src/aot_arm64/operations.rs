@@ -17,6 +17,103 @@ pub(super) fn emit_instruction(
     let rb = instruction.rb();
     let vector_bytes = instruction.vector_bytes;
     match instruction.opcode {
+        0x4D..=0x50 if matches!(instruction.type4(), 8 | 9) => {
+            let float_type = if instruction.type4() == 8 {
+                "f32"
+            } else {
+                "f64"
+            };
+            let operation = match instruction.opcode {
+                0x4D => "vadd",
+                0x4E => "vsub",
+                0x4F => "vmul",
+                0x50 => "vdiv",
+                _ => unreachable!(),
+            };
+            emit_binary_halves(output, pc, rd, ra, rb, vector_bytes, |a, b| {
+                format!(
+                    "vreinterpretq_u8_{float_type}({operation}q_{float_type}(vreinterpretq_{float_type}_u8({a}), vreinterpretq_{float_type}_u8({b})))"
+                )
+            });
+        }
+        0x52 if matches!(instruction.type4(), 8 | 9) => {
+            let float_type = if instruction.type4() == 8 {
+                "f32"
+            } else {
+                "f64"
+            };
+            emit_unary_halves(output, pc, rd, ra, vector_bytes, |input| {
+                format!(
+                    "vreinterpretq_u8_{float_type}(vsqrtq_{float_type}(vreinterpretq_{float_type}_u8({input})))"
+                )
+            });
+        }
+        0x5A if instruction.type4() == 8 => {
+            let float_type = "f32";
+            let condition = match instruction.flags() & 0x0f {
+                0 => "vceqq",
+                1 => "vmvnq", // Applied to the equality result for unordered-or-not-equal.
+                2 => "vcltq",
+                3 => "vcgeq",
+                4 => "vcleq",
+                5 => "vcgtq",
+                _ => return Err(KbcError("invalid floating vector comparison".into())),
+            };
+            let combine = instruction.flags() >> 4 & 3;
+            for half in 0..vector_bytes / 16 {
+                let offset = half * 16;
+                let a = format!("kbc_cmp_a_{pc}_{half}");
+                let b = format!("kbc_cmp_b_{pc}_{half}");
+                let compare = if condition == "vmvnq" {
+                    format!("vmvnq_u32(vceqq_{float_type}({a}, {b}))")
+                } else {
+                    format!("{condition}_{float_type}({a}, {b})")
+                };
+                let result = if combine == 0 {
+                    compare
+                } else {
+                    let operation = match combine {
+                        1 => "vandq_u32",
+                        2 => "vorrq_u32",
+                        3 => "veorq_u32",
+                        _ => unreachable!(),
+                    };
+                    format!(
+                        "{operation}(vreinterpretq_u32_u8(vld1q_u8(vr[14] + {offset}u)), {compare})"
+                    )
+                };
+                writeln!(
+                    output,
+                    "    const float32x4_t {a} = vreinterpretq_{float_type}_u8(vld1q_u8(vr[{ra}] + {offset}u));\n\
+                     \x20   const float32x4_t {b} = vreinterpretq_{float_type}_u8(vld1q_u8(vr[{rb}] + {offset}u));\n\
+                     \x20   const uint32x4_t kbc_cmp_result_{pc}_{half} = {result};"
+                )
+                .unwrap();
+            }
+            for half in 0..vector_bytes / 16 {
+                writeln!(
+                    output,
+                    "    vst1q_u8(vr[14] + {}u, vreinterpretq_u8_u32(kbc_cmp_result_{pc}_{half}));",
+                    half * 16
+                )
+                .unwrap();
+            }
+            emit_clear_upper(output, 14, vector_bytes);
+        }
+        0x5F if instruction.canonical_word() & 0x80 == 0 => {
+            let bits = vector_width(instruction.type4())
+                .ok_or_else(|| KbcError("invalid vector broadcast type".into()))?
+                * 8;
+            for half in 0..vector_bytes / 16 {
+                writeln!(
+                    output,
+                    "    vst1q_u8(vr[{rd}] + {}u, vreinterpretq_u8_u{bits}(vdupq_n_u{bits}((uint{bits}_t)r[{ra}])));",
+                    half * 16
+                )
+                .unwrap();
+            }
+            emit_clear_upper(output, rd, vector_bytes);
+        }
         0x5E => {
             let width = vector_width(instruction.type4())
                 .ok_or_else(|| KbcError("invalid vector select type".into()))?;

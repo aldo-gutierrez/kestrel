@@ -7,7 +7,7 @@ mod memory;
 mod permutations;
 mod runtime;
 
-pub(crate) use runtime::{emit_pause, emit_runtime_helpers};
+pub(crate) use runtime::{RuntimeRequirements, emit_pause, emit_runtime_helpers};
 
 use std::fmt::Write as _;
 
